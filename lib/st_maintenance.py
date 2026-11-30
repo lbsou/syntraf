@@ -107,7 +107,7 @@ def field_errors(v, nodes=(), groups=(), with_uid=True):
             e["END"] = "After the start"
     elif mode == "weekly":
         days = v.get("DAYS") or []
-        if not days or any(str(d).lower()[:3] not in DAYS for d in days):
+        if not isinstance(days, (list, tuple)) or not days or any(str(d).lower()[:3] not in DAYS for d in days):
             e["DAYS"] = "One or more of mon, tue, wed, thu, fri, sat, sun"
         for key in ("FROM", "TO"):
             if not HHMM.match(get(key)):

@@ -26,6 +26,21 @@ def allows(group, a, b):
     return a in h or b in h
 
 
+def selects(group, a, b):
+    """La paire de sondes a, b (leurs déclarations SERVER_CLIENT, membres actifs du groupe) se mesure-t-elle ? Topologie,
+    puis INCLUDE_ONLY_CLIENT_UID (si l'une des deux fixe une liste POUR CE GROUPE, l'autre doit y figurer), sinon
+    EXCLUDED_CLIENT_UID (l'une exclut l'autre). L'appelant écarte les sondes en pause et non membres."""
+    if not allows(group, a["UID"], b["UID"]):
+        return False
+    name = group.get("UID")
+    include_a = (a.get("INCLUDE_ONLY_CLIENT_UID") or {}).get(name)
+    include_b = (b.get("INCLUDE_ONLY_CLIENT_UID") or {}).get(name)
+    if include_a is not None or include_b is not None:
+        return b["UID"] in (include_a or []) or a["UID"] in (include_b or [])
+    return not (b["UID"] in ((a.get("EXCLUDED_CLIENT_UID") or {}).get(name) or [])
+                or a["UID"] in ((b.get("EXCLUDED_CLIENT_UID") or {}).get(name) or []))
+
+
 def outgoing(group, members):
     """Flux sortants par membre selon son rôle (débit à multiplier par la bande passante du groupe)."""
     t = topology(group)

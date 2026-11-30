@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
 
-from lib.st_files import open_private
+from lib.st_files import write_private_atomic
 
 SERVICES = ("webui", "control")
 KEY_TYPES = {"rsa2048": ("rsa", 2048), "rsa3072": ("rsa", 3072), "rsa4096": ("rsa", 4096), "ec256": ("ec", 256),
@@ -154,8 +154,7 @@ class CertStore:
         csr_pem = csr.public_bytes(serialization.Encoding.PEM).decode()
         d = self._dir(service)
         os.makedirs(d, exist_ok=True)
-        with open_private(self.pending_key_path(service), "wb") as f:
-            f.write(_key_pem(key))
+        write_private_atomic(self.pending_key_path(service), _key_pem(key))
         with open(os.path.join(d, "pending_request.csr"), "w", encoding="utf-8") as f:
             f.write(csr_pem)
         with open(os.path.join(d, "pending.json"), "w", encoding="utf-8") as f:
@@ -207,8 +206,7 @@ class CertStore:
         for path in (cert_file, key_file):  # l'ancien certificat installé est gardé (.previous)
             if os.path.exists(path):
                 shutil.copy2(path, path + ".previous")
-        with open_private(key_file, "wb") as f:
-            f.write(key_pem)
+        write_private_atomic(key_file, key_pem)
         with open(cert_file, "wb") as f:
             f.write(b"".join(c.public_bytes(serialization.Encoding.PEM) for c in certs))
         self.cancel(service)

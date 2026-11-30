@@ -424,13 +424,20 @@ class HealthPublisher:
     """Une vérification par minute, avec l'état du serveur (sondes, bases, fils)."""
 
     def __init__(self, period_s=PERIOD_S):
-        self.period_s, self.last = period_s, None
+        self.period_s, self.last, self.lock, self.running = period_s, None, threading.Lock(), False
 
     def maybe(self, state, conn_db, now=None):
+        """Dans un fil à part : l'écriture des alertes dans une base lente ou arrêtée (délai de 10 s) ne retient pas
+        le chien de garde."""
         now = now if now is not None else time.time()
-        if self.last is not None and now - self.last < self.period_s:
-            return False
-        self.last = now
+        with self.lock:
+            if self.running or (self.last is not None and now - self.last < self.period_s):
+                return False
+            self.last, self.running = now, True
+        threading.Thread(target=self._run, args=(state, conn_db, now), name="HEALTH", daemon=True).start()
+        return True
+
+    def _run(self, state, conn_db, now):
         try:
             from lib.webui import st_status
             from lib.st_flow_catalog import _write
@@ -441,7 +448,9 @@ class HealthPublisher:
                                 st_maintenance.load(state.get("config_file_path")), now))
         except Exception as exc:  # noqa: BLE001 - jamais bloquant
             log.warning(f"SYNTRAF HEALTH NOT CHECKED: {type(exc).__name__}:{exc}")
-        return True
+        finally:
+            with self.lock:
+                self.running = False
 
 
 HEALTH = HealthPublisher()

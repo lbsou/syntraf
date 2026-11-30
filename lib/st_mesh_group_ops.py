@@ -27,6 +27,7 @@ import toml
 
 from lib import st_config_store as store
 from lib import st_capacity
+from lib import st_cc_commands
 from lib import st_flow_catalog
 from lib import st_syslog
 from lib import st_toml
@@ -37,7 +38,7 @@ CONFIRMED = contextvars.ContextVar("syntraf_large_change_confirmed", default=Fal
 from lib.st_conf_validation import (PortExhausted, validate_bandwidth, validate_dscp, validate_packet_size, validate_interval,
                                     validate_uid, validate_group, generate_client_config_mesh,
                                     validate_excluded_client, validate_override_dst_node_ip,
-                                    config_validation_database, explode_profile, FQDN)
+                                    config_validation_database, explode_profile, rate_parameters_conflict, FQDN)
 
 log = logging.getLogger("syntraf." + __name__)
 
@@ -130,7 +131,7 @@ def field_errors(values, with_uid=False, optional=False):
         "BANDWIDTH": lambda x: validate_bandwidth(x) > 0,
         "DSCP": validate_dscp,
         "PACKET_SIZE": validate_packet_size,
-        "INTERVAL": lambda x: x.isdigit() and validate_interval(x),
+        "INTERVAL": lambda x: _digits(x) and validate_interval(x),
     }
     if with_uid:
         checks["UID"] = validate_uid
@@ -157,10 +158,12 @@ def create(state, values, actor, dry_run=False):
     _check_profile_reference(cfg, values)
     if _find(cfg, uid) is not None:
         raise OpError(409, f"Mesh group '{uid}' already exists", {"UID": "This name is already used"})
+    before = copy.deepcopy(cfg)
     new = {"UID": uid}
     _apply_form(new, values)
     _apply_topology(cfg, new, values)
     cfg.setdefault("MESH_GROUP", []).append(new)  # premier groupe d'un serveur neuf
+    _refuse_rate_conflicts(before, cfg, values)
     return dict(_commit(state, cfg, actor, "CREATE_MESH_GROUP", f"Mesh group '{uid}' created", dry_run), uid=uid)
 
 
@@ -169,8 +172,10 @@ def update(state, uid, values, actor, dry_run=False):
     cfg = read_disk(state)
     _check_profile_reference(cfg, values)
     g = _require(cfg, uid)
+    before = copy.deepcopy(cfg)
     _apply_form(g, values)
     _apply_topology(cfg, g, values)
+    _refuse_rate_conflicts(before, cfg, values)
     return dict(_commit(state, cfg, actor, "UPDATE_MESH_GROUP", f"Mesh group '{uid}' updated", dry_run), uid=uid)
 
 
@@ -264,9 +269,11 @@ def create_profile(state, values, actor, dry_run=False):
     _raise(_profile_field_errors(values, with_uid=True))
     if _find_by(cfg.get("IPERF3_PROFILE", []), "UID", uid) is not None:
         raise OpError(409, f"Profile '{uid}' already exists", {"UID": "This name is already used"})
+    before = copy.deepcopy(cfg)
     p = {"UID": uid}
     _apply_profile_form(p, values)
     cfg.setdefault("IPERF3_PROFILE", []).append(p)
+    _refuse_rate_conflicts(before, cfg, values)
     return dict(_commit(state, cfg, actor, "CREATE_PROFILE", f"Profile '{uid}' created", dry_run), uid=uid)
 
 
@@ -277,7 +284,9 @@ def update_profile(state, uid, values, actor, dry_run=False):
     if p is None:
         raise OpError(404, f"Profile '{uid}' not found")
     _raise(_profile_field_errors(values))
+    before = copy.deepcopy(cfg)
     _apply_profile_form(p, values)
+    _refuse_rate_conflicts(before, cfg, values)
     return dict(_commit(state, cfg, actor, "UPDATE_PROFILE", f"Profile '{uid}' updated", dry_run), uid=uid)
 
 
@@ -322,6 +331,22 @@ def _apply_profile_form(p, values):
         else:
             p.pop(key, None)
     p.pop("PACKET_PER_SECOND", None)  # recalculé depuis le débit et la taille, comme pour les mesh groups
+
+
+def _refuse_rate_conflicts(before, after, values):
+    """Refuse BANDWIDTH + PACKET_SIZE + PACKET_PER_SECOND donnés ensemble (directement ou par le profil) sans se
+    correspondre : validate_group écraserait le débit en silence. Un groupe déjà écrit ainsi dans le fichier reste
+    modifiable ailleurs : seule une combinaison nouvelle ou aux valeurs changées est refusée. L'interface n'écrit jamais
+    PACKET_PER_SECOND (elle le retire) : il vient d'un fichier édité à la main, du groupe ou de son profil."""
+    old = {g.get("UID"): rate_parameters_conflict(g, before) for g in before.get("MESH_GROUP", [])}
+    offending = [g.get("UID") for g in after.get("MESH_GROUP", [])
+                 if rate_parameters_conflict(g, after) not in (None, old.get(g.get("UID")))]
+    if not offending:
+        return
+    names = ", ".join(repr(u) for u in offending)
+    message = f"Too many rate parameters in mesh group(s) {names}: bandwidth, packet size and packets per second are all set, directly or by a profile. Keep two of the three, the third is calculated"
+    fields = [k for k in ("BANDWIDTH", "PACKET_SIZE") if str(values.get(k, "") or "").strip()]
+    raise OpError(400, "Some fields are invalid", {k: message for k in fields or ("BANDWIDTH", "PACKET_SIZE")})
 
 
 def _check_profile_reference(cfg, values):
@@ -414,14 +439,14 @@ def _server_field_errors(values):
             ipaddress.ip_address(v["BIND_ADDRESS"])
         except ValueError:
             errors["BIND_ADDRESS"] = SERVER_MESSAGES["BIND_ADDRESS"]
-    if v["SERVER_PORT"] and not (v["SERVER_PORT"].isdigit() and 1 <= int(v["SERVER_PORT"]) <= 65534):
+    if v["SERVER_PORT"] and not (_digits(v["SERVER_PORT"]) and 1 <= int(v["SERVER_PORT"]) <= 65534):
         errors["SERVER_PORT"] = SERVER_MESSAGES["SERVER_PORT"]
     if v["WEBUI_BIND_ADDRESS"]:
         try:
             ipaddress.ip_address(v["WEBUI_BIND_ADDRESS"])
         except ValueError:
             errors["WEBUI_BIND_ADDRESS"] = SERVER_MESSAGES["WEBUI_BIND_ADDRESS"]
-    if v["WEBUI_PORT"] and not (v["WEBUI_PORT"].isdigit() and 1 <= int(v["WEBUI_PORT"]) <= 65535
+    if v["WEBUI_PORT"] and not (_digits(v["WEBUI_PORT"]) and 1 <= int(v["WEBUI_PORT"]) <= 65535
                                 and v["WEBUI_PORT"] != (v["SERVER_PORT"] or "6531")):
         errors["WEBUI_PORT"] = SERVER_MESSAGES["WEBUI_PORT"]
     wcert, wkey = v["WEBUI_X509_CERTIFICATE"], v["WEBUI_X509_PRIVATE_KEY"]
@@ -463,8 +488,12 @@ def _apply_live_server(live, old_disk, new_disk):
     live_server = live.setdefault("SERVER", {})
     if old_server.get("TOKEN") != new_server.get("TOKEN"):
         tokens = live_server.setdefault("TOKEN", {})
-        tokens.clear()  # sur place : la boucle d'authentification garde une référence à ce dictionnaire
-        tokens.update(copy.deepcopy(new_server.get("TOKEN", {})))
+        # Sur place (la boucle d'authentification garde une référence à ce dictionnaire), sans jamais le vider : une
+        # authentification entre-temps ne verrait plus les jetons inchangés
+        fresh = copy.deepcopy(new_server.get("TOKEN", {}))
+        for name in [n for n in tokens if n not in fresh]:
+            tokens.pop(name, None)
+        tokens.update(fresh)
     if old_server.get("METRICS_ALLOW") != new_server.get("METRICS_ALLOW"):
         live_server["METRICS_ALLOW"] = new_server.get("METRICS_ALLOW", "")
     if bool(old_server.get("REQUIRE_KEY_PROOF")) != bool(new_server.get("REQUIRE_KEY_PROOF")):
@@ -533,9 +562,9 @@ def update_logging(state, values, actor, dry_run=False):
         if v[key].upper() not in LOG_LEVELS:
             errors[key] = LOGGING_MESSAGES[key]
     for key, low, high in (("LOG_MAX_SIZE_PER_FILE_MB", 1, 100), ("LOG_FILE_TO_KEEP", 1, 50)):
-        if not (v[key].isdigit() and low <= int(v[key]) <= high):
+        if not (_digits(v[key]) and low <= int(v[key]) <= high):
             errors[key] = LOGGING_MESSAGES[key]
-    if v["LOG_RETENTION_DAYS"] and not (v["LOG_RETENTION_DAYS"].isdigit() and 1 <= int(v["LOG_RETENTION_DAYS"]) <= 3650):
+    if v["LOG_RETENTION_DAYS"] and not (_digits(v["LOG_RETENTION_DAYS"]) and 1 <= int(v["LOG_RETENTION_DAYS"]) <= 3650):
         errors["LOG_RETENTION_DAYS"] = LOGGING_MESSAGES["LOG_RETENTION_DAYS"]
     _raise(errors)
     cfg = read_disk(state)
@@ -631,12 +660,12 @@ def _check_float_range(low, high):
 GLOBAL_FIELDS = {
     # clé : (contrôle, message, booléen ?)
     "WATCHDOG_CHECK_RATE": (_check_float_range(0.1, 86400), "Seconds between two watchdog passes, 0.1 to 86400", False),
-    "IPERF3_TIME_SKEW_THRESHOLD": (lambda v: v.isdigit() and 1 <= int(v) <= 86400,
+    "IPERF3_TIME_SKEW_THRESHOLD": (lambda v: _digits(v) and 1 <= int(v) <= 86400,
                                    "Seconds of clock difference tolerated by iperf3 authentication, 1 to 86400", False),
-    "IPERF3_CONNECT_TIMEOUT": (lambda v: v.isdigit() and 1 <= int(v) <= 60,
+    "IPERF3_CONNECT_TIMEOUT": (lambda v: _digits(v) and 1 <= int(v) <= 60,
                                "Seconds given to iperf3 to connect to its peer, 1 to 60", False),
     "LATENCY": (lambda v: True, "", True),
-    "LATENCY_PORT": (lambda v: v.isdigit() and 1 <= int(v) <= 65535, "A UDP port, 1 to 65535", False),
+    "LATENCY_PORT": (lambda v: _digits(v) and 1 <= int(v) <= 65535, "A UDP port, 1 to 65535", False),
     "BASELINE": (lambda v: True, "", True),
     "PATH_TRACE_ON_ALERT": (lambda v: True, "", True),
     "UPDATE_CHECK": (lambda v: True, "", True),
@@ -659,8 +688,8 @@ GLOBAL_FIELDS = {
     "BASELINE_MARGIN_RTT": (_check_float_range(0, 10000), "Milliseconds, 0 to 10000", False),
     "BASELINE_MARGIN_MOS": (_check_float_range(0, 4), "MOS points, 0 to 4", False),
     "BASELINE_MARGIN_TCP": (_check_float_range(0, 100), "Percent of the usual bitrate, 0 to 100", False),
-    "BASELINE_OPEN_AFTER": (lambda v: v.isdigit() and 1 <= int(v) <= 60, "Minutes, 1 to 60", False),
-    "BASELINE_CLOSE_AFTER": (lambda v: v.isdigit() and 1 <= int(v) <= 60, "Minutes, 1 to 60", False),
+    "BASELINE_OPEN_AFTER": (lambda v: _digits(v) and 1 <= int(v) <= 60, "Minutes, 1 to 60", False),
+    "BASELINE_CLOSE_AFTER": (lambda v: _digits(v) and 1 <= int(v) <= 60, "Minutes, 1 to 60", False),
     "LOG_TO": (lambda v: v.lower() in ("stdout", "file", "all"), "stdout, file or all", False),
     "IPERF3_AUTH": (lambda v: True, "", True),
     "LOG_PURGE_ON_START": (lambda v: True, "", True),
@@ -863,14 +892,19 @@ def updates_overview(state):
         running = getattr(obj, "release_id", None) if obj is not None else None
         status = getattr(obj, "update_status", None) if obj is not None else None
         failed = getattr(obj, "update_failed", None) if obj is not None else None
+        reported = status.get("STATE") if status and status.get("RELEASE") == release["id"] else None
+        # La release en service (annoncée à l'AUTH) est un fait ; un « UP_TO_DATE » de compte rendu ne vaut que si elle
+        # est inconnue : sonde revenue à une release antérieure, il serait périmé et bloquerait la mise à jour.
         if running == release["id"]:
             stage, detail = "UP_TO_DATE", ""
         elif failed and failed.get("id") == release["id"]:
             stage, detail = "ROLLED_BACK", failed.get("reason", "")
-        elif status and status.get("RELEASE") == release["id"] and status.get("STATE") == "FAILED":
+        elif reported == "FAILED":
             stage, detail = "FAILED", status.get("MESSAGE", "")
-        elif status and status.get("RELEASE") == release["id"] and status.get("STATE") == "STAGED":
+        elif reported == "STAGED":
             stage, detail = "SWITCHING", status.get("AT", "")
+        elif reported == "UP_TO_DATE" and running is None:
+            stage, detail = "UP_TO_DATE", ""
         elif not connected:
             stage, detail = "OFFLINE", ""
         elif running is None:
@@ -905,12 +939,17 @@ def request_updates(state, uids, actor, force=False, groups=()):
         row = overview.get(uid)
         if row is None:
             skipped[uid] = "unknown client"
-        elif row["stage"] in ("OFFLINE", "NOT_SUPPORTED", "UP_TO_DATE", "SWITCHING"):
+        elif row["stage"] in ("OFFLINE", "NOT_SUPPORTED") or (
+                not force and row["stage"] in ("UP_TO_DATE", "SWITCHING")) or (
+                row["stage"] == "UP_TO_DATE" and row["release"] == release["id"]):
+            # force passe outre un SWITCHING resté sans fin et un « à jour » tiré d'un compte rendu ; pas la release
+            # réellement en service (la sonde répondrait « déjà en service »)
             skipped[uid] = row["stage"].lower().replace("_", " ")
         elif row["stage"] == "ROLLED_BACK" and not force:
             skipped[uid] = "rolled back from this release; force to try again"
         else:
-            state["dict_of_commands_for_network_clients"].setdefault(uid, []).append(
+            st_cc_commands.enqueue(
+                state["dict_of_commands_for_network_clients"], uid,
                 {"ACTION": "UPDATE", "RELEASE": release["id"], "SHA256": release["sha256"], "SIZE": release["size"],
                  "FORCE": bool(force)})
             obj = state["dict_of_clients"].get(uid)
@@ -1012,7 +1051,7 @@ def _valid_address(text, allow_prefix=False):
         ipaddress.IPv4Address(address)
     except ValueError:
         return not slash and bool(_HOST.match(address)) and not address.replace(".", "").isdigit()
-    return not slash or (allow_prefix and prefix.isdigit() and 0 <= int(prefix) <= 32)
+    return not slash or (allow_prefix and _digits(prefix) and 0 <= int(prefix) <= 32)
 
 
 def client_addresses(state, uid):
@@ -1179,16 +1218,15 @@ def rename_client(state, uid, values, actor, dry_run=False):
         st_addresses.LEARNED.rename(uid, new)  # ses adresses apprises le suivent
         # Le client connecté sous l'ancien nom reçoit le nouveau, l'écrit et se reconnecte
         # (en tête : avant la reconnexion demandée par _commit)
-        state.setdefault("dict_of_commands_for_network_clients", {}).setdefault(uid, []).insert(
-            0, {"ACTION": "SET_UID", "UID": new})
+        st_cc_commands.enqueue(state.setdefault("dict_of_commands_for_network_clients", {}), uid,
+                               {"ACTION": "SET_UID", "UID": new}, first=True)
         objs = state.get("dict_of_clients")
         if objs is not None and uid in objs:  # l'état de connexion suit le client (sinon une ligne « fantôme »)
             obj = objs.pop(uid)
             obj.client_uid = new
             objs.setdefault(new, obj)
             # sa session lit ses commandes sous le nom courant de la fiche : SET_UID et les autres la suivent
-            cmds = state["dict_of_commands_for_network_clients"]
-            cmds.setdefault(new, [])[0:0] = cmds.pop(uid, [])
+            st_cc_commands.rename_queue(state["dict_of_commands_for_network_clients"], uid, new)
         history = _rename_history(state, cfg, uid, new, actor)
     return dict(result, uid=new, previous_uid=uid, history=history)
 
@@ -1336,8 +1374,8 @@ def _issue_token(state, uid, actor, dry_run, action, summary, pin=None):
     if not dry_run:
         connected = state["dict_of_clients"].get(uid)
         if connected is not None and connected.status == "CONNECTED":
-            state["dict_of_commands_for_network_clients"].setdefault(uid, []).append(
-                {"ACTION": "SET_TOKEN", "TOKEN": c["TOKEN"]})
+            st_cc_commands.enqueue(state["dict_of_commands_for_network_clients"], uid,
+                                   {"ACTION": "SET_TOKEN", "TOKEN": c["TOKEN"]})
     return dict(result, uid=uid)
 
 
@@ -1518,7 +1556,7 @@ def _db_field_errors(values, existing, with_uid=False):
         errors["DB_ENGINE"] = DB_MESSAGES["DB_ENGINE"]
     if not _valid_host(v["DB_SERVER"]):
         errors["DB_SERVER"] = DB_MESSAGES["DB_SERVER"]
-    if not (v["DB_PORT"].isdigit() and 1 <= int(v["DB_PORT"]) <= 65534):
+    if not (_digits(v["DB_PORT"]) and 1 <= int(v["DB_PORT"]) <= 65534):
         errors["DB_PORT"] = DB_MESSAGES["DB_PORT"]
     if engine == "InfluxDB2":
         has_token = bool(v["DB_TOKEN"]) or (_token_may_follow(existing, values)
@@ -1531,7 +1569,7 @@ def _db_field_errors(values, existing, with_uid=False):
     if v["DB_USE_WEB_PROXY"] and not re.match(r"^https?://[^\s:/]+(:\d+)?/?$", v["DB_USE_WEB_PROXY"]):
         errors["DB_USE_WEB_PROXY"] = DB_MESSAGES["DB_USE_WEB_PROXY"]
     pool = v["DB_CONNECTION_POOL_MAXSIZE"]
-    if pool and not (pool.isdigit() and int(pool) > 0):
+    if pool and not (_digits(pool) and int(pool) > 0):
         errors["DB_CONNECTION_POOL_MAXSIZE"] = DB_MESSAGES["DB_CONNECTION_POOL_MAXSIZE"]
     if v["DB_RETENTION"] and parse_retention(v["DB_RETENTION"]) is None:
         errors["DB_RETENTION"] = DB_MESSAGES["DB_RETENTION"]
@@ -1610,7 +1648,7 @@ def parse_retention(value):
     """Durée au format -retentionPeriod de VictoriaMetrics (48h, 30d, 12w, 1y ; un nombre seul compte en mois),
     convertie en heures. None si invalide."""
     value = str(value or "").strip()
-    if value.isdigit():
+    if _digits(value):
         return int(value) * 24 * 31 if int(value) > 0 else None
     m = _RETENTION_RE.match(value)
     if not m or int(m.group(1)) == 0:
@@ -1619,6 +1657,11 @@ def parse_retention(value):
 
 
 # ---------------------------------------------------------------------------------------------------- utilitaires
+
+def _digits(text):
+    """Chiffres ASCII seulement : '²'.isdigit() est vrai mais int('²') lève ValueError (500)."""
+    return text.isascii() and text.isdigit()
+
 
 def _raise(errors):
     if errors:
@@ -1642,6 +1685,8 @@ def _as_list(value):
         return []
     if isinstance(value, str):
         return [x.strip() for x in value.split(",") if x.strip()]
+    if not isinstance(value, (list, tuple)):  # un nombre ou un booléen n'est pas itérable : TypeError (500)
+        raise OpError(400, "Expected a list or comma-separated text")
     return [str(x).strip() for x in value if str(x).strip()]
 
 
@@ -1715,8 +1760,10 @@ def _commit(state, disk_cfg, actor, action, summary, dry_run):
         if not config_validation_database({"DATABASE": live_dbs}):
             raise OpError(422, "Invalid database parameters (see the server log)")
 
+    probe_server = dict(live.get("SERVER", {}))
+    probe_server["TOKEN"] = dict(probe_server.get("TOKEN", {}))  # copie : _apply_live_server la modifie sur place
     probe_live = dict(copy.deepcopy({k: v for k, v in live.items() if k != "SERVER"}),
-                      SERVER=dict(live.get("SERVER", {})), MESH_GROUP=copy.deepcopy(groups),
+                      SERVER=probe_server, MESH_GROUP=copy.deepcopy(groups),
                       SERVER_CLIENT=copy.deepcopy(live_clients))
     _apply_live_server(probe_live, old_disk, disk_cfg)
     scratch = copy.deepcopy(state["_dict_by_node_generated_config"])  # mêmes ports que la régénération réelle
@@ -1771,8 +1818,11 @@ def _commit(state, disk_cfg, actor, action, summary, dry_run):
     if changed_clients:
         live.setdefault("SERVER_CLIENT", [])[:] = live_clients
         dynamic = _dynamic_uids(state)
-        dynamic.clear()
-        dynamic.update(c["UID"] for c in disk_cfg.get("SERVER_CLIENT", []) if c.get("IP_ADDRESS") == DYNAMIC_IP)
+        # Sur place et sans jamais vider l'ensemble : une authentification entre-temps (server_auth) ne verrait plus
+        # le client dynamique et ne mémoriserait pas son adresse
+        fresh = {c["UID"] for c in disk_cfg.get("SERVER_CLIENT", []) if c.get("IP_ADDRESS") == DYNAMIC_IP}
+        dynamic.intersection_update(fresh)
+        dynamic.update(fresh)
         for uid in [u for u in current if u not in new_clients]:
             current.pop(uid, None)  # client retiré : plus de config générée pour lui
     _, state["_dict_by_group_of_generated_tuple_for_map"] = generate_client_config_mesh(live, current)
@@ -1784,14 +1834,13 @@ def _commit(state, disk_cfg, actor, action, summary, dry_run):
         client = state["dict_of_clients"].get(uid)
         if client is None or client.status != "CONNECTED":
             continue
-        queue = state["dict_of_commands_for_network_clients"].setdefault(uid, [])
+        commands = state["dict_of_commands_for_network_clients"]
         if uid not in reconnecting | everyone and LIVE_CONFIG in (getattr(client, "capabilities", None) or ()):
             # Seuls ses flux changent : la configuration du moment lui est envoyée, sans reconnexion
-            queue[:] = [a for a in queue if a.get("ACTION") != "NEWCONFIG"]  # la dernière suffit
-            queue.append({"ACTION": "NEWCONFIG"})
+            st_cc_commands.replace_action(commands, uid, {"ACTION": "NEWCONFIG"})  # la dernière suffit
             result["reconfigured_clients"].append(uid)
         else:
-            queue.append({"ACTION": "RECONNECT_CLIENT"})
+            st_cc_commands.enqueue(commands, uid, {"ACTION": "RECONNECT_CLIENT"})
             result["reconnected_clients"].append(uid)
     try:  # les tableaux de bord suivent tout de suite (flux retirés, rôles)
         st_flow_catalog.PUBLISHER.maybe(live, current, state.get("conn_db"), force=True)
@@ -2008,7 +2057,9 @@ def _replay_instant(at):
     import time as _time
     try:
         at = int(float(at))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # « inf » et « 1e999 » : OverflowError
+        raise OpError(400, "Invalid instant", {"at": "Seconds since 1970 (Unix time)"})
+    if at < 0:  # un négatif géant partait tel quel vers VictoriaMetrics
         raise OpError(400, "Invalid instant", {"at": "Seconds since 1970 (Unix time)"})
     if at > _time.time() + 60:
         raise OpError(400, "Invalid instant", {"at": "This instant is in the future"})
@@ -2173,11 +2224,19 @@ def run_tcp_test_now(state, uid, actor):
     return {"uid": uid, "queued": True}
 
 
+def _query_limit(value, default, cap):
+    """Nombre de lignes demandé (paramètre de requête) : 400 si ce n'est pas un entier."""
+    try:
+        return max(1, min(int(value or default), cap))
+    except (TypeError, ValueError):
+        raise OpError(400, "Invalid limit", {"limit": "Must be a whole number"})
+
+
 def list_paths(state, source=None, destination=None, both=False, limit=100):
     """Traces du chemin, les plus récentes d'abord (lib/st_paths.py)."""
     from lib import st_paths
     return st_paths.store().list(source=source or None, destination=destination or None, both=both,
-                                 limit=max(1, min(int(limit or 100), st_paths.KEEP)))
+                                 limit=_query_limit(limit, 100, st_paths.KEEP))
 
 
 def get_path(state, rid):
@@ -2210,7 +2269,7 @@ def request_path(state, body, actor):
 def list_reachability(state, client=None, limit=50):
     """Tests d'accessibilité entrante, les plus récents d'abord (lib/st_reach.py)."""
     from lib import st_reach
-    return st_reach.store().list(target=client or None, limit=max(1, min(int(limit or 50), st_reach.KEEP)))
+    return st_reach.store().list(target=client or None, limit=_query_limit(limit, 50, st_reach.KEEP))
 
 
 def get_reachability(state, rid):
@@ -2398,7 +2457,8 @@ def _maintenance_apply(w, values):
             w[key] = value
         else:
             w.pop(key, None)
-    days = [str(d).lower()[:3] for d in (values.get("DAYS") or [])]
+    raw_days = values.get("DAYS")
+    days = [str(d).lower()[:3] for d in raw_days] if isinstance(raw_days, (list, tuple)) else []
     if (w.get("MODE") or "once") == "weekly" and days:
         w["DAYS"] = days
     else:

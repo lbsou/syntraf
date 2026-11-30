@@ -31,6 +31,8 @@ def server_release(tmp_path, monkeypatch):
     monkeypatch.setattr(DefaultValues, "SYNTRAF_ROOT_DIR", src)
     monkeypatch.setattr(DefaultValues, "SYNTRAF_DATA_DIR", client)
     monkeypatch.setattr(st_mesh, "RELEASE_CHUNK_BYTES", 64 * 1024)
+    # le client met à jour une AUTRE version que celle qui tourne (une release déjà en service est ignorée)
+    monkeypatch.setattr(st_mesh, "_RUNNING_RELEASE", ["0.0+running"])
     info = st_release.builtin(src, tmp_path / "server_data", DefaultValues.SYNTRAF_VERSION)
     return info, client
 
@@ -48,7 +50,7 @@ def relay(monkeypatch):
             answers.append({"COMMAND": command, "PAYLOAD": payload})
 
     monkeypatch.setattr(st_mesh, "sock_send", send)
-    monkeypatch.setattr(st_mesh, "sock_rcv", lambda sock: answers.pop(0))
+    monkeypatch.setattr(st_mesh, "sock_rcv", lambda sock, *a, **k: answers.pop(0))
     return statuses
 
 

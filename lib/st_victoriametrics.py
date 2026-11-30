@@ -27,6 +27,16 @@ log = logging.getLogger("syntraf." + __name__)
 
 HTTP_TIMEOUT_S = 10
 INTEGER_FIELDS = {"RX_PACKET_TOTAL", "RX_PACKET_LOSS"}
+UNREACHABLE_HTTP_CODES = (502, 503, 504)  # mandataire devant une base arrêtée, base en lecture seule (disque plein)
+WRITE_FAILURES_BEFORE_OFFLINE = 3  # refus HTTP d'écriture consécutifs (autres que ci-dessus) avant OFFLINE
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Une redirection (mandataire inverse, http -> https, page de connexion) est une erreur : urllib la suivrait en
+    GET, sans le corps, et une écriture « réussirait » (200) sans rien enregistrer : la sonde effacerait ses mesures."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _escape_key(s) -> str:
@@ -85,6 +95,7 @@ class VictoriaMetricsObj(object):
         # sont synchrones, la file reste vide.
         self.write_queue = queue.Queue()
         self.status = "FAIL"
+        self._http_failures = 0  # refus HTTP d'écriture consécutifs
         self.status_time = datetime.now()
         database = next((d for d in _config.get('DATABASE', []) if d.get('DB_UID') == database_uid), None)
         if database is None:
@@ -103,7 +114,7 @@ class VictoriaMetricsObj(object):
             handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
         else:
             handlers.append(urllib.request.ProxyHandler({}))
-        self._opener = urllib.request.build_opener(*handlers)
+        self._opener = urllib.request.build_opener(*handlers, _NoRedirect)
 
         if self._healthy():
             self.status = "ONLINE"
@@ -138,22 +149,42 @@ class VictoriaMetricsObj(object):
     def force_status_check(self):
         self._set_status("ONLINE" if self._healthy() else "OFFLINE")
 
+    def _write_refused(self, code, client_uid) -> str:
+        """Réponse HTTP d'erreur à une écriture. 502/503/504 : la base n'est pas là (mandataire devant une base arrêtée,
+        VictoriaMetrics en lecture seule : disque plein), OFFLINE comme une erreur de connexion. Les autres refus
+        (400, 413, 422...) font échouer ce lot seulement, sauf s'ils se répètent (WRITE_FAILURES_BEFORE_OFFLINE
+        écritures de suite) : alors rien n'est écrit et la base passe OFFLINE aussi."""
+        log.error(f"VICTORIAMETRICS '{self.DB_UID}' ANSWERED HTTP {code} TO A WRITE FROM {client_uid}")
+        self._http_failures += 1
+        if code in UNREACHABLE_HTTP_CODES or self._http_failures >= WRITE_FAILURES_BEFORE_OFFLINE:
+            self._set_status("OFFLINE")
+        else:
+            self._set_status("ONLINE")  # une réponse prouve que la base est là
+        return "ERROR"
+
     def save_metrics_to_database_with_buffer(self, payload, address, client_uid):
+        # OFFLINE (base sautée pour toutes les sondes pendant un moment) quand la base ne répond pas (connexion refusée,
+        # injoignable, délai dépassé, 502/503/504) ou qu'elle refuse WRITE_FAILURES_BEFORE_OFFLINE écritures de suite.
+        # Un autre refus HTTP ne fait échouer que ce lot (« ERROR », la sonde le garde) : les autres sondes écrivent.
         try:
             body = to_line_protocol(payload).encode("utf-8")
             if not body:
                 return "OK"
             code = self._request("POST", "/api/v2/write", body)
             if 200 <= code < 300:
+                self._http_failures = 0
                 self._set_status("ONLINE")
                 return "OK"
-            log.error(f"VICTORIAMETRICS '{self.DB_UID}' ANSWERED HTTP {code} TO A WRITE FROM {client_uid}")
+            return self._write_refused(code, client_uid)
         except urllib.error.HTTPError as exc:
-            log.error(f"VICTORIAMETRICS '{self.DB_UID}' ANSWERED HTTP {exc.code} TO A WRITE FROM {client_uid}")
-        except Exception as exc:
+            return self._write_refused(exc.code, client_uid)
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             log.error(f"UNABLE TO WRITE {len(payload)} METRICS FROM {client_uid} TO VICTORIAMETRICS '{self.DB_UID}': {type(exc).__name__}:{exc}")
-        self._set_status("OFFLINE")
-        return "ERROR"
+            self._set_status("OFFLINE")
+            return "ERROR"
+        except Exception as exc:  # lot illisible (ce n'est pas la base) : ce lot seulement
+            log.error(f"UNABLE TO WRITE {len(payload)} METRICS FROM {client_uid} TO VICTORIAMETRICS '{self.DB_UID}': {type(exc).__name__}:{exc}")
+            return "ERROR"
 
     def get_Database_UID(self):
         return self.database_uid

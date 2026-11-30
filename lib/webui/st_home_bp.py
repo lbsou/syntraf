@@ -1,4 +1,5 @@
 # SYNTRAF GLOBAL IMPORT
+from lib import st_cc_commands
 from lib import st_mesh_group_ops
 from lib.webui.st_auth import actor as _actor
 from lib.st_global import CompilationOptions, DefaultValues
@@ -154,7 +155,7 @@ def stats():
     # temporaire, gardé après un refus ou en attente d'approbation) ; elle faisait une ligne vide. Les demandes en
     # attente sont signalées par un bandeau qui renvoie à Configuration › Clients.
     declared = {c.get('UID') for c in app.config['config'].get('SERVER_CLIENT', [])}
-    clients = {k: v for k, v in app.config['dict_of_clients'].items() if k in declared}
+    clients = {k: v for k, v in list(app.config['dict_of_clients'].items()) if k in declared}
     return render_template('stats.html', title='SYNTRAF WEBUI', config=app.config['config'],
                            _dict_by_node_generated_config=app.config['_dict_by_node_generated_config'],
                            dict_of_clients=clients)
@@ -171,12 +172,10 @@ def api():
             log.debug(f"RECONNECT ASKED FOR CLIENT: '{client_uid}'")
 
             if app.config['dict_of_clients'][client_uid].status == "CONNECTED":
-                # if the client_uid is not in the dict, add it with an empty array as value
-                if not client_uid in app.config['dict_of_commands_for_network_clients']:
-                    app.config['dict_of_commands_for_network_clients'][client_uid] = []
-
-                # add the action
-                app.config['dict_of_commands_for_network_clients'][client_uid].append({"ACTION": requested_action})
+                # the queue is created if needed and the action added in one atomic step (two requests at once
+                # each created a queue, and the second one erased the command of the first)
+                st_cc_commands.enqueue(app.config['dict_of_commands_for_network_clients'], client_uid,
+                                       {"ACTION": requested_action})
 
                 return "OK"
             else:
@@ -189,12 +188,10 @@ def api():
             log.debug(f"RESTART ASKED FOR CLIENT: '{client_uid}'")
 
             if app.config['dict_of_clients'][client_uid].status == "CONNECTED":
-                # if the client_uid is not in the dict, add it with an empty array as value
-                if not client_uid in app.config['dict_of_commands_for_network_clients']:
-                    app.config['dict_of_commands_for_network_clients'][client_uid] = []
-
-                # add the action
-                app.config['dict_of_commands_for_network_clients'][client_uid].append({"ACTION": requested_action})
+                # the queue is created if needed and the action added in one atomic step (two requests at once
+                # each created a queue, and the second one erased the command of the first)
+                st_cc_commands.enqueue(app.config['dict_of_commands_for_network_clients'], client_uid,
+                                       {"ACTION": requested_action})
 
                 return "OK"
             else:
@@ -235,7 +232,7 @@ def api():
             # sans statistiques (la page Supervision cassait sur elle)
             declared = {c.get('UID'): c for c in app.config['config'].get('SERVER_CLIENT', [])}
             dict_of_clients_as_json = {}
-            for k, v in app.config['dict_of_clients'].items():
+            for k, v in list(app.config['dict_of_clients'].items()):  # copie : les connexions vont et viennent
                 if k in declared:
                     row = json.loads(v.asjson())
                     row['paused'] = declared[k].get('PAUSED') is True  # sonde en pause : « CONNECTED - PAUSED »
@@ -245,7 +242,7 @@ def api():
         elif requested_action == "GET_NUMBER_OF_ONLINE_CLIENT":
             ''' =============================================================================================== '''
             online_client = 0
-            for client in app.config['dict_of_clients'].values():
+            for client in list(app.config['dict_of_clients'].values()):
                 if client.status == "CONNECTED":
                     online_client += 1
             return str(online_client)
@@ -255,7 +252,7 @@ def api():
             online_client = 0
             offline_client = len(app.config['config'].get('SERVER_CLIENT', []))
 
-            for client in app.config['dict_of_clients'].values():
+            for client in list(app.config['dict_of_clients'].values()):
                 if client.status == "CONNECTED":
                     online_client += 1
 

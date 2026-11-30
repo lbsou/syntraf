@@ -12,6 +12,7 @@ import collections
 import datetime as dt
 import logging
 import threading
+import time
 
 log = logging.getLogger("syntraf." + __name__)
 
@@ -42,15 +43,47 @@ def record(event, subject, summary, when=None):
 
 
 def flush(write):
-    """Écrit les événements en attente (write(points)) ; les garde si l'écriture échoue."""
+    """Écrit les événements en attente (write(points)) ; les garde si l'écriture échoue : par une exception, ou en
+    renvoyant False (aucune base n'a écrit : st_flow_catalog._write ne lève jamais). La file est bornée."""
     with _LOCK:
         points = list(_PENDING)
         _PENDING.clear()
     if not points:
-        return
+        return True
     try:
-        write(points)
+        written = write(points) is not False
+        if not written:
+            log.warning(f"LIFECYCLE EVENTS NOT WRITTEN: NO DATABASE ACCEPTED {len(points)} EVENT(S), KEPT")
     except Exception as exc:  # noqa: BLE001 - retentés au prochain passage
         log.warning(f"LIFECYCLE EVENTS NOT WRITTEN: {type(exc).__name__}:{exc}")
+        written = False
+    if not written:
         with _LOCK:
             _PENDING.extendleft(reversed(points))
+    return written
+
+
+RETRY_AFTER_S = 30
+_state = {"running": False, "next_try": 0.0}
+
+
+def flush_async(write, now=None):
+    """flush() dans un fil à part (une base lente ou arrêtée ne retient pas le chien de garde), sans empiler les
+    écritures et en attendant RETRY_AFTER_S après un échec."""
+    now = time.monotonic() if now is None else now
+    with _LOCK:
+        if _state["running"] or not _PENDING or now < _state["next_try"]:
+            return False
+        _state["running"] = True
+
+    def run():
+        try:
+            ok = flush(write)
+        finally:
+            with _LOCK:
+                _state["running"] = False
+        if not ok:
+            _state["next_try"] = time.monotonic() + RETRY_AFTER_S
+
+    threading.Thread(target=run, name="LIFECYCLE_FLUSH", daemon=True).start()
+    return True

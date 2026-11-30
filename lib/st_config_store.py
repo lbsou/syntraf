@@ -10,9 +10,8 @@ import json
 import os
 import re
 import shutil
-import tempfile
 
-from lib.st_files import open_private
+from lib.st_files import private_temp, replace_file, write_private_atomic
 from lib import st_toml
 
 HISTORY_LIMIT = 200
@@ -46,12 +45,36 @@ def save_text(path, new_text, actor, action, summary, now=None):
     if old_text is not None and not versions(path):
         # Première écriture : on garde l'original, pour pouvoir y revenir.
         _snapshot(path, old_text, now - dt.timedelta(microseconds=1))
-    _atomic_write(path, new_text)
-    version = _snapshot(path, new_text, now)
-    entry = {"time": now.isoformat(), "actor": actor, "action": action, "summary": summary, "version": version,
-             "diff": redacted_diff(old_text or "", new_text)}
-    with open(audit_path(path), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    # Le nouveau fichier est écrit à côté (le plus gros : un disque plein échoue ici), puis la version et l'audit ;
+    # il ne remplace la configuration qu'en dernier. Un disque qui se remplit en route laisse donc la configuration
+    # intacte : l'appelant répond « non appliqué » et c'est vrai.
+    tmp = _write_beside(path, new_text)
+    try:
+        version = _snapshot(path, new_text, now)
+        entry = {"time": now.isoformat(), "actor": actor, "action": action, "summary": summary, "version": version,
+                 "diff": redacted_diff(old_text or "", new_text)}
+        with open(audit_path(path), "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    try:
+        replace_file(tmp, path)  # Windows : échoue si un lecteur garde le fichier ouvert
+    except BaseException as exc:
+        # Non appliqué : ni la version écrite ni l'audit ne doivent dire le contraire de la réponse faite à l'appelant.
+        # (Le temporaire reste si le fichier d'origine a pu disparaître : il est alors la seule copie, voir st_files.)
+        for victim in ((() if getattr(exc, "keep_temp", False) else (tmp,)) + (os.path.join(history_dir(path), version),)):
+            try:
+                os.unlink(victim)
+            except OSError:
+                pass
+        try:
+            log_event(path, actor, action, f"NON APPLIQUÉ (remplacement de la configuration impossible : {exc}) : "
+                      f"{summary}", now)
+        except OSError:
+            pass
+        raise
     _prune(path)
     _announce(entry)
     return entry
@@ -151,20 +174,20 @@ def _read(path):
         return None
 
 
-def _atomic_write(path, text):
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".config-", suffix=".tmp")
+def _write_beside(path, text):
+    """Écrit text dans un fichier temporaire à côté de path (durable, droits du seul propriétaire) ; renvoie son
+    chemin. Le remplacement de path se fait ensuite par replace_file."""
+    fd, tmp = private_temp(path, prefix=".config-")  # la configuration contient les jetons : droits restreints
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)  # la configuration contient les jetons : lisible par le seul propriétaire
-        os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+    return tmp
 
 
 def _snapshot(path, text, now):
@@ -175,8 +198,7 @@ def _snapshot(path, text, now):
     while os.path.exists(os.path.join(d, name)):
         n += 1
         name = f"{base}-{n}.toml"
-    with open_private(os.path.join(d, name)) as f:  # une version contient les jetons en clair
-        f.write(text)
+    write_private_atomic(os.path.join(d, name), text)  # une version contient les jetons en clair
     return name
 
 

@@ -14,10 +14,12 @@ KEEPALIVE_INTERVAL_S = 15
 
 def nat_detected(observed_ip, local_addresses):
     """True si l'adresse vue par le serveur n'est aucune des adresses du client (il est derrière un NAT) ;
-    None si le client n'a pas donné ses adresses (version antérieure)."""
-    if not local_addresses:
+    None si le client n'a pas donné ses adresses (version antérieure) ou une liste inexploitable (venue du réseau :
+    pas une liste, ou sans aucune adresse sous forme de texte)."""
+    if not isinstance(local_addresses, (list, tuple)):
         return None
-    return observed_ip not in set(local_addresses)
+    known = {a for a in local_addresses if isinstance(a, str)}
+    return observed_ip not in known if known else None
 
 
 def local_ipv4_addresses():

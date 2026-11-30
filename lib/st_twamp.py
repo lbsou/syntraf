@@ -185,6 +185,8 @@ def targets(config):
             dscp = int(e.get("DSCP") or 0)
             interval = float(e.get("INTERVAL") or 1)
         except (TypeError, ValueError):
+            log.warning(f"latency target {e.get('UID_SERVER')} ignored: invalid DSCP {e.get('DSCP')!r} "
+                        f"or INTERVAL {e.get('INTERVAL')!r}")
             continue
         t = {"peer": e.get("UID_SERVER"), "me": e.get("UID_CLIENT") or me, "address": address, "dscp": dscp,
              "mesh_group": e.get("MESH_GROUP"), "interval": interval}
@@ -403,10 +405,13 @@ class Reflector:
                     tos = None
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as exc:
                 if self._stop.is_set():
                     return
-                continue
+                if self.sock.fileno() == -1:  # socket fermée : recommencer ne ferait que tourner à vide
+                    log.error(f"LATENCY REFLECTOR on port {self.port} stopped: socket closed ({exc})")
+                    return
+                continue  # Windows : ICMP « port injoignable » remonté en erreur sur la socket
             received = time.time()
             allowed = self._allowed
             if not acceptable(data) or (allowed is not None and addr[0] not in allowed and not test_admitted(data))                     or not self._limiter.allow(addr[0]):

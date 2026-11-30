@@ -273,7 +273,7 @@ def run():
             # Redémarrages, mises à jour et retours arrière : repères dans Grafana
             from lib import st_lifecycle
             from lib.st_flow_catalog import _write as _write_points
-            st_lifecycle.flush(lambda pts: _write_points(pts, conn_db, "LIFECYCLE"))
+            st_lifecycle.flush_async(lambda pts: _write_points(pts, conn_db, "LIFECYCLE"))
             from lib.st_baseline import PUBLISHER as BASELINE, HEALTH
             BASELINE.maybe(config, conn_db, config_path=cli_parameters.config_file)
             # Santé de SYNTRAF lui-même (sondes, bases, fils) : alertes dans l'interface et repères dans Grafana
@@ -361,7 +361,7 @@ def proc_dump(threads_n_processes, dict_of_clients, config):
             lst_client.append(
                 ["CLIENT", "STATUS", "STATUS_SINCE", "STATUS_EXPLANATION", "CLIENT_UID", "CLIENT_DYNAMIC_IP", "CLIENT_PORT",
                  "CLIENT_IP"])
-            for k, v in dict_of_clients.items():
+            for k, v in list(dict_of_clients.items()):  # copie : une connexion arrive pendant la boucle
                 lst_client.append(
                     [k, v.status, v.status_since, v.status_explanation, v.client_uid, v.bool_dynamic_client, v.tcp_port,
                      v.ip_address])

@@ -22,16 +22,20 @@ services:
   victoriametrics:
     image: victoriametrics/victoria-metrics:${VM_VERSION}
     container_name: syntraf-lab-victoriametrics
-    restart: "no"
+    # Relancé s'il est tué (OOM), pas s'il est arrêté à la main ; les pannes du lab ne font que le suspendre (pause).
+    # Sans relance, le lab cessait de mesurer jusqu'à une intervention (tué les 26 et 28 novembre, vers minuit UTC).
+    restart: unless-stopped
     init: true
     # 256 Mio ne suffisaient plus (~340 Mio en service, pointes à ~620 Mio en absorbant un arriéré) : tué par OOM
-    # le 2026-11-25, ce qui a fait tomber le serveur (arriérés des sondes renvoyés d'un bloc, corrigé en 0.45.20)
-    mem_limit: 768m
+    # le 2026-11-25, ce qui a fait tomber le serveur (arriérés des sondes renvoyés d'un bloc, corrigé en 0.45.20).
+    # 768 Mio avec des caches à 60 % (~460 Mio) : encore tué deux fois, la nuit (fusions des données). 1 Gio, caches
+    # à 40 % (~410 Mio) : environ 600 Mio restent aux fusions et aux requêtes.
+    mem_limit: 1g
     command:
       - -storageDataPath=/storage
       - -retentionPeriod=30d
       - -search.latencyOffset=0s
-      - -memory.allowedPercent=60
+      - -memory.allowedPercent=40
       # Santé de SYNTRAF : collecte de /metrics du serveur (autorisée par SERVER.METRICS_ALLOW)
       - -promscrape.config=/etc/victoriametrics/scrape.yml
     ports:

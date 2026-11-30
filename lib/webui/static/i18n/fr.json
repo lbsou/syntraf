@@ -1021,6 +1021,7 @@
  "Tokens": "Jetons",
  "Tokens are managed on the": "Les jetons se gèrent sur la page",
  "Too many failed attempts: try again in a few minutes.": "Trop d'échecs : réessayez dans quelques minutes.",
+ "Too many rate parameters in mesh group(s) {0}: bandwidth, packet size and packets per second are all set, directly or by a profile. Keep two of the three, the third is calculated": "Trop de paramètres de débit dans le(s) mesh group(s) {0} : le débit, la taille des paquets et le nombre de paquets par seconde sont tous fixés, directement ou par un profil. Gardez-en deux sur trois, le troisième est calculé",
  "Tool: {0}": "Outil : {0}",
  "Topology": "Topologie",
  "Trace now": "Tracer maintenant",
@@ -1309,5 +1310,12 @@
  "“{0}” secured.": "« {0} » sécurisé.",
  "•••••••• (unchanged)": "•••••••• (inchangé)",
  "☁️ long dashes: over the Internet": "☁️ tirets longs : par Internet",
- "🔒 dots: through the VPN (": "🔒 pointillé : par le VPN ("
+ "🔒 dots: through the VPN (": "🔒 pointillé : par le VPN (",
+ "Expected a list or comma-separated text": "Une liste ou un texte séparé par des virgules est attendu",
+ "Invalid limit": "Limite invalide",
+ "Invalid time '{0}' (too far in the past)": "Durée « {0} » invalide (trop loin dans le passé)",
+ "Must be a list": "Doit être une liste",
+ "Must be a whole number": "Doit être un nombre entier",
+ "PASSWORD contains characters that cannot be stored": "PASSWORD contient des caractères impossibles à enregistrer",
+ "PASSWORD must be text": "PASSWORD doit être du texte"
 }

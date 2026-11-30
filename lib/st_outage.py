@@ -40,11 +40,21 @@ def loss_point(ctx: dict, utime: float) -> dict:
     }
 
 
+_ENQUEUE_LOCK = threading.Lock()
+
+
 def enqueue(queue: dict, point: dict, max_size: int) -> None:
-    """Ajoute un point à la file du client (clé = sha1 du point), en retirant les plus anciens au-delà de max_size."""
-    while len(queue) >= max_size:
-        queue.pop(next(iter(queue)))
-    queue[hashlib.sha1(str(point).encode()).hexdigest()] = point
+    """Ajoute un point à la file du client (clé = sha1 du point), en retirant les plus anciens au-delà de max_size.
+    Plusieurs fils de lecture ajoutent en même temps : sans verrou, deux fils retiraient la même plus ancienne
+    mesure (KeyError), ou itéraient pendant qu'un autre modifiait (RuntimeError), et la mesure en cours se perdait."""
+    key = hashlib.sha1(str(point).encode()).hexdigest()
+    with _ENQUEUE_LOCK:
+        while len(queue) >= max_size:
+            try:
+                queue.pop(next(iter(queue)), None)
+            except (StopIteration, RuntimeError):  # vidée ou modifiée en même temps par l'envoi : on réessaie
+                break
+        queue[key] = point
 
 
 CLOCK_JUMP_SUMMARY_S = 600  # au plus un message visible (INFO) par période sur les sauts d'horloge

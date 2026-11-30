@@ -7,6 +7,7 @@ Réglages (section [GRAFANA] de la configuration, page Grafana de l'interface) :
 DATASOURCE_URL (adresse de VictoriaMetrics vue par Grafana ; par défaut celle de la première base VictoriaMetrics),
 VERIFY_TLS. Bibliothèque standard uniquement.
 """
+import http.client
 import json
 import re
 import ssl
@@ -31,11 +32,16 @@ def _urllib(verify):
         req = urllib.request.Request(url, data=body.encode() if body else None, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
-                return r.status, json.loads(r.read() or b"null")
+                raw = r.read()
+                try:
+                    return r.status, json.loads(raw or b"null")
+                except ValueError:  # page HTML d'un mandataire ou d'une connexion SSO, réponse tronquée
+                    raise GrafanaError(f"Grafana answered HTTP {r.status} with something that is not JSON "
+                                       f"(a login page or a proxy in the way?): {raw[:80]!r}")
         except urllib.error.HTTPError as exc:
             try:
                 return exc.code, json.loads(exc.read() or b"null")
-            except ValueError:
+            except (ValueError, http.client.HTTPException, OSError):
                 return exc.code, {"message": exc.reason}
     return call
 
@@ -67,6 +73,10 @@ class Client:
                                      json.dumps(body) if body is not None else None)
         except OSError as exc:
             raise GrafanaError(f"Grafana unreachable: {exc}")
+        except http.client.HTTPException as exc:  # réponse coupée (IncompleteRead), adresse invalide (InvalidURL)
+            raise GrafanaError(f"Grafana answered something unusable: {type(exc).__name__}: {exc}")
+        except ValueError as exc:  # adresse que urllib refuse
+            raise GrafanaError(f"Grafana address not usable: {exc}")
         if status in (401, 403):
             raise GrafanaError("Grafana refused the token or its role (a service account with the Admin role is needed to manage the data source)")
         return status, data

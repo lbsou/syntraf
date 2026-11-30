@@ -1,5 +1,6 @@
 """Écriture TOML des textes libres (lib/st_toml.py) : toml 0.10.2 écrit mal « \\x » et les caractères de contrôle,
 ce qui rendait config.toml illisible (ex. une description « C:\\Users\\xavier »)."""
+import os
 import sys
 from pathlib import Path
 
@@ -87,3 +88,29 @@ def test_an_old_file_in_the_system_encoding_still_loads(tmp_path, monkeypatch):
     f = tmp_path / "c.toml"
     f.write_bytes('D = "Québec"\n'.encode("cp1252"))
     assert st_toml.load(f) == {"D": "Québec"}
+
+
+def test_a_write_interrupted_midway_leaves_the_previous_config_intact(monkeypatch, tmp_path):
+    """write_toml réécrivait config.toml en place (O_TRUNC) : un arrêt ou un disque plein pendant l'écriture le
+    laissait vide ou tronqué, et la sonde perdait son serveur et son jeton. Écriture atomique (temporaire + replace)."""
+    from lib import st_read_toml
+    f = tmp_path / "config.toml"
+    f.write_text('[CLIENT]\nSERVER = "10.0.0.1"\nTOKEN = "secret"\n', encoding="utf-8")
+    before = f.read_text(encoding="utf-8")
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    try:
+        st_read_toml.write_toml({"CLIENT": {"SERVER": "10.0.0.1", "TOKEN": "secret", "KEY": "x"}}, str(f))
+    except OSError:
+        pass
+    assert f.read_text(encoding="utf-8") == before
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml"], "fichier temporaire laissé derrière"
+
+
+def test_write_toml_replaces_the_file_and_keeps_it_private(tmp_path):
+    from lib import st_read_toml
+    f = tmp_path / "config.toml"
+    f.write_text("A = 1\n", encoding="utf-8")
+    assert st_read_toml.write_toml({"A": 2, "B": "é"}, str(f)) is True
+    assert st_toml.load(f) == {"A": 2, "B": "é"}
+    if os.name != "nt":
+        assert (f.stat().st_mode & 0o777) == 0o600

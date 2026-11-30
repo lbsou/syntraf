@@ -75,7 +75,7 @@ class Settings:
         g = g or {}
         protocol = str(g.get("SYSLOG_PROTOCOL") or "udp").strip().lower()
         port = str(g.get("SYSLOG_PORT") or "").strip()
-        return cls(host=str(g.get("SYSLOG_HOST") or "").strip(), port=int(port) if port.isdigit() else 0,
+        return cls(host=str(g.get("SYSLOG_HOST") or "").strip(), port=int(port) if port.isascii() and port.isdigit() else 0,
                    protocol=protocol, format=str(g.get("SYSLOG_FORMAT") or "rfc5424").strip().lower(),
                    level=str(g.get("SYSLOG_LEVEL") or "WARNING").strip().upper(),
                    facility=str(g.get("SYSLOG_FACILITY") or "local0").strip().lower(),
@@ -90,7 +90,7 @@ def setting_errors(values):
         return {}
     checks = {
         "SYSLOG_HOST": HOST_RE.match(v["SYSLOG_HOST"]) is not None,
-        "SYSLOG_PORT": not v["SYSLOG_PORT"] or (v["SYSLOG_PORT"].isdigit() and 1 <= int(v["SYSLOG_PORT"]) <= 65535),
+        "SYSLOG_PORT": not v["SYSLOG_PORT"] or (v["SYSLOG_PORT"].isascii() and v["SYSLOG_PORT"].isdigit() and 1 <= int(v["SYSLOG_PORT"]) <= 65535),
         "SYSLOG_PROTOCOL": not v["SYSLOG_PROTOCOL"] or v["SYSLOG_PROTOCOL"].lower() in PROTOCOLS,
         "SYSLOG_FORMAT": not v["SYSLOG_FORMAT"] or v["SYSLOG_FORMAT"].lower() in FORMATS,
         "SYSLOG_LEVEL": not v["SYSLOG_LEVEL"] or v["SYSLOG_LEVEL"].upper() in LEVELS,

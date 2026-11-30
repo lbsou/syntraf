@@ -28,6 +28,8 @@ import threading
 import time
 import uuid
 
+from lib import st_cc_commands
+
 log = logging.getLogger("syntraf." + __name__)
 
 DEFAULT_PORT = 5201
@@ -58,7 +60,8 @@ def size_bps(text):
 
 
 def _int_in(value, low, high):
-    return str(value).strip().isdigit() and low <= int(value) <= high
+    text = str(value).strip()
+    return text.isascii() and text.isdigit() and low <= int(text) <= high
 
 
 def field_errors(v, mesh_groups=(), with_uid=True):
@@ -296,12 +299,14 @@ SCHEDULER = Scheduler()
 def dispatch(job, commands, port=DEFAULT_PORT):
     """Le test devient deux actions : le répondeur ouvre iperf3 -s un peu avant que l'initiateur lance iperf3 -c."""
     test = dict(job["test"], **(job.get("auto") or {}))
-    commands.setdefault(job["responder"], []).append(
-        {"ACTION": "TCP_TEST", "ROLE": "server", "PORT": port, "START_AT": job["start_at"] - 3,
-         "IDLE_S": job.get("run_s", job["slot_s"]), "RUN_ID": job["run_id"]})
-    commands.setdefault(job["initiator"], []).append(
-        {"ACTION": "TCP_TEST", "ROLE": "client", "ADDRESS": job["address"], "PORT": port, "START_AT": job["start_at"],
-         "DIRECTION": job["direction"], "TEST": test, "PEER": job["responder"], "RUN_ID": job["run_id"]})
+    # Par st_cc_commands.enqueue (sous son verrou) : la session d'une sonde dépile ces files, la webui et d'autres fils
+    # les modifient ; un ajout direct pouvait se perdre dans une file que le renommage d'une sonde venait de déplacer.
+    st_cc_commands.enqueue(commands, job["responder"], {
+        "ACTION": "TCP_TEST", "ROLE": "server", "PORT": port, "START_AT": job["start_at"] - 3,
+        "IDLE_S": job.get("run_s", job["slot_s"]), "RUN_ID": job["run_id"]})
+    st_cc_commands.enqueue(commands, job["initiator"], {
+        "ACTION": "TCP_TEST", "ROLE": "client", "ADDRESS": job["address"], "PORT": port, "START_AT": job["start_at"],
+        "DIRECTION": job["direction"], "TEST": test, "PEER": job["responder"], "RUN_ID": job["run_id"]})
 
 
 # ------------------------------------------------------------------------------- résultats (côté serveur)

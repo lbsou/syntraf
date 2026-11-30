@@ -20,6 +20,8 @@ class st_obj_process_n_thread:
                 self.packet_sent = None
                 # Session iperf3 : le pair a-t-il répondu, et quand est arrivée la dernière mesure (monotone) ?
                 self.peer_reached = False
+                # Retiré par close() : un iperf3 que la surveillance lance après coup est alors tué (voir adopt)
+                self.closing = False
                 self.measured_at = None
             elif kwargs['syntraf_instance_type'] == "SERVER" or kwargs['syntraf_instance_type'] == "CLIENT" or \
                     kwargs['syntraf_instance_type'] == "SERVER_SOCKET" or kwargs['syntraf_instance_type'] == "READ_LOG" or kwargs['syntraf_instance_type'] == "WEBUI" or kwargs['syntraf_instance_type'] == "COVARIANCE" or kwargs['syntraf_instance_type'] == "STATS" or kwargs['syntraf_instance_type'] == "UDP_HOLE":
@@ -80,10 +82,26 @@ class st_obj_process_n_thread:
 
     def close(self):
         if hasattr(self, 'subproc'):
+            self.closing = True  # avant de lire subproc : voir adopt()
             if self.subproc:
                 self.subproc.kill()
         elif hasattr(self, 'thread_obj'):
             self.thread_obj.join(0.01)
+
+    def adopt(self, proc):
+        """Range le processus lancé par la surveillance. Si NEWCONFIG a retiré cet objet entre-temps (close() ne
+        voyait pas encore de processus à tuer), le processus est tué ici : sinon il resterait iperf3 orphelin, et le
+        tour suivant en lancerait un second pour le même flux. Chaque côté écrit puis lit (subproc / closing) : l'un des
+        deux voit toujours l'autre. Renvoie False si le processus a été tué."""
+        self.subproc = proc
+        if getattr(self, 'closing', False):
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001 - déjà terminé
+                pass
+            return False
+        return True
 
     def touch_last_activity(self):
         self.last_activity = datetime.now()

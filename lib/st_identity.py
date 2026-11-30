@@ -16,6 +16,7 @@ import secrets
 import threading
 import time
 
+from lib.st_files import write_private_atomic
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -80,9 +81,9 @@ class ServerPin:
             if not secrets.compare_digest(actual, expected):
                 raise IdentityError(f"SERVER KEY {actual} IS NOT THE EXPECTED {expected}")
             return "OK"
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(actual + "\n")
+        # Atomique : un fichier vidé ou tronqué par un arrêt en cours d'écriture ferait épingler le premier serveur
+        # venu à la connexion suivante (vide), ou refuser à jamais le vrai (empreinte coupée)
+        write_private_atomic(self.path, actual + "\n")
         return "PINNED"
 
 

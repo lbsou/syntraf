@@ -1,5 +1,6 @@
 # SYNTRAF GLOBAL IMPORT
 from lib.st_global import CompilationOptions, DefaultValues
+from lib import st_outage
 
 # SYNTRAF SERVER IMPORT
 if not CompilationOptions.client_only:
@@ -214,11 +215,9 @@ def save_to_server(values, config, edge_type, edge_dict_key, packet_loss, packet
     json_body = generate_json(values, config, edge_type, edge_dict_key, packet_loss, packet_total)
 
     try:
-        # Make sure that the CLIENT_METRICS_QUEUE does not get too big
-        if len(dict_data_to_send_to_server) >= DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE:
-            dict_data_to_send_to_server.pop(next(iter(dict_data_to_send_to_server)))
-
-        dict_data_to_send_to_server[hashlib.sha1(str(json_body).encode()).hexdigest()] = json_body
+        # La file du client reste bornée (DEFAULT_CLIENT_METRICS_QUEUE_SIZE), les plus anciennes mesures d'abord ;
+        # même fonction que les autres producteurs (verrouillée : plusieurs fils de lecture écrivent en même temps)
+        st_outage.enqueue(dict_data_to_send_to_server, json_body, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE)
 
     except Exception as exc:
         log.error(f"save_to_server:{type(exc).__name__}:{exc}")

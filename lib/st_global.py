@@ -54,7 +54,7 @@ class CompilationOptions:
 
 class DefaultValues:
     # GLOBAL
-    SYNTRAF_VERSION = "0.45.46"
+    SYNTRAF_VERSION = "0.45.85"
     SYNTRAF_ROOT_DIR = pathlib.Path(__file__).parent.parent.absolute()  # code de la version qui tourne
     # Données (clés, état) : dans l'installation en place, même quand une release installée à distance tourne
     # (st_updater la désigne par SYNTRAF_BASE_DIR) ; sinon l'identité du client changerait à chaque mise à jour.
@@ -99,7 +99,7 @@ class DefaultValues:
 
     # IPERF3
     DEFAULT_DSCP = "0"
-    DEFAULT_PACKET_SIZE = 32
+    DEFAULT_PACKET_SIZE = "32"  # chaîne, comme les autres valeurs passées à la ligne de commande d'iperf3
     DEFAULT_INTERVAL = "1"
     DEFAULT_BANDWIDTH = "100k"
     DEFAULT_PORT_RANGE = "15000-16000"

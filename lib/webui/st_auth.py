@@ -397,6 +397,23 @@ def _audit(action, summary):
     st_config_store.log_event(current_app.config["config_file_path"], actor(), action, summary)
 
 
+def _json_body():
+    # Un corps JSON qui n'est pas un objet (liste, texte, nombre) vaut un corps vide : « champ manquant », pas un 500
+    body = request.get_json(silent=True)
+    return body if isinstance(body, dict) else {}
+
+
+def _password(body):
+    password = body.get("PASSWORD", "")
+    if not isinstance(password, str):
+        raise AccessError("PASSWORD must be text")
+    try:
+        password.encode("utf-8")  # un substitut UTF-16 isolé ne se code pas : le hachage échouerait en 500
+    except UnicodeEncodeError:
+        raise AccessError("PASSWORD contains characters that cannot be stored")
+    return password
+
+
 @st_auth_bp.get("/api/v1/auth/me")
 def me():
     return jsonify({"actor": g.get("actor"), "user": session.get("user")})
@@ -409,9 +426,9 @@ def list_users():
 
 @st_auth_bp.post("/api/v1/auth/users")
 def create_user():
-    body = request.get_json(silent=True) or {}
+    body = _json_body()
     try:
-        store_of(current_app).add_user(str(body.get("NAME", "")).strip(), str(body.get("PASSWORD", "")))
+        store_of(current_app).add_user(str(body.get("NAME", "")).strip(), _password(body))
     except AccessError as exc:
         return _api_error(exc)
     _audit("CREATE_USER", f"User '{body.get('NAME')}' created")
@@ -420,9 +437,9 @@ def create_user():
 
 @st_auth_bp.put("/api/v1/auth/users/<name>")
 def change_password(name):
-    body = request.get_json(silent=True) or {}
+    body = _json_body()
     try:
-        store_of(current_app).set_password(name, str(body.get("PASSWORD", "")))
+        store_of(current_app).set_password(name, _password(body))
     except AccessError as exc:
         return _api_error(exc)
     if name == session.get("user"):
@@ -448,7 +465,7 @@ def list_tokens():
 
 @st_auth_bp.post("/api/v1/auth/tokens")
 def create_api_token():
-    body = request.get_json(silent=True) or {}
+    body = _json_body()
     name = str(body.get("NAME", "")).strip()
     try:
         value = store_of(current_app).create_token(name)

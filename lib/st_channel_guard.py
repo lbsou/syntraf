@@ -25,18 +25,70 @@ CLEAN_MAX = 120
 
 
 def allowed(command, authenticated):
-    return authenticated or command in PREAUTH_COMMANDS
+    # un type non hachable (liste, dict) venu du JSON ferait lever TypeError à « in » : ce n'est pas une commande
+    return authenticated or (isinstance(command, str) and command in PREAUTH_COMMANDS)
 
 
 def max_message_bytes(authenticated):
     return MAX_MESSAGE_BYTES if authenticated else MAX_PREAUTH_BYTES
 
 
+AUTH_ADMITTED_FIELDS = ("CLIENT_UID", "PUBLIC_KEY", "TIMESTAMP", "SYNTRAF_CLIENT_VERSION")
+
+
+def auth_payload_error(message, admitted=False):
+    """Raison pour laquelle un message AUTH est inexploitable, None s'il est acceptable.
+
+    Avant la décision d'admission : la charge est un objet dont CLIENT_UID est un nom (un client refusé ou en attente
+    d'approbation reste répondu même sans les autres champs : sondes plus anciennes). Une fois admis (admitted=True) :
+    la clé, la version et l'horodatage (nombre fini) sont aussi obligatoires. Les champs facultatifs (jeton,
+    interfaces, capacités...) sont tolérés par le reste de l'authentification."""
+    payload = message.get("PAYLOAD") if isinstance(message, dict) else None
+    if not isinstance(payload, dict):
+        return "AUTH PAYLOAD IS NOT AN OBJECT"
+    if not isinstance(payload.get("CLIENT_UID"), str) or not payload["CLIENT_UID"]:
+        return "AUTH CLIENT_UID IS NOT A NAME"
+    if admitted:
+        missing = [k for k in AUTH_ADMITTED_FIELDS if k not in payload]
+        if missing:
+            return f"AUTH PAYLOAD LACKS {', '.join(missing)}"
+        ts = payload["TIMESTAMP"]
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)) or ts != ts or ts in (float("inf"), float("-inf")):
+            return "AUTH TIMESTAMP IS NOT A NUMBER"
+    return None
+
+
+# Commandes dont la charge est un objet (None toléré là où le serveur lisait déjà « PAYLOAD or {} »)
+OBJECT_PAYLOADS = frozenset({"SAVE_STATS_METRIC", "SYSTEM_INFOS", "SAVE_THREAD_STATUS", "SAVE_LOGS", "UPDATE_STATUS",
+                             "GET_RELEASE_CHUNK"})
+OPTIONAL_PAYLOADS = frozenset({"SAVE_LOGS", "UPDATE_STATUS", "GET_RELEASE_CHUNK"})
+STATS_FIELDS = ("timestamp", "if_pct_usage_rx", "if_pct_usage_tx", "mem_pct_free", "cpu_pct_usage")
+
+
+def message_error(message):
+    """Raison pour laquelle un message d'une session authentifiée est inexploitable (pas de commande, charge du
+    mauvais type, champ obligatoire absent), None s'il est acceptable. La session fautive est fermée, jamais le serveur."""
+    command = message.get("COMMAND")
+    if not isinstance(command, str):
+        return "MESSAGE WITHOUT A COMMAND"
+    payload = message.get("PAYLOAD")
+    if command in OBJECT_PAYLOADS and not isinstance(payload, dict) and not (payload is None and command in OPTIONAL_PAYLOADS):
+        return f"{clean(command)} PAYLOAD IS NOT AN OBJECT"
+    if command == "SAVE_STATS_METRIC":
+        absent = [k for k in STATS_FIELDS if k not in payload]
+        if absent:
+            return f"SAVE_STATS_METRIC PAYLOAD LACKS {', '.join(absent)}"
+        if any(isinstance(payload[k], (dict, list)) for k in STATS_FIELDS):
+            return "SAVE_STATS_METRIC VALUES ARE NOT SCALARS"
+    return None
+
+
 def authorized_points(points, uid):
     """(points gardés, nombre rejetés) : seuls les points SYNTRAF dont l'étiquette SERVER est uid."""
     if not isinstance(points, list):
         return [], 1
-    kept = [p for p in points if isinstance(p, dict) and p.get("measurement") in CLIENT_MEASUREMENTS
+    kept = [p for p in points if isinstance(p, dict) and isinstance(p.get("measurement"), str)
+            and p["measurement"] in CLIENT_MEASUREMENTS
             and isinstance(p.get("tags"), dict) and p["tags"].get("SERVER") == uid]
     return kept, len(points) - len(kept)
 

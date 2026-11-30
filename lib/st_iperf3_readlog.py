@@ -77,6 +77,28 @@ def json_start(event, iperf3_obj):
 RESYNC_AFTER_S = 2.0
 
 
+def read_interval_s(config, edge_type, edge_key):
+    """INTERVAL d'un flux en secondes. validate_interval accepte un décimal (« 1.5 ») : int() faisait échouer chaque
+    lecture. KeyError si le flux n'est plus dans la configuration (read_log s'en sert pour s'arrêter)."""
+    value = config[f"{edge_type}S"][edge_key]['INTERVAL']
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return float(DefaultValues.DEFAULT_INTERVAL)
+    return seconds if seconds > 0 else float(DefaultValues.DEFAULT_INTERVAL)
+
+
+def clamp_loss(loss, packet_loss):
+    """Perte jamais négative (texte). iperf3 retire une perte comptée quand le paquet arrive en retard : l'intervalle
+    suivant annonce « -1/50 (-2%) », ce qui n'est pas une perte."""
+    try:
+        if float(loss) < 0 or float(packet_loss) < 0:
+            return "0", "0"
+    except ValueError:
+        pass
+    return loss, packet_loss
+
+
 def json_interval(event, iperf3_obj, now=None):
     """Mesures du sens reçu : {utime, timestamp, bitrate_kbps, jitter, loss, packet_loss, packet_total}, ou None
     (émetteur seul).
@@ -99,8 +121,9 @@ def json_interval(event, iperf3_obj, now=None):
         if iperf3_obj is not None:
             iperf3_obj.clock_offset = offset
     packets = int(rx.get("packets") or 0)
-    lost = int(rx.get("lost_packets") or 0)
-    loss, jitter = float(rx.get("lost_percent") or 0), float(rx.get("jitter_ms") or 0)
+    # paquets hors ordre : iperf3 annonce une perte négative quand un paquet compté perdu arrive en retard
+    lost = max(0, int(rx.get("lost_packets") or 0))
+    loss, jitter = min(100.0, max(0.0, float(rx.get("lost_percent") or 0))), float(rx.get("jitter_ms") or 0)
     if packets == 0:  # plus rien reçu dans l'intervalle (comme la ligne texte « 0/0 (0%) »)
         loss, jitter = 100.0, 0.0
     if iperf3_obj is not None:
@@ -207,8 +230,12 @@ def read_log(edge_key, edge_type, config, dict_data_to_send_to_server, threads_n
             line = next(lines, None)
             if line:
                 if not parse_line(line, config, edge_key, edge_type, dict_data_to_send_to_server, current_obj_process_n_thread):
-                    break
-            time.sleep(int(config[f"{edge_type}S"][edge_key]['INTERVAL']) / 2)
+                    if edge_key not in (config.get(f"{edge_type}S") or {}):
+                        log.debug(f"READ_LOG FOR {edge_type} {edge_key} STOPPED: REMOVED FROM THE CONFIGURATION")
+                        return
+                    # Ligne illisible (déjà journalisée par parse_line) : on l'ignore. Sortir de la boucle tuait le fil
+                    # pour toute la session, sans que rien ne le relance : le flux n'était plus mesuré.
+            time.sleep(read_interval_s(config, edge_type, edge_key) / 2)
 
     except KeyError as exc:
         if edge_key not in (config.get(f"{edge_type}S") or {}):
@@ -228,6 +255,8 @@ def tail(config: {}, edge_type: string, edge_key: string, exit_boolean: [], thre
     try:
         utime_last_event = None
         iperf3_obj_process_n_thread = wait_iperf3(config, edge_type, edge_key, exit_boolean, threads_n_processes)
+        if iperf3_obj_process_n_thread is None:  # arrêt demandé avant que l'iperf3 ne soit lancé
+            return
         current_obj_process_n_thread.iperf3_obj_process_n_thread = iperf3_obj_process_n_thread
 
         log.debug(f"READLOG THREAD ACQUIRED IPERF3 STDOUT FOR {edge_type} - {iperf3_obj_process_n_thread.name} -  {edge_key}")
@@ -246,6 +275,8 @@ def tail(config: {}, edge_type: string, edge_key: string, exit_boolean: [], thre
             except Exception as exc:
                 #log.debug("22222222222222222222222222222222222222222222222")
                 iperf3_obj_process_n_thread = wait_iperf3(config, edge_type, edge_key, exit_boolean, threads_n_processes)
+                if iperf3_obj_process_n_thread is None:
+                    return
                 current_obj_process_n_thread.iperf3_obj_process_n_thread = iperf3_obj_process_n_thread
                 #log.error(f"tail:{type(exc).__name__}:{exc}", exc_info=True)
             else:
@@ -258,9 +289,11 @@ def tail(config: {}, edge_type: string, edge_key: string, exit_boolean: [], thre
                         utime_last_event = time.time()
                         yield line
 
-            time.sleep(int(config[f"{edge_type}S"][edge_key]['INTERVAL']) / 4)
+            time.sleep(read_interval_s(config, edge_type, edge_key) / 4)
             log.debug(f"TAIL SLEEPING")
 
+    except KeyError:  # flux retiré de la configuration (NEWCONFIG) : arrêt normal du lecteur, pas une erreur
+        log.debug(f"tail: {edge_type} {edge_key} IS NO LONGER CONFIGURED, READER STOPS")
     except Exception as exc:
         log.error(f"tail:{type(exc).__name__}:{exc}", exc_info=True)
 
@@ -311,6 +344,7 @@ def parse_line(line: string, _config: {}, edge_key: string, edge_type: string, d
             current_obj_process_n_thread.last_activity = datetime.now()
 
             timestamp, utime, bitrate, jitter, loss, packet_loss, packet_total = extract_values_from_iperf3_result_line(line)
+            loss, packet_loss = clamp_loss(loss, packet_loss)
 
             # when 100% packet loss, iperf report 0 for all values except jitter
             # ie: [  5]   4.00-5.00   sec  0.00 Bytes  0.00 bits/sec  0.024 ms  0/0 (0%)
@@ -324,7 +358,7 @@ def parse_line(line: string, _config: {}, edge_key: string, edge_type: string, d
             else:
                 flow = (_config['LISTENERS'][edge_key]['UID_CLIENT'], _config['LISTENERS'][edge_key]['UID_SERVER'])
             ctx = _flow_ctx(_config, edge_type, edge_key, *flow)
-            for point in SILENCE.record(st_outage.flow_uid(ctx), utime, int(_config[edge_type][edge_key]['INTERVAL']), ctx):
+            for point in SILENCE.record(st_outage.flow_uid(ctx), utime, read_interval_s(_config, edge_type[:-1], edge_key), ctx):
                 st_outage.enqueue(dict_data_to_send_to_server, point, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE)
 
             # When we have bidir activated, the server will transmit
@@ -347,6 +381,12 @@ def parse_line(line: string, _config: {}, edge_key: string, edge_type: string, d
         else:
             log.debug(f"tail(): {edge_key} - LINE DOES NOT CONTAIN METRICS:{line}")
 
+    except KeyError:
+        if edge_key not in (_config.get(edge_type) or {}):  # flux retiré par NEWCONFIG : sa dernière ligne est sans objet
+            log.debug(f"parse_line: {edge_type} {edge_key} IS NO LONGER CONFIGURED, LINE DROPPED")
+            return True
+        log.error(f"parse_line:KeyError", exc_info=True)
+        return False
     except Exception as exc:
         log.error(f"parse_line:{type(exc).__name__}:{exc}", exc_info=True)
         return False
@@ -359,7 +399,10 @@ def _parse_json(event, _config, edge_key, edge_type, dict_data_to_send_to_server
     try:
         kind = event.get("event")
         section = "CONNECTORS" if edge_type == "CONNECTOR" else "LISTENERS"
-        edge = _config[section][edge_key]
+        edge = (_config.get(section) or {}).get(edge_key)
+        if edge is None:  # flux retiré par NEWCONFIG : sa dernière ligne est sans objet
+            log.debug(f"_parse_json: {section} {edge_key} IS NO LONGER CONFIGURED, LINE DROPPED")
+            return True
         if kind == "start":
             json_start(event, iperf3_obj)
         elif kind == "error":
@@ -373,7 +416,7 @@ def _parse_json(event, _config, edge_key, edge_type, dict_data_to_send_to_server
             flow = (edge['UID_SERVER'], edge['UID_CLIENT']) if section == "CONNECTORS" else \
                 (edge['UID_CLIENT'], edge['UID_SERVER'])
             ctx = _flow_ctx(_config, section, edge_key, *flow)
-            for point in SILENCE.record(st_outage.flow_uid(ctx), m["utime"], int(edge['INTERVAL']), ctx):
+            for point in SILENCE.record(st_outage.flow_uid(ctx), m["utime"], read_interval_s(_config, section[:-1], edge_key), ctx):
                 st_outage.enqueue(dict_data_to_send_to_server, point, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE)
             save_to_server([flow[0], flow[1], m["timestamp"], m["utime"], m["bitrate_kbps"], m["jitter"], m["loss"]],
                            _config, section, edge_key, m["packet_loss"], m["packet_total"], dict_data_to_send_to_server)
@@ -386,18 +429,14 @@ def _parse_json(event, _config, edge_key, edge_type, dict_data_to_send_to_server
 # Wait for iperf3 to start
 def wait_iperf3(config: {}, edge_type: string, edge_key: string, exit_boolean: [], threads_n_processes: []):
 
-    # find corresponding iperf3 thread
-    iperf3_obj_process_n_thread = get_obj_process_n_thread(threads_n_processes, edge_type, edge_key)
-
     while True:
         if exit_boolean[0]:
             return None
-        try:
-            if iperf3_obj_process_n_thread.subproc is not None:
-                return iperf3_obj_process_n_thread
-        except Exception as exc:
-            pass
-        time.sleep(int(config[f"{edge_type}S"][edge_key]['INTERVAL']) / 2)
+        # chercher à chaque tour : le fil iperf3 peut être enregistré après le démarrage de la lecture
+        iperf3_obj_process_n_thread = get_obj_process_n_thread(threads_n_processes, edge_type, edge_key)
+        if iperf3_obj_process_n_thread is not None and iperf3_obj_process_n_thread.subproc is not None:
+            return iperf3_obj_process_n_thread
+        time.sleep(read_interval_s(config, edge_type, edge_key) / 2)
 
 
 def format_line(line: string):

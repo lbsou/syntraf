@@ -90,11 +90,12 @@ def test_save_returns_ok_on_204_and_posts_to_api_v2_write(server):
     assert len(body.strip().splitlines()) == 2
 
 
-def test_save_returns_error_on_500_and_sets_offline(server):
+def test_save_returns_error_on_500_but_the_database_stays_online(server):
+    # Une réponse HTTP prouve que la base est là : ce lot échoue, la base n'est pas sautée pour les autres sondes.
     obj = vm.VictoriaMetricsObj(config(server.server_port), "VM_LAB")
     Recorder.status = 500
     assert obj.save_metrics_to_database_with_buffer([POINT], ("1.2.3.4", 1), "LAB_C1") == "ERROR"
-    assert obj.status == "OFFLINE"
+    assert obj.status == "ONLINE"
 
 
 def test_save_returns_error_when_unreachable():

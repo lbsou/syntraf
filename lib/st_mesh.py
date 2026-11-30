@@ -6,16 +6,17 @@ from lib.st_process_and_thread import *
 from lib.st_read_toml import read_conf
 from lib.st_conf_validation import valid_dir_rsa_keypair, validate_ipv4
 from lib.st_obj_cc_client import cc_client
-from lib.st_cc_commands import queue_client_ip_update, next_command, dynamic_client_uids, ForgetScheduler
+from lib.st_cc_commands import (queue_client_ip_update, next_command, dynamic_client_uids, ForgetScheduler, enqueue,
+                                replace_action)
 from lib.st_sockutil import recv_exact, recv_message, ProtocolViolation
 from lib import st_addresses
 from lib import st_channel_guard as guard
 from lib import st_identity
 from lib import st_preauth
-from lib.st_files import open_private
+from lib.st_files import open_private, write_private_atomic
 from lib.st_config_diff import edges_to_restart, reuse_keys
 from lib.st_iperf3_credentials import load_or_create
-from lib import st_enrollment, st_log_forward, st_log_store, st_nat, st_release, st_syslog, st_updater
+from lib import st_db_write, st_enrollment, st_log_forward, st_log_store, st_nat, st_release, st_syslog, st_updater
 import base64
 import itertools
 
@@ -64,17 +65,42 @@ client_log = logging.getLogger("syntraf." + "lib.st_client")
 #################################################################################
 ###  SOCKET RCV
 #################################################################################
-def sock_rcv(sckt, max_bytes=guard.MAX_MESSAGE_BYTES, deadline=None):
-    """Message suivant (dict) ; None si la connexion se ferme. Taille bornée (max_bytes) et échéance facultative :
-    ProtocolViolation au-delà (voir lib/st_channel_guard.py)."""
+def sock_rcv(sckt, max_bytes=guard.MAX_MESSAGE_BYTES, deadline=None, min_rate=None):
+    """Message suivant (dict) ; None si la connexion se ferme. Taille bornée (max_bytes) et échéance facultative
+    (prolongée selon la taille du message si min_rate est donné) : ProtocolViolation au-delà (voir
+    lib/st_channel_guard.py)."""
     try:
-        data = recv_message(sckt, max_bytes, deadline)
+        data = recv_message(sckt, max_bytes, deadline, min_rate)
         if data is None: return None
-        result = json.loads(data)
+        try:
+            result = json.loads(data)
+        except (ValueError, RecursionError) as exc:  # JSON invalide, octets non UTF-8, imbrication démesurée
+            raise ProtocolViolation(f"invalid JSON message ({type(exc).__name__})") from exc
+        if not isinstance(result, dict):  # « null » passait pour une connexion fermée ; les autres plantaient plus loin
+            raise ProtocolViolation(f"message is not a JSON object ({type(result).__name__})")
         return result
 
     except Exception as exc:
         raise exc
+
+
+# Un message du serveur doit arriver en entier dans ce délai (plus que le délai d'un recv), prolongé de taille / débit
+# minimal : un morceau de release (256 Kio, ~350 ko en base64) dépassait 60 s sous ~47 kbit/s utiles. 1000 octets/s
+# (8 kbit/s) : en deçà, le pair est coupé comme avant.
+CLIENT_MESSAGE_DEADLINE_S = 60
+CLIENT_MIN_RATE_BYTES_S = 1000
+
+
+def client_rcv(ssl_conn):
+    """sock_rcv côté sonde, avec une échéance globale par message : le délai du socket ne borne que chaque recv(), et un
+    serveur qui envoie un octet de temps en temps gardait la sonde indéfiniment sur un seul message."""
+    timeout = ssl_conn.gettimeout() if hasattr(ssl_conn, "gettimeout") else None
+    try:
+        return sock_rcv(ssl_conn, deadline=time.monotonic() + CLIENT_MESSAGE_DEADLINE_S,
+                        min_rate=CLIENT_MIN_RATE_BYTES_S)
+    finally:
+        if hasattr(ssl_conn, "settimeout"):
+            ssl_conn.settimeout(timeout)  # l'échéance a pu abaisser le délai du socket
 
 
 #################################################################################
@@ -140,6 +166,17 @@ def get_system_infos():
 def client_sck_init(_config):
     ssl_conn = None
     try:
+        # Résolution d'abord, une seule fois : un nom introuvable met fin à cette tentative (le watchdog réessaie
+        # dans quelques secondes), au lieu d'une boucle sans fin et sans message qui ne laissait jamais le fil mourir.
+        server_name = _config['CLIENT']['SERVER']
+        try:
+            server_ip_addr = socket.gethostbyname(server_name)
+        except socket.gaierror as e:
+            client_log.warning(f"ERROR RESOLVING THE NAME OF THE SERVER '{server_name}' : {e.strerror or e}")
+            sys.exit()
+        if not validate_ipv4(server_ip_addr):
+            client_log.warning(f"THE SERVER '{server_name}' RESOLVES TO '{server_ip_addr}', NOT AN IPV4 ADDRESS")
+            sys.exit()
 
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
@@ -157,17 +194,6 @@ def client_sck_init(_config):
         ssl_conn = context.wrap_socket(s, server_side=False, do_handshake_on_connect=True)
 
         client_log.info(f"TRYING TO CONNECT TO : {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']}")
-
-        valid_ip = False
-        while not valid_ip:
-            try:
-                server_ip_addr = socket.gethostbyname(socket.gethostbyname(_config['CLIENT']['SERVER']))
-                if validate_ipv4(server_ip_addr):
-                    valid_ip = True
-            except socket.gaierror as e:
-                if e.errno == socket.EAI_AGAIN:
-                    logging.error(f"TEMPORARY FAILURE IN NAME RESOLUTION OF {server_ip_addr}")
-            time.sleep(1)
 
         # CONNECT: short timeout so that a connection attempt started during an outage does not delay the
         # reconnection long after the network is back; then the control channel timeout applies.
@@ -270,7 +296,16 @@ def client_command_update(_config, ssl_conn, received_data):
     """Télécharge la release annoncée par le serveur (par morceaux), la vérifie, l'installe à côté de la version en
     place, puis demande au superviseur de basculer. Un compte rendu est envoyé au serveur dans tous les cas."""
     info = received_data.get('PAYLOAD') or {}
-    rid, expected_sha256, size = info.get('RELEASE'), info.get('SHA256'), int(info.get('SIZE') or 0)
+    rid, expected_sha256 = info.get('RELEASE'), info.get('SHA256')
+    try:
+        size = int(info.get('SIZE') or 0)
+    except (TypeError, ValueError):  # hors de tout try, la session s'arrêtait sur une traceback sans compte rendu
+        client_log.error(f"UPDATE REFUSED: INVALID SIZE {guard.clean(info.get('SIZE'))}")
+        try:
+            sock_send(ssl_conn, {"RELEASE": rid, "STATE": "FAILED", "MESSAGE": "invalid release size"}, "UPDATE_STATUS")
+        except OSError:
+            pass
+        return
     # Nom sûr (il entre dans des chemins) et signature de la clé du serveur épinglée : sinon rien n'est installé
     if not re.fullmatch(r"[A-Za-z0-9_.+-]{1,80}", str(rid or "")) or ".." in str(rid):
         client_log.error(f"UPDATE REFUSED: INVALID RELEASE NAME {guard.clean(rid)}")
@@ -285,6 +320,32 @@ def client_command_update(_config, ssl_conn, received_data):
             pass
         return
     base = str(DefaultValues.SYNTRAF_DATA_DIR)
+    # Release déjà en service, ou déjà installée et en attente de bascule (UPDATE mis deux fois en file) : stage()
+    # supprime le dossier de la release avant de la réextraire, donc celui de la version qui tourne, ou que le
+    # superviseur s'apprête à démarrer. Rien n'est retéléchargé ; la bascule est seulement redemandée si elle attend.
+    if rid == running_release():
+        client_log.info(f"UPDATE TO RELEASE {rid} IGNORED: IT IS THE RELEASE ALREADY RUNNING")
+        try:  # sans compte rendu, la page Mises à jour du serveur reste en attente
+            sock_send(ssl_conn, {"RELEASE": rid, "STATE": "UP_TO_DATE", "MESSAGE": "already running this release"},
+                      "UPDATE_STATUS")
+        except OSError:
+            pass
+        return
+    state = st_updater.read_state(base)
+    if state["current"] == rid and (state["pending"] or {}).get("id") == rid:
+        client_log.info(f"UPDATE TO RELEASE {rid} IGNORED: ALREADY INSTALLED, SWITCHING")
+        try:
+            st_updater.request_restart(base)
+            report = {"RELEASE": rid, "STATE": "STAGED", "MESSAGE": "already installed, switching"}
+        except OSError as exc:
+            # Sans bascule demandée, un STAGED laisserait la page Mises à jour en « SWITCHING » sans fin
+            client_log.error(f"SWITCH TO RELEASE {rid} NOT REQUESTED: {exc}")
+            report = {"RELEASE": rid, "STATE": "FAILED", "MESSAGE": f"switch not requested: {exc}"[:500]}
+        try:
+            sock_send(ssl_conn, report, "UPDATE_STATUS")
+        except OSError:
+            pass
+        return
     client_log.info(f"UPDATE TO RELEASE {rid} REQUESTED BY THE SERVER")
     path = os.path.join(base, "releases", f"download-{rid}.tar.gz")
     try:
@@ -296,7 +357,7 @@ def client_command_update(_config, ssl_conn, received_data):
         with open(path, "wb") as f:
             while True:
                 sock_send(ssl_conn, {"RELEASE": rid, "OFFSET": offset}, "GET_RELEASE_CHUNK")
-                answer = sock_rcv(ssl_conn)
+                answer = client_rcv(ssl_conn)
                 payload = (answer or {}).get('PAYLOAD') or {}
                 if (answer or {}).get('COMMAND') != "RELEASE_CHUNK" or payload.get('ERROR'):
                     raise st_updater.UpdateError(payload.get('ERROR') or "unexpected answer while downloading")
@@ -309,6 +370,17 @@ def client_command_update(_config, ssl_conn, received_data):
         sock_send(ssl_conn, {"RELEASE": rid, "STATE": "STAGED", "MESSAGE": "installed, switching"}, "UPDATE_STATUS")
         client_log.info(f"RELEASE {rid} INSTALLED, ASKING THE SUPERVISOR TO SWITCH")
         st_updater.request_restart(base)
+    except (ProtocolViolation, socket.timeout) as exc:
+        # Lecture interrompue au milieu d'un morceau (échéance, taille, JSON, silence) : le reste du morceau est encore
+        # dans le tube, la lecture suivante le prendrait pour une longueur. La session se ferme (la sonde se
+        # reconnecte) ; le fichier partiel est supprimé plus bas.
+        client_log.error(f"UPDATE TO RELEASE {rid} INTERRUPTED: THE STREAM IS NO LONGER ALIGNED, CLOSING THE SESSION")
+        try:  # le sens d'émission est encore aligné : le serveur apprend pourquoi la release n'est pas installée
+            sock_send(ssl_conn, {"RELEASE": rid, "STATE": "FAILED",
+                                 "MESSAGE": f"download interrupted: {type(exc).__name__}: {exc}"[:500]}, "UPDATE_STATUS")
+        except OSError:
+            pass
+        raise
     except Exception as exc:
         client_log.error(f"UPDATE TO RELEASE {rid} FAILED: {exc}")
         sock_send(ssl_conn, {"RELEASE": rid, "STATE": "FAILED", "MESSAGE": str(exc)[:500]}, "UPDATE_STATUS")
@@ -374,16 +446,12 @@ def client_command_set_token(_config, received_data):
     token = (received_data.get('PAYLOAD') or {}).get('TOKEN')
     if not path or not token:
         return
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(token)
-    os.replace(tmp, path)
+    write_private_atomic(path, token)  # atomique et forcé sur disque ; aucun temporaire laissé en cas d'échec
     _config['CLIENT']['_USE_SHARED_TOKEN'] = False
     client_log.info("OWN TOKEN RECEIVED FROM THE SERVER AND SAVED")
 
 
-SAFE_UID_RE = re.compile(r"^[A-Za-z0-9_-]{4,50}$")
+SAFE_UID_RE = re.compile(r"[A-Za-z0-9_-]{4,50}\Z")  # \Z : « $ » acceptait un saut de ligne final
 
 
 def client_command_set_uid(_config, received_data):
@@ -394,10 +462,7 @@ def client_command_set_uid(_config, received_data):
     if not path or not SAFE_UID_RE.match(uid):
         client_log.error(f"INVALID NAME RECEIVED FROM THE SERVER: '{uid}'")
         return False
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(uid)
-    os.replace(tmp, path)
+    write_private_atomic(path, uid)
     client_log.warning(f"RENAMED BY THE SERVER: '{_config['CLIENT']['CLIENT_UID']}' IS NOW '{uid}'")
     _config['CLIENT']['CLIENT_UID'] = uid
     return True
@@ -464,7 +529,7 @@ def client_send_auth(_config, client_utime, ssl_conn):
                              'CAPABILITIES': ['LIVE_CONFIG']}  # configuration reçue en direct (NEWCONFIG), sans reconnexion
 
         sock_send(ssl_conn, payload_greetings, "AUTH")
-        received_data = sock_rcv(ssl_conn)
+        received_data = client_rcv(ssl_conn)
 
         if not received_data is None:
             if received_data['COMMAND'] == "AUTH_FAILED":
@@ -487,7 +552,7 @@ def client_send_auth(_config, client_utime, ssl_conn):
 def client_receive_configuration(_config, ssl_conn, threads_n_processes, config_file_path, cli_parameters):
     # If successful, receiving configuration!
     client_log.debug(f"WAITING FOR CONFIGURATION")
-    client_apply_configuration(_config, sock_rcv(ssl_conn), threads_n_processes, config_file_path, cli_parameters)
+    client_apply_configuration(_config, client_rcv(ssl_conn), threads_n_processes, config_file_path, cli_parameters)
 
 
 def client_apply_configuration(_config, received_data, threads_n_processes, config_file_path, cli_parameters):
@@ -535,22 +600,32 @@ def client_apply_configuration(_config, received_data, threads_n_processes, conf
                               'GLOBAL': {'IPERF3_AUTH': _config['GLOBAL'].get('IPERF3_AUTH')}}
                 listeners_to_stop, connectors_to_stop = edges_to_restart(_config, new_config)
                 client_log.info(f"NEW CONFIG: RESTARTING {len(listeners_to_stop)} LISTENER(S) AND {len(connectors_to_stop)} CONNECTOR(S)")
-                from lib.st_process_and_thread import terminate_listener_and_childs, terminate_connector_and_childs
-                for thr in list(threads_n_processes):
-                    if thr.syntraf_instance_type == "LISTENER" and thr.name in listeners_to_stop:
-                        thr.close()  # kill first: reading the stderr of a live iperf3 would block
-                        terminate_listener_and_childs(threads_n_processes, thr.name, thr, _config)
-                    elif thr.syntraf_instance_type == "CONNECTOR" and thr.name in connectors_to_stop:
-                        thr.close()
-                        terminate_connector_and_childs(threads_n_processes, thr.name, thr, _config)
+                from lib.st_process_and_thread import (terminate_listener_and_childs, terminate_connector_and_childs,
+                                                       EDGES_LOCK)
 
-                # update local config
-                client_log.debug(f"UPDATING LOCAL CONFIG WITH CONFIG SENT BY SERVER")
-                update_config(received_data, _config)
+                def stop_changed_edges():
+                    for thr in list(threads_n_processes):
+                        if thr.syntraf_instance_type == "LISTENER" and thr.name in listeners_to_stop:
+                            thr.close()  # kill first: reading the stderr of a live iperf3 would block
+                            terminate_listener_and_childs(threads_n_processes, thr.name, thr, _config)
+                        elif thr.syntraf_instance_type == "CONNECTOR" and thr.name in connectors_to_stop:
+                            thr.close()
+                            terminate_connector_and_childs(threads_n_processes, thr.name, thr, _config)
 
-                # Saving RSA keypair for iperf3 authentication
-                client_log.debug(f"SAVING IPERF3 RSA KEYPAIR")
-                save_credentials(received_data, _config)
+                # The new configuration is applied BEFORE the flows that change are stopped: the watchdog runs in
+                # another thread, and between the stop and the update it would restart the flow from the OLD
+                # configuration (an orphan iperf3 for a removed flow, or one with the old parameters).
+                # Le verrou EDGES_LOCK tient jusqu'à la fin des arrêts : save_credentials écrit sur disque entre les deux,
+                # et la surveillance lancerait sinon le nouveau flux pendant que l'ancien tourne encore.
+                with EDGES_LOCK:
+                    client_log.debug(f"UPDATING LOCAL CONFIG WITH CONFIG SENT BY SERVER")
+                    update_config(received_data, _config)
+                    try:
+                        # Saving RSA keypair for iperf3 authentication (before the restart: the new iperf3 reads it)
+                        client_log.debug(f"SAVING IPERF3 RSA KEYPAIR")
+                        save_credentials(received_data, _config)
+                    finally:
+                        stop_changed_edges()
 
                 client_log.info(
                     f"CONFIG WILL LOAD IN LESS THAN {_config['GLOBAL']['WATCHDOG_CHECK_RATE']} seconds (see : WATCHDOG_CHECK_RATE)")
@@ -569,8 +644,25 @@ def client_send_system_infos(ssl_conn):
         raise exc
 
 
+# Recul quand le serveur répond NOK (sa base d'écriture est en panne) : le même lot repartait chaque seconde, avec une
+# erreur journalisée à chaque fois. 1 s, 2 s, 4 s… 60 s ; remis à zéro par un OK ou une nouvelle connexion.
+# L'état est gardé dans la configuration de la sonde (comme _TOKEN_FILE), pas dans une variable de module.
+METRICS_RETRY_MAX_S = 60
+
+
+def _metrics_retry(_config):
+    return _config['CLIENT'].setdefault('_METRICS_RETRY', {"delay": 0.0, "until": 0.0})
+
+
+def _mono():
+    return time.monotonic()
+
+
 def client_send_metrics(_config, ssl_conn, dict_data_to_send_to_server):
     try:
+        retry = _metrics_retry(_config)
+        if _mono() < retry["until"]:
+            return True  # le serveur vient de refuser ce lot : on lui laisse le temps (les mesures restent en file)
         # If we have some metric to save, send them to the server
         # We send a dictionnary to the server in which the key is a hash of the payload, and the payload are the metrics
         # Ounce we receive a ack, the payload will contain a list of all the hashes that were correctly written to disk.
@@ -590,21 +682,25 @@ def client_send_metrics(_config, ssl_conn, dict_data_to_send_to_server):
             sock_send(ssl_conn, values_of_metrics_to_send_to_server, "SAVE_METRIC")
             client_log.debug(
                 f"METRICS DICTIONARY SENT WITH {len(values_of_metrics_to_send_to_server)} METRIC(S), WAITING FOR CONFIRMATION")
-            received_data = sock_rcv(ssl_conn)
+            received_data = client_rcv(ssl_conn)
             if received_data:
                 client_log.debug(
                     f"JUST RECEIVED THE FOLLOWING ANSWER FROM THE SERVER : {received_data['COMMAND']}:{received_data['PAYLOAD']}")
                 if received_data['PAYLOAD'] == "OK":
+                    retry.update(delay=0.0, until=0.0)
                     client_log.debug((
                         f"SERVER CONFIRMED THAT {len(values_of_metrics_to_send_to_server)} METRIC(S) HAS BEEN WRITEN TO DATABASE"))
                     # removing metrics from local queue as the server has acknowledged having written them to disk
                     for id in keys_of_metrics_to_send_to_server:
                         # if the dict has attain max length define (DEFAULT_WRITE_QUEUE_BUFFER_DEPTH), it is possible the id is no longer there.
-                        if id in dict_data_to_send_to_server:
-                            dict_data_to_send_to_server.pop(id)
+                        # pop avec défaut : un autre fil peut la retirer entre un test « in » et le pop (KeyError)
+                        dict_data_to_send_to_server.pop(id, None)
 
                 elif received_data['PAYLOAD'] == "NOK":
-                    client_log.error(f"SERVER WAS UNABLE TO WRITE METRICS TO DATABASE")
+                    retry["delay"] = min(max(retry["delay"] * 2, 1.0), METRICS_RETRY_MAX_S)
+                    retry["until"] = _mono() + retry["delay"]
+                    client_log.error(f"SERVER WAS UNABLE TO WRITE METRICS TO DATABASE: NEXT TRY IN "
+                                     f"{retry['delay']:.0f} S")
             else:
                 # connexion fermée par le serveur (redémarrage...) : les mesures restent en file, renvoyées ensuite
                 client_log.warning(
@@ -648,7 +744,11 @@ def client_send_logs(ssl_conn):
         return
     lines, dropped = handler.drain()
     if lines or dropped:
-        sock_send(ssl_conn, {"LINES": lines, "DROPPED": dropped}, "SAVE_LOGS")
+        try:
+            sock_send(ssl_conn, {"LINES": lines, "DROPPED": dropped}, "SAVE_LOGS")
+        except BaseException:
+            handler.requeue(lines, dropped)  # envoi échoué (serveur parti) : renvoyées à la prochaine connexion
+            raise
 
 
 def client_awaiting_command(ssl_conn):
@@ -663,7 +763,7 @@ def client_awaiting_command(ssl_conn):
 
         # Receiving the answer
         #client_log.debug(f"BEFORE RECEIVING COMMAND OR NOP FROM THE SERVER")
-        received_data = sock_rcv(ssl_conn)
+        received_data = client_rcv(ssl_conn)
         st_clock.CLIENT.replied(t1, time.time())
         #client_log.debug(f"AFTER RECEIVING COMMAND OR NOP FROM THE SERVER")
     except Exception as exc:
@@ -793,12 +893,10 @@ def server_push_address_change(_config, generated, dict_of_clients, commands, ui
         client = dict_of_clients.get(peer)
         if client is None or getattr(client, "status", None) != "CONNECTED":
             continue
-        queue = commands.setdefault(peer, [])
         if "LIVE_CONFIG" in (getattr(client, "capabilities", None) or ()):
-            queue[:] = [a for a in queue if a.get("ACTION") != "NEWCONFIG"]  # la dernière suffit
-            queue.append({"ACTION": "NEWCONFIG"})
+            replace_action(commands, peer, {"ACTION": "NEWCONFIG"})  # la dernière suffit
         else:
-            queue.append({"ACTION": "RECONNECT_CLIENT"})
+            enqueue(commands, peer, {"ACTION": "RECONNECT_CLIENT"})
         pushed.append(peer)
     if pushed:
         server_log.info(f"CONTEXT: {uid} - NEW ADDRESSES: CONFIGURATION SENT TO {sorted(pushed)}")
@@ -825,6 +923,7 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
     _config['CLIENT'].setdefault('_SERVER_PIN_FILE', os.path.join(os.path.dirname(os.path.abspath(config_file_path)),
                                                                   "syntraf_server_pin"))
     client_apply_uid_file(_config)
+    _metrics_retry(_config).update(delay=0.0, until=0.0)  # nouvelle connexion : le serveur a peut-être été réparé
     try:
         ssl_conn = client_sck_init(_config)
         client_utime = client_connect_utime(_config)
@@ -903,7 +1002,11 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
                 # client_log.debug(f"SLEEP IS OVER")
 
             else:
-                client_log.info(f"RECEIVED DATA IS NONE")
+                # Réponse vide : le serveur a fermé la connexion. Continuer rejouait la boucle, sans pause, sur un
+                # socket fermé ; la session se termine et le watchdog reconnecte.
+                client_log.warning(f"CONNECTION CLOSED BY THE SERVER {_config['CLIENT']['SERVER']}:"
+                                   f"{_config['CLIENT']['SERVER_PORT']}: RECONNECTING")
+                break
 
     except socket.timeout as exc:
         client_log.error(f"SOCKET TIMEOUT: {address}: CLOSING CONNECTION")
@@ -932,6 +1035,8 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
             client_log.error(f"UNHANDLED OSError (st_mesh:client): {address}: {type(exc).__name__}: {exc} (errno {exc.errno})")
     except json.JSONDecodeError as exc:
         client_log.error(f"JSON DECODING FAILED FOR STRING")
+    except ProtocolViolation as exc:
+        client_log.error(f"INVALID MESSAGE FROM THE SERVER: {exc}")
     except ConnectionResetError as exc:
         client_log.error(f"CONNECTION TO {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']} LOST")
     except Exception as exc:
@@ -1030,6 +1135,12 @@ def authenticate_server_client(_config, data, obj_client, sckt, enrollment=None,
                                        enrollment if isinstance(enrollment, st_enrollment.Enrollment) else None)
     if decision.accepted:
         decision = server_check_key_proof(_config, payload, decision)
+    if decision.accepted and guard.auth_payload_error(data, admitted=True):
+        # admise mais incomplète (ni horodatage, ni version...) : refusée AVANT tout effet (jeton et nom mis en file,
+        # événements, « AUTHENTICATION SUCCESSFUL »)
+        server_log.error(f"AUTHENTICATION REFUSED FROM IP '{ip_addr}' WITH CLIENT UID '{guard.clean(obj_client.client_uid)}': "
+                         f"INVALID AUTH PAYLOAD")
+        return False, "INVALID AUTH PAYLOAD"
     if decision.accepted:
         from lib import st_lifecycle
         uid = decision.rename_to or payload.get('CLIENT_UID')
@@ -1043,16 +1154,16 @@ def authenticate_server_client(_config, data, obj_client, sckt, enrollment=None,
         payload['CLIENT_UID'] = decision.rename_to
         obj_client.client_uid = decision.rename_to
         if dict_of_commands_for_network_clients is not None:
-            dict_of_commands_for_network_clients.setdefault(decision.rename_to, []).append(
-                {"ACTION": "SET_UID", "UID": decision.rename_to})
+            enqueue(dict_of_commands_for_network_clients, decision.rename_to,
+                    {"ACTION": "SET_UID", "UID": decision.rename_to})
     if decision.accepted:
         server_log.info(f"AUTHENTICATION SUCCESSFUL FROM IP '{ip_addr}' WITH CLIENT_UID '{payload['CLIENT_UID']}'")
         obj_client.status = "CONNECTED"
         obj_client.status_since = datetime.now()
         if decision.deliver_token and dict_of_commands_for_network_clients is not None:
             server_log.info(f"CONTEXT: {payload['CLIENT_UID']} - HANDING OVER ITS OWN TOKEN")
-            dict_of_commands_for_network_clients.setdefault(payload['CLIENT_UID'], []).append(
-                {"ACTION": "SET_TOKEN", "TOKEN": decision.deliver_token})
+            enqueue(dict_of_commands_for_network_clients, payload['CLIENT_UID'],
+                    {"ACTION": "SET_TOKEN", "TOKEN": decision.deliver_token})
         return True, ""
     level = server_log.warning if decision.reason == "PENDING APPROVAL" else server_log.error
     level(f"AUTHENTICATION REFUSED FROM IP '{ip_addr}' WITH CLIENT UID '{guard.clean(obj_client.client_uid)}': {decision.reason}")
@@ -1112,12 +1223,9 @@ def server_save_metric(obj_client, conn_db, received_data, address, sckt):
             received_data['PAYLOAD'] = st_reach.receive(received_data['PAYLOAD'], reporter=obj_client.client_uid)
         except Exception as exc:  # noqa: BLE001
             server_log.warning(f"REACHABILITY RESULTS NOT FILED: {type(exc).__name__}:{exc}")
-        for conn in conn_db:
-            # TODO, print what is the database we are actually writing to and the result
-            server_log.debug(
-                f"CONTEXT: {obj_client.client_uid} - SAVING METRICS TO DATABASE '{conn.get_Database_UID()}'")
-            results_of_write_operation_on_multiple_db.append(
-                conn.save_metrics_to_database_with_buffer(received_data['PAYLOAD'], address, obj_client.client_uid))
+        server_log.debug(f"CONTEXT: {obj_client.client_uid} - SAVING METRICS TO {len(conn_db)} DATABASE(S)")
+        results_of_write_operation_on_multiple_db = st_db_write.write_to_databases(
+            conn_db, received_data['PAYLOAD'], address, obj_client.client_uid)
 
         result = "FAIL"
         if "OK" in results_of_write_operation_on_multiple_db and "ERROR" not in results_of_write_operation_on_multiple_db:
@@ -1148,7 +1256,6 @@ def server_auth(received_data, obj_client, _config, address, dict_of_commands_fo
                 _dict_by_node_generated_config, dict_of_client_pending_acceptance, threads_n_processes,
                 dict_of_clients=None):
     obj_client.client_uid = received_data['PAYLOAD']['CLIENT_UID']
-    public_key = received_data['PAYLOAD']['PUBLIC_KEY']
 
     server_log.debug(
         f"CONTEXT: {guard.clean(obj_client.client_uid)} - NEW CONNECTION, SOURCE_IP : '{address}'")
@@ -1157,6 +1264,10 @@ def server_auth(received_data, obj_client, _config, address, dict_of_commands_fo
     # l'objet st_enrollment.Enrollment du serveur)
     is_authenticated, rejection_explanation = authenticate_server_client(
         _config, received_data, obj_client, sckt, dict_of_client_pending_acceptance, dict_of_commands_for_network_clients)
+
+    if is_authenticated and guard.auth_payload_error(received_data, admitted=True):
+        # admise mais incomplète (ni horodatage, ni version...) : inexploitable plus loin, refusée proprement
+        is_authenticated, rejection_explanation = False, "INVALID AUTH PAYLOAD"
 
     if is_authenticated:
         obj_client.status = "CONNECTED"
@@ -1319,9 +1430,18 @@ def server_save_logs(_config, client_uid, received_data):
         # une ligne reçue sur plusieurs lignes ne peut pas forger d'entrée : ses suites sont décalées
         raw = payload.get('LINES') if isinstance(payload.get('LINES'), list) else []
         lines = "".join(st_log_store.contained(line) for line in raw).splitlines()
-        st_log_store.append(g.get('LOGDIR', ''), client_uid, lines, int(payload.get('DROPPED') or 0),
-                            max_bytes, backups)
-        st_syslog.FORWARDER.forward_client_lines(client_uid, lines)
+        # Chaque étape est indépendante : un disque plein (OSError 28) ou un dossier en lecture seule fait échouer
+        # l'écriture du fichier, mais ni le renvoi au collecteur syslog ni la purge (qui libère la place) n'en dépendent
+        try:
+            st_log_store.append(g.get('LOGDIR', ''), client_uid, lines, int(payload.get('DROPPED') or 0),
+                                max_bytes, backups)
+        except OSError as exc:
+            server_log.error(f"server_save_logs: LOG LINES OF {client_uid} NOT WRITTEN TO '{g.get('LOGDIR', '')}':"
+                             f"{type(exc).__name__}:{exc}")
+        try:
+            st_syslog.FORWARDER.forward_client_lines(client_uid, lines)
+        except Exception as exc:
+            server_log.error(f"server_save_logs: LOG LINES OF {client_uid} NOT FORWARDED:{type(exc).__name__}:{exc}")
         if g.get('LOG_RETENTION_DAYS') and time.time() - _LAST_LOG_PURGE[0] > 3600:
             _LAST_LOG_PURGE[0] = time.time()
             removed = st_log_store.purge_older_than(g.get('LOGDIR', ''), int(g['LOG_RETENTION_DAYS']))
@@ -1527,6 +1647,11 @@ class Handler(StreamRequestHandler):
                         _explain(obj, session, "COMMAND BEFORE AUTHENTICATION")
                         break
 
+                    if authenticated:
+                        bad_message = guard.message_error(received_data)
+                        if bad_message:
+                            raise ProtocolViolation(bad_message)
+
                     if received_data['COMMAND'] == "AUTH" and authenticated:
                         # Une seule authentification par session : la seconde effaçait la fiche du client
                         server_log.warning(f"CONTEXT: {obj.client_uid} - AUTH ALREADY DONE IN THIS SESSION: "
@@ -1536,6 +1661,9 @@ class Handler(StreamRequestHandler):
 
                     if received_data['COMMAND'] == "AUTH":
                         auth_seen = True
+                        bad_auth = guard.auth_payload_error(received_data)
+                        if bad_auth:
+                            raise ProtocolViolation(bad_auth)
                         st_preauth.DROPS.forget(address[0])
 
                         if not server_auth(received_data, obj, _config,
@@ -1562,6 +1690,8 @@ class Handler(StreamRequestHandler):
                         # clé présentée à l'authentification : nécessaire pour l'épingler (Secure)
                         known.public_key = obj.public_key
                         known.public_key_sha256 = obj.public_key_sha256
+                        if known.release_id != obj.release_id:
+                            known.update_status = None  # compte rendu d'une autre release : périmé
                         known.release_id = obj.release_id
                         known.update_failed = obj.update_failed
                         known.nat_detected = getattr(obj, "nat_detected", None)
@@ -1615,7 +1745,7 @@ class Handler(StreamRequestHandler):
                         pass
 
                     else:
-                        print("UNKNOWN COMMAND:", received_data['COMMAND'])
+                        server_log.warning(f"CONTEXT: {obj.client_uid} - UNKNOWN COMMAND: {guard.clean(received_data['COMMAND'])}")
 
         except ProtocolViolation as exc:
             _explain(obj, session, "PROTOCOL VIOLATION")
@@ -1972,15 +2102,16 @@ def update_config(data, _config):
 
 
 def save_credentials(data, _config):
-    with open_private(os.path.join(_config['GLOBAL']['IPERF3_RSA_KEY_DIRECTORY'], 'private_key_iperf_client.pem'), 'wb') as f:
-        f.write(data['PAYLOAD']['CLIENT']['RSA_KEY_LISTENERS'].encode())
+    write_private_atomic(os.path.join(_config['GLOBAL']['IPERF3_RSA_KEY_DIRECTORY'], 'private_key_iperf_client.pem'),
+                         data['PAYLOAD']['CLIENT']['RSA_KEY_LISTENERS'].encode())
 
-    with open(os.path.join(_config['GLOBAL']['IPERF3_RSA_KEY_DIRECTORY'], 'public_key_iperf_client.pem'), 'wb') as f:
-        f.write(data['PAYLOAD']['CLIENT']['RSA_KEY_CONNECTORS'].encode())
+    # Atomique : le fichier était vidé avant d'encoder la nouvelle clé (échec = clé publique perdue)
+    write_private_atomic(os.path.join(_config['GLOBAL']['IPERF3_RSA_KEY_DIRECTORY'], 'public_key_iperf_client.pem'),
+                         data['PAYLOAD']['CLIENT']['RSA_KEY_CONNECTORS'].encode())
 
     try:
-        with open_private(os.path.join(_config['GLOBAL']['IPERF3_RSA_KEY_DIRECTORY'], 'credentials.csv'), 'w') as f:
-            f.write(_config['CLIENT']['IPERF3_USERNAME'] + "," + _config['CLIENT']['IPERF3_HASH'])
+        write_private_atomic(os.path.join(_config['GLOBAL']['IPERF3_RSA_KEY_DIRECTORY'], 'credentials.csv'),
+                             _config['CLIENT']['IPERF3_USERNAME'] + "," + _config['CLIENT']['IPERF3_HASH'])
 
     except Exception as exc:
         server_log.error(

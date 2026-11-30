@@ -169,6 +169,8 @@ def request_updates():
     body = _body()
     def names(key):  # liste JSON, ou texte séparé par des virgules
         value = body.get(key) or []
+        if not isinstance(value, (str, list, tuple)):
+            raise ops.OpError(400, f"{key} must be a list or comma-separated text", {key: "Must be a list"})
         return [c for c in value.split(",") if c] if isinstance(value, str) else [str(c) for c in value]
     clients, groups = names("CLIENTS"), names("GROUPS")
     if not clients and not groups:
@@ -561,7 +563,7 @@ def update_grafana():
 
 @st_api_v1.post("/grafana/test")
 def grafana_test():
-    return jsonify(ops.grafana_test(_state(), request.get_json(silent=True) or {}))
+    return jsonify(ops.grafana_test(_state(), _body()))
 
 
 @st_api_v1.post("/grafana/deploy")
@@ -716,7 +718,10 @@ def _when(value):
     m = _RELATIVE.match(value)
     if m:
         seconds = int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)]
-        return dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=seconds)
+        try:
+            return dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=seconds)
+        except OverflowError:  # « 99999999999d » : avant l'an 1
+            raise ops.OpError(400, f"Invalid time '{value}' (too far in the past)")
     try:
         t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
         return t if t.tzinfo else t.astimezone()

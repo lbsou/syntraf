@@ -40,6 +40,16 @@ class ForwardHandler(logging.Handler):
             dropped, self._dropped = self._dropped, 0
         return lines, dropped
 
+    def requeue(self, lines, dropped=0):
+        """Remet en tête du tampon des lignes drainées mais non envoyées (envoi échoué), avant les plus récentes ;
+        au-delà de la capacité, les plus anciennes sont abandonnées et comptées comme les autres."""
+        with self._lock_buffer:
+            merged = list(lines) + list(self._lines)
+            overflow = max(0, len(merged) - self._lines.maxlen)
+            self._lines.clear()
+            self._lines.extend(merged[overflow:])
+            self._dropped += dropped + overflow
+
     def set_level_name(self, name):
         level = logging.getLevelName(str(name or DEFAULT_LEVEL).upper())
         self.setLevel(level if isinstance(level, int) else logging.INFO)

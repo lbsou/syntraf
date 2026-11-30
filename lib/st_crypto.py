@@ -1,6 +1,6 @@
 # SYNTRAF GLOBAL IMPORT
 from lib.st_global import CompilationOptions, DefaultValues
-from lib.st_files import open_private
+from lib.st_files import write_private_atomic
 import secrets
 from lib.st_read_toml import read_toml, write_toml
 
@@ -74,8 +74,7 @@ def gen_rsa_iperf3(log, _config):
             encryption_algorithm=serialization.NoEncryption()
         )
 
-        with open_private(os.path.join(path, 'private_key_iperf.pem'), 'wb') as f:
-            f.write(private_pem)
+        write_private_atomic(os.path.join(path, 'private_key_iperf.pem'), private_pem)
 
         public_pem = public_key.public_bytes(
             encoding=serialization.Encoding.PEM,
@@ -110,10 +109,9 @@ def ensure_self_signed(directory, name):
             .add_extension(x509.SubjectAlternativeName([x509.DNSName(host), x509.DNSName("localhost")]),
                            critical=False)
             .sign(key, hashes.SHA256(), default_backend()))
-    fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
-                                  serialization.NoEncryption()))
+    write_private_atomic(key_file, key.private_bytes(serialization.Encoding.PEM,
+                                                     serialization.PrivateFormat.TraditionalOpenSSL,
+                                                     serialization.NoEncryption()))
     with open(cert_file, "wb") as f:
         f.write(cert.public_bytes(serialization.Encoding.PEM))
     return cert_file, key_file
@@ -134,12 +132,12 @@ def gen_cert(log, path, suffix_filename, parameters, config, type_of_service):
             encoding=serialization.Encoding.PEM,
             format=serialization.PublicFormat.SubjectPublicKeyInfo)
 
-        with open_private(os.path.join(path, "private_key_" + suffix_filename + ".pem"), "wb") as f:
-            # Write our private key to disk, will override existing certificate
-            f.write(private_key.private_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PrivateFormat.TraditionalOpenSSL,
-                encryption_algorithm=serialization.NoEncryption()))
+        # Write our private key to disk, will override existing certificate (atomically)
+        write_private_atomic(os.path.join(path, "private_key_" + suffix_filename + ".pem"),
+                             private_key.private_bytes(
+                                 encoding=serialization.Encoding.PEM,
+                                 format=serialization.PrivateFormat.TraditionalOpenSSL,
+                                 encryption_algorithm=serialization.NoEncryption()))
 
         subject = issuer = x509.Name([
             x509.NameAttribute(NameOID.COUNTRY_NAME, u"ZZ"),

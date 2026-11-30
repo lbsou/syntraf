@@ -1,6 +1,7 @@
 from lib.st_global import DefaultValues
-from lib.st_files import open_private
+from lib.st_files import write_private_atomic
 from lib.st_logging import *
+import os
 import pathlib
 import toml
 from lib import st_toml
@@ -70,11 +71,12 @@ def write_toml(config, config_file_path):
     if not same:
         log.error(f"CONFIG NOT WRITTEN TO '{p.absolute()}': IT WOULD NOT READ BACK IDENTICALLY")
         return False
+    # Écriture atomique : un arrêt ou un disque plein pendant l'écriture laissait config.toml vide ou tronqué (la
+    # sonde perdait son serveur et son jeton). Temporaire unique du même dossier, forcé sur disque, puis remplacement
+    # qui garde les droits du fichier (la configuration d'un client contient son jeton).
     try:
-        with open_private(p) as toml_file:  # la configuration d'un client contient son jeton
-            toml_file.write(text)
-    except TypeError as err:
-        log.error(f"AN ERROR OCCURED WHILE WRITING CONFIG TO FILE '{p.absolute()}'")
-        log.error(f"{err}")
+        write_private_atomic(p, text)
+    except (OSError, TypeError) as err:
+        log.error(f"AN ERROR OCCURED WHILE WRITING CONFIG TO FILE '{p.absolute()}': {err}")
         return False
     return True

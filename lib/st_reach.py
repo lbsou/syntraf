@@ -35,6 +35,8 @@ import sys
 import threading
 import time
 
+from lib import st_cc_commands
+
 log = logging.getLogger("syntraf." + __name__)
 
 MAGIC = b"SYNTRAF-REACH\0"
@@ -350,8 +352,10 @@ class ReachStore:
         try:
             with open(self.path, encoding="utf-8") as f:
                 self.records = [r for r in json.load(f) if isinstance(r, dict) and r.get("id")][-keep:]
-        except (OSError, ValueError):
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError) as exc:
+            log.warning(f"reach history {self.path} unreadable, starting empty: {type(exc).__name__}: {exc}")
 
     def _save(self):
         tmp = self.path + ".tmp"
@@ -585,13 +589,13 @@ def tick(config, dict_of_clients, generated, commands, reach_store=None, now=Non
         if not tester_rec:
             reach_store.update(rec["id"], status="failed", error="probe address unknown", finished_at=now)
             continue
-        commands.setdefault(target, []).append(dict(common, ACTION="REACH_LISTEN", DURATION_S=DURATION_S))
+        st_cc_commands.enqueue(commands, target, dict(common, ACTION="REACH_LISTEN", DURATION_S=DURATION_S))
         for t, info in tester_rec.items():
             check_cmd = dict(common, ADDRESS=info["address"], PEER=target)
             if t == SERVER_TESTER:
                 (server_check or _server_check)(reach_store, rec["id"], check_cmd)
             else:
-                commands.setdefault(t, []).append(dict(check_cmd, ACTION="REACH_CHECK"))
+                st_cc_commands.enqueue(commands, t, dict(check_cmd, ACTION="REACH_CHECK"))
         reach_store.update(rec["id"], status="running", start_at=start_at, address=address, ports=ports,
                            testers=tester_rec, seen_address=getattr(dict_of_clients[target], "ip_address", None))
         running += 1

@@ -57,14 +57,19 @@ def expected_points(flows, now=None):
 
 def nat_pairs(config):
     """Paires de sondes d'un même mesh group toutes deux derrière un NAT : aucune ne peut joindre l'autre, le serveur
-    ne leur fait rien mesurer. Publiées pour que les tableaux de bord disent pourquoi leur case est vide."""
+    ne leur fait rien mesurer. Publiées pour que les tableaux de bord disent pourquoi leur case est vide (seulement
+    celles que le groupe mesurerait sans le NAT : ni sonde en pause, ni paire hors topologie ou exclue)."""
     out = []
     for g in config.get("MESH_GROUP", []):
         if g.get("DISABLED"):
             continue
-        nat = sorted(c["UID"] for c in config.get("SERVER_CLIENT", [])
-                     if c.get("BEHIND_NAT") and g.get("UID") in (c.get("MESH_GROUP_UID_LIST") or []))
-        out += [{"MESH_GROUP": g.get("UID"), "CLIENT": a, "SERVER": b} for a in nat for b in nat if a != b]
+        nat = sorted((c for c in config.get("SERVER_CLIENT", [])
+                      if c.get("BEHIND_NAT") and c.get("PAUSED") is not True
+                      and g.get("UID") in (c.get("MESH_GROUP_UID_LIST") or [])), key=lambda c: c["UID"])
+        # seulement les paires que le groupe mesurerait sans le NAT (topologie, INCLUDE_ONLY, EXCLUDED, pause) : pas de
+        # case « NAT » là où aucun flux n'est attendu
+        out += [{"MESH_GROUP": g.get("UID"), "CLIENT": a["UID"], "SERVER": b["UID"]}
+                for a in nat for b in nat if a is not b and st_topology.selects(g, a, b)]
     return out
 
 
@@ -166,11 +171,63 @@ def publish_event(entry, conn_db):
     _write([event_point(entry)], conn_db, "CONFIG_CHANGE")
 
 
+class EventPublisher:
+    """Écriture des repères de changement dans les bases, dans un fil à part : l'enregistrement d'une configuration
+    (appel synchrone des abonnés du journal d'audit) ne dépend pas de la base. Avant, une base muette (VictoriaMetrics
+    suspendu) retenait la réponse de l'API pendant tout le délai de l'écriture (10 s). Un seul fil écrit, dans l'ordre
+    des événements ; la file est bornée (les plus anciens sont abandonnés si la base reste muette)."""
+
+    MAX_PENDING = 200
+
+    def __init__(self):
+        self.lock, self.pending, self.running = threading.Lock(), [], False
+        self.idle = threading.Event()
+        self.idle.set()
+
+    def submit(self, entry, conn_db):
+        with self.lock:
+            self.pending.append((entry, conn_db))
+            del self.pending[:-self.MAX_PENDING]
+            self.idle.clear()
+            if self.running:
+                return
+            self.running = True
+        threading.Thread(target=self._run, name="CONFIG_CHANGE", daemon=True).start()
+
+    def _run(self):
+        while True:
+            with self.lock:
+                if not self.pending:
+                    self.running = False
+                    self.idle.set()
+                    return
+                entry, conn_db = self.pending.pop(0)
+            try:
+                publish_event(entry, conn_db)
+            except Exception as exc:  # noqa: BLE001 - jamais bloquant
+                log.error(f"CONFIG CHANGE NOT PUBLISHED: {type(exc).__name__}:{exc}")
+
+    def wait_idle(self, timeout=None):
+        return self.idle.wait(timeout)
+
+
+EVENTS = EventPublisher()
+
+
+def audit_listener(conn_db):
+    """Abonné du journal d'audit (lib/st_config_store.set_listener) : écrit chaque entrée dans les bases."""
+    return lambda entry: EVENTS.submit(entry, conn_db)
+
+
 class Publisher:
-    """Publication périodique des flux attendus (au plus une fois par période, sauf si forcée)."""
+    """Publication périodique des flux attendus (au plus une fois par période, sauf si forcée), dans un fil à part :
+    une base lente ou arrêtée (délai de 10 s par écriture) ne retient ni le chien de garde ni la requête de l'interface.
+    Une publication demandée pendant qu'une autre s'écrit est refaite aussitôt après avec la configuration la plus
+    récente (jamais empilée)."""
 
     def __init__(self, period_s=PUBLISH_PERIOD_S):
         self.period_s, self.last, self.lock = period_s, None, threading.Lock()
+        self.running, self.again = False, None
 
     def maybe(self, config, generated, conn_db, now=None, force=False):
         now = now if now is not None else dt.datetime.now().timestamp()
@@ -178,8 +235,25 @@ class Publisher:
             if not force and self.last is not None and now - self.last < self.period_s:
                 return False
             self.last = now
-        publish_expected(config, generated, conn_db)
+            if self.running:
+                self.again = (config, generated, conn_db)
+                return True
+            self.running = True
+        threading.Thread(target=self._run, args=(config, generated, conn_db), name="EXPECTED_FLOWS",
+                         daemon=True).start()
         return True
+
+    def _run(self, config, generated, conn_db):
+        while True:
+            try:
+                publish_expected(config, generated, conn_db)
+            except Exception as exc:  # noqa: BLE001 - jamais bloquant
+                log.error(f"EXPECTED FLOWS NOT PUBLISHED: {type(exc).__name__}:{exc}")
+            with self.lock:
+                if self.again is None:
+                    self.running = False
+                    return
+                (config, generated, conn_db), self.again = self.again, None
 
 
 PUBLISHER = Publisher()

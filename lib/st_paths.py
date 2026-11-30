@@ -23,6 +23,8 @@ import sys
 import threading
 import time
 
+from lib import st_cc_commands
+
 log = logging.getLogger("syntraf." + __name__)
 
 ROUNDS, MAX_HOPS = 5, 30
@@ -346,9 +348,9 @@ def tick(dict_of_clients, declared, commands, path_store=None, now=None):
         if not address or address == "0.0.0.0" or not HOST_RE.match(str(address)):
             path_store.update(rec["id"], status="failed", error="destination address unknown", finished_at=now)
             continue
-        commands.setdefault(rec["source"], []).append(
-            {"ACTION": "PATH_TRACE", "ID": rec["id"], "ADDRESS": address, "PEER": rec["destination"],
-             "ROUNDS": ROUNDS, "MAX_HOPS": MAX_HOPS})
+        st_cc_commands.enqueue(commands, rec["source"], {
+            "ACTION": "PATH_TRACE", "ID": rec["id"], "ADDRESS": address, "PEER": rec["destination"],
+            "ROUNDS": ROUNDS, "MAX_HOPS": MAX_HOPS})
         path_store.update(rec["id"], status="running", sent_at=now, address=address)
 
 

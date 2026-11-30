@@ -32,8 +32,10 @@ class FQDN:
         return name.count(".") + (0 if name.endswith(".") else 1) >= 2
 
 
+import math
 import pathlib
 import subprocess
+import tempfile
 import socket
 import re
 import logging
@@ -359,6 +361,10 @@ def validate_dscp(dscp):
 #################################################################################
 ### VALIDATE THE BANDWIDTH AND RETURN TRUE IF OK
 #################################################################################
+# Suffixes d'un débit, comme « iperf3 -b » (K, M, G ; majuscule ou minuscule) : la valeur lui est passée telle quelle
+BANDWIDTH_UNITS = {"k": 1000, "m": 1000000, "g": 1000000000}
+
+
 def validate_bandwidth(bandwidth):
     data = "0"
     multiplier = 1
@@ -366,24 +372,20 @@ def validate_bandwidth(bandwidth):
     try:
         # Check if bandwidth contain something first
         if bandwidth:
-            # If end with K, extract what precede, multiplier is 1000
-            if bandwidth[-1].lower() == "k":
-                multiplier = 1000
-                data = bandwidth[0:-1]
-
-            # If end with M, extract what precede, then multiply it by 1000**2 to get bits
-            elif bandwidth[-1].lower() == "m":
-                multiplier = 1000000
+            # If end with K, M or G, extract what precede, then multiply it by 1000, 1000**2 or 1000**3 to get bits
+            if bandwidth[-1].lower() in BANDWIDTH_UNITS:
+                multiplier = BANDWIDTH_UNITS[bandwidth[-1].lower()]
                 data = bandwidth[0:-1]
 
             else:
                 data = bandwidth
 
             try:
-                float(data)
-                return float(data) * multiplier
+                value = float(data) * multiplier
             except ValueError:
                 return -1
+            # « inf », « 1e999 » : float() les accepte, mais ils ne sont pas un débit (OverflowError plus loin)
+            return value if math.isfinite(value) else -1
 
         else:
             return -1
@@ -1225,8 +1227,8 @@ def validate_ipv4(ip):
 ### Validation of a UID
 #################################################################################
 def validate_uid(uid):
-    regex_allowed_char = re.compile(r'^[A-Za-z0-9_-]{4,50}$')
-    return bool(regex_allowed_char.search(uid))
+    regex_allowed_char = re.compile(r'[A-Za-z0-9_-]{4,50}')
+    return bool(regex_allowed_char.fullmatch(uid))  # fullmatch : « $ » acceptait un saut de ligne final
 
 
 #################################################################################
@@ -1243,6 +1245,37 @@ def explode_profile(group, _config):
             return
     # Avertir seulement si aucun profil ne correspond (avant : un avertissement par autre profil de la liste).
     log.warning(f"IPERF3_PROFILE '{group['IPERF3_PROFILE']}' NOT FOUND, UNABLE TO APPLY PROFILE TO GROUP '{group['UID']}'")
+
+
+#################################################################################
+### BANDWIDTH, PACKET_SIZE and PACKET_PER_SECOND given together
+#################################################################################
+def rate_parameters_coherent(bandwidth, packet_size, packet_per_second):
+    """True when the three values already follow from each other the way validate_group calculates them (the output
+    of a validation, or a redundant but consistent configuration): nothing is overwritten."""
+    try:
+        size, pps = int(packet_size), int(packet_per_second)
+        bits = validate_bandwidth(bandwidth)
+        if bits < 0 or size < 1 or pps < 1:
+            return False
+        bytes_per_second = get_bandwidth_bytes(bandwidth)
+        return bits == size * pps * 8 or pps == int(bytes_per_second / size) or size == int(bytes_per_second / pps)
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+        return False
+
+
+def rate_parameters_conflict(group, config):
+    """(BANDWIDTH, PACKET_SIZE, PACKET_PER_SECOND) when the group, with the values of its IPERF3_PROFILE, gives the three
+    without them agreeing (validate_group would silently overwrite BANDWIDTH); None otherwise."""
+    effective = dict(group)
+    if effective.get('IPERF3_PROFILE'):
+        explode_profile(effective, config)
+    if not all(key in effective for key in ('BANDWIDTH', 'PACKET_SIZE', 'PACKET_PER_SECOND')):
+        return None
+    triple = (str(effective['BANDWIDTH']), str(effective['PACKET_SIZE']), str(effective['PACKET_PER_SECOND']))
+    if not is_packet_per_second_valid(triple[2]) or rate_parameters_coherent(*triple):
+        return None
+    return triple
 
 
 #################################################################################
@@ -1312,9 +1345,21 @@ def validate_group(_config, group_type):
             if is_packet_per_second_valid(group['PACKET_PER_SECOND']):
                 packet_per_second_flag = True
 
+        # The three together: either the output of a previous validation (the third value was calculated from the two
+        # others, nothing to redo: recalculating from the truncated PACKET_PER_SECOND made BANDWIDTH drift), or too many
+        # parameters in a configuration written that way: PACKET_SIZE and PACKET_PER_SECOND win, as they always did
+        # (the web interface refuses this combination, see rate_parameters_conflict)
+        if packet_per_second_flag and bandwidth_flag and packet_size_flag:
+            if rate_parameters_coherent(group['BANDWIDTH'], group['PACKET_SIZE'], group['PACKET_PER_SECOND']):
+                log.debug(f"BANDWIDTH ({group['BANDWIDTH']}), PACKET_SIZE ({group['PACKET_SIZE']}) AND PACKET_PER_SECOND ({group['PACKET_PER_SECOND']}) ARE COHERENT FOR MESH GROUP '{group['UID']}'")
+            else:
+                log.warning(f"TOO MANY PARAMETERS IN MESH GROUP '{group['UID']}', YOU SHOULD SPECIFY ONLY TWO OF THE FOLLOWING PARAMETERS, THIRD ONE IS CALCULATED AUTOMATICALLY : PACKET_SIZE: {group['PACKET_SIZE']}, BANDWIDTH: {group['BANDWIDTH']}, PACKET_PER_SECOND: {group['PACKET_PER_SECOND']}. BANDWIDTH IS RECALCULATED FROM THE OTHER TWO")
+                group['BANDWIDTH'] = str(int(group['PACKET_SIZE']) * int(group['PACKET_PER_SECOND']) * 8)
+
         # Calculate BANDWIDTH FROM PACKET_PER_SECOND AND PACKET_SIZE
-        if packet_per_second_flag and packet_size_flag:
-            group['BANDWIDTH'] = int(group['PACKET_SIZE']) * int(group['PACKET_PER_SECOND'])
+        elif packet_per_second_flag and packet_size_flag:
+            # octets x paquets/s x 8 = bits/s, l'unité de « iperf3 -b » (en octets/s le débit réel était 8 fois trop bas)
+            group['BANDWIDTH'] = str(int(group['PACKET_SIZE']) * int(group['PACKET_PER_SECOND']) * 8)
             log.debug(f"CALCULATED BANDWITH ({group['BANDWIDTH']}), FROM PACKET_SIZE ({group['PACKET_SIZE']}) AND PACKET_PER_SECOND ({group['PACKET_PER_SECOND']})")
 
         # Calculate PACKET_PER_SECOND FROM BANDWIDTH AND PACKET_SIZE
@@ -1326,16 +1371,15 @@ def validate_group(_config, group_type):
         # Calculate PACKET_SIZE FROM BANDWIDTH AND PACKET_PER_SECOND
         elif bandwidth_flag and packet_per_second_flag:
             bandwidth_bytes_per_seconds = get_bandwidth_bytes(group['BANDWIDTH'])
-            group['PACKET_SIZE'] = int(bandwidth_bytes_per_seconds / int(group['PACKET_PER_SECOND']))
+            group['PACKET_SIZE'] = str(int(bandwidth_bytes_per_seconds / int(group['PACKET_PER_SECOND'])))
             log.debug(f"CALCULATED PACKET_SIZE ({group['PACKET_SIZE']}), FROM PACKET_PER_SECOND ({group['PACKET_PER_SECOND']}) AND BANDWIDTH ({group['BANDWIDTH']})")
-
-        elif packet_per_second_flag and bandwidth_flag and packet_size_flag:
-            # Too many parameters
-            log.error(f"TOO MANY PARAMETERS IN MESH GROUP '{group['UID']}', YOU SHOULD SPECIFY ONLY TWO OF THE FOLLOWING PARAMETERS, THIRD ONE IS CALCULATED AUTOMATICALLY : PACKET_SIZE: {group['PACKET_SIZE']}, BANDWIDTH: {group['BANDWIDTH']}, PACKET_PER_SECOND: {group['PACKET_PER_SECOND']}")
-            return False
 
         if [packet_per_second_flag, bandwidth_flag, packet_size_flag].count(True) <= 1:
             log.error(f"NOT ENOUGH PARAMETER IN MESH_GROUP '{group['UID']}', YOU NEED TO DEFINE 2 OUT OF THREE PARAMETERS. CURRENT DEFINED PARAMETERS STATE IS = PACKET_PER_SECOND: {packet_per_second_flag}, BANDWIDTH: {bandwidth_flag}, PACKET_SIZE: {packet_size_flag}")
+            return False
+
+        if int(group['PACKET_PER_SECOND']) < 1:  # moins d'un paquet par seconde : le pacing diviserait par zéro
+            log.error(f"MESH_GROUP '{group['UID']}' SENDS LESS THAN ONE PACKET PER SECOND (BANDWIDTH '{group['BANDWIDTH']}', PACKET_SIZE '{group['PACKET_SIZE']}'): RAISE THE BANDWIDTH OR LOWER THE PACKET_SIZE")
             return False
 
         # CALCULATING PACING
@@ -1363,14 +1407,9 @@ def get_bandwidth_bytes(bandwidth):
     multiplier = 1
 
     try:
-        # If end with K, extract what precede, multiplier is 1000
-        if bandwidth[-1].lower() == "k":
-            multiplier = 1000
-            data = bandwidth[0:-1]
-
-        # If end with M, extract what precede, then multiply it by 1000**2 to get bits
-        elif bandwidth[-1].lower() == "m":
-            multiplier = 1000000
+        # If end with K, M or G, extract what precede (same suffixes as validate_bandwidth)
+        if bandwidth[-1].lower() in BANDWIDTH_UNITS:
+            multiplier = BANDWIDTH_UNITS[bandwidth[-1].lower()]
             data = bandwidth[0:-1]
 
         else:
@@ -1390,10 +1429,15 @@ def get_bandwidth_bytes(bandwidth):
 #################################################################################
 ### Generate the client configs (mesh part)
 #################################################################################
-def generate_client_config_mesh(_config, _dict_by_node_generated_config={}):
+def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
+    if _dict_by_node_generated_config is None:
+        # Avant : un dictionnaire par défaut partagé entre les appels (les sondes retirées et les ports d'une autre
+        # configuration traversaient les appels)
+        _dict_by_node_generated_config = {}
     dict_obj_connectors = {}
     dict_obj_listeners = {}
-    _list_generated_pair_uid = []
+    _list_generated_pair_uid = set()
+    selected = []  # (groupe, sonde, sonde) des paires retenues, dans l'ordre de parcours
     _dict_port_ref = {}
     _list_tuple_for_map_gen = []
     _dict_by_group_of_generated_tuple_for_map = {}
@@ -1415,9 +1459,7 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config={}):
     # ne réclame.
     port_ranges = {uid: (r[0], r[1]) for uid, r in _dict_port_ref.items()}
     previous_ports = previous_listener_ports(_dict_by_node_generated_config)
-    reserved_ports, taken_ports = {}, {}
-    for (_g, listening, _sending), port in previous_ports.items():
-        reserved_ports.setdefault(listening, set()).add(port)
+    taken_ports = {}
 
     # iterate over all mesh_group and generate config for every client
     for mesh_group in _config['MESH_GROUP']:
@@ -1453,155 +1495,146 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config={}):
                                     if not st_topology.allows(mesh_group, client['UID'], client2['UID']):
                                         continue
 
-                                    pair_UID_1 = mesh_group['UID'] + "_" + client['UID'] + "_" + client2['UID']
-                                    pair_UID_2 = mesh_group['UID'] + "_" + client2['UID'] + "_" + client['UID']
+                                    # Clé en tuples : concaténée avec « _ » (autorisé dans un UID), (« AAAA », « DDDD_AAAA »)
+                                    # et (« AAAA_DDDD », « AAAA ») donnaient la même chaîne et la seconde paire était perdue
+                                    pair_UID_1 = (mesh_group['UID'], client['UID'], client2['UID'])
+                                    pair_UID_2 = (mesh_group['UID'], client2['UID'], client['UID'])
 
                                     # Check if this pair has not already been done
                                     if not pair_UID_1 in _list_generated_pair_uid and not pair_UID_2 in _list_generated_pair_uid:
 
                                         # Adding pair UID so that we don't process the same pair when the loop stumble upon the other client2 as client1
-                                        _list_generated_pair_uid.append(pair_UID_1)
-                                        _list_generated_pair_uid.append(pair_UID_2)
+                                        _list_generated_pair_uid.add(pair_UID_1)
+                                        _list_generated_pair_uid.add(pair_UID_2)
 
-                                        # Apply partial mesh configuration
-                                        # When one of the two client has the other in his INCLUDE_ONLY_CLIENT_UID for the current group
-                                        if not client.get('INCLUDE_ONLY_CLIENT_UID', None) is None or not client2.get('INCLUDE_ONLY_CLIENT_UID', None) is None:
-                                            if mesh_group['UID'] in client.get('INCLUDE_ONLY_CLIENT_UID', []) or mesh_group['UID'] in client2.get('INCLUDE_ONLY_CLIENT_UID', []):
-                                                if not client2['UID'] in client.get('INCLUDE_ONLY_CLIENT_UID', {}).get(mesh_group['UID'], []) and not client['UID'] in client2.get('INCLUDE_ONLY_CLIENT_UID', {}).get(mesh_group['UID'], []):
-                                                    continue
-
-                                        else:
-                                            if 'EXCLUDED_CLIENT_UID' in client:
-                                                if mesh_group['UID'] in client['EXCLUDED_CLIENT_UID']:
-                                                    if client2['UID'] in client['EXCLUDED_CLIENT_UID'][mesh_group['UID']]:
-                                                        continue
-
-                                            if 'EXCLUDED_CLIENT_UID' in client2:
-                                                if mesh_group['UID'] in client2['EXCLUDED_CLIENT_UID']:
-                                                    if client['UID'] in client2['EXCLUDED_CLIENT_UID'][mesh_group['UID']]:
-                                                        continue
+                                        # Paire retenue ? INCLUDE_ONLY_CLIENT_UID / EXCLUDED_CLIENT_UID (st_topology.selects : avant, une sonde
+                                        # qui fixait INCLUDE_ONLY pour un AUTRE groupe faisait ignorer ses EXCLUDED_CLIENT_UID de celui-ci)
+                                        if not st_topology.selects(mesh_group, client, client2):
+                                            continue
 
                                         # Once we excluded the node, we can create the dict that will be use to generate the map
                                         _list_tuple_for_map_gen.append((client['UID'], client2['UID']))
                                         _list_tuple_for_map_gen.append((client2['UID'], client['UID']))
-
-                                        # obtain a free port for the listeners
-                                        listener_client1_port = take_port(
-                                            port_ranges, client['UID'],
-                                            previous_ports.get((mesh_group['UID'], client['UID'], client2['UID'])),
-                                            reserved_ports, taken_ports)
-                                        listener_client2_port = take_port(
-                                            port_ranges, client2['UID'],
-                                            previous_ports.get((mesh_group['UID'], client2['UID'], client['UID'])),
-                                            reserved_ports, taken_ports)
-
-                                        # Adresse par laquelle chacun joint l'autre (lib/st_addresses.py) : forcée
-                                        # (OVERRIDE_DST_NODE_IP), sinon celle du réseau qu'ils partagent, sinon
-                                        # l'adresse déclarée
-                                        from lib import st_addresses
-                                        client_ip = st_addresses.choose(client2, client)[0]
-                                        client2_ip = st_addresses.choose(client, client2)[0]
-
-                                        # Manage bidirectionnal connection in case there is a node behind a firewall/NAT
-                                        if 'BEHIND_NAT' in client:
-                                                client_behind_nat = client['BEHIND_NAT']
-                                        else:
-                                            client_behind_nat = False
-
-                                        # Manage bidirectionnal connection in case there is a node behind a firewall/NAT
-                                        if 'BEHIND_NAT' in client2:
-                                                client2_behind_nat = client2['BEHIND_NAT']
-                                        else:
-                                            client2_behind_nat = False
-
-                                        # Objets de CETTE paire seulement (avant : « in locals() » reprenait ceux de la paire
-                                        # précédente quand un côté derrière un NAT n'en créait pas : connecteur vers
-                                        # soi-même, port d'écoute sur le client derrière le NAT)
-                                        obj_listener_client_listener = obj_listener_client2_listener = None
-                                        obj_connector_client_connector = obj_connector_client2_connector = None
-
-                                        # Two client behind NAT, do not create connector/listener
-                                        if client_behind_nat and client2_behind_nat:
-                                            log.warning(f"CLIENT {client['UID']} AND {client2['UID']} ARE BOTH BEHIND A NAT: NO MEASUREMENT BETWEEN THEM")
-                                            continue
-
-                                        # if this client can receive a connection, open a listener
-                                        if not client_behind_nat:
-                                            # add the listeners and connectors of the current pair
-                                            obj_listener_client_listener = st_obj_mesh(syntraf_instance_type="LISTENER",
-                                                                                            UID_CLIENT=client2['UID'],
-                                                                                            UID_SERVER=client['UID'],
-                                                                                            PORT=listener_client1_port,
-                                                                                            INTERVAL=mesh_group['INTERVAL'],
-                                                                                            BIND_ADDRESS=client['IP_ADDRESS'],
-                                                                                            CLIENT_PARAM_DSCP=mesh_group['DSCP'],
-                                                                                            MESH_GROUP=mesh_group['UID'],
-                                                                                            CLIENT_PARAM_PACKET_SIZE=mesh_group['PACKET_SIZE'])
-
-                                        # if the other client can receive a connection, create a connector
-                                        if not client2_behind_nat:
-                                            obj_connector_client_connector = st_obj_mesh(syntraf_instance_type="CONNECTOR",
-                                                                                            UID_CLIENT=client['UID'],
-                                                                                            UID_SERVER=client2['UID'],
-                                                                                            DESTINATION_ADDRESS=client2_ip,
-                                                                                            PORT=listener_client2_port,
-                                                                                            INTERVAL=mesh_group['INTERVAL'],
-                                                                                            BANDWIDTH=mesh_group['BANDWIDTH'],
-                                                                                            DSCP=mesh_group['DSCP'],
-                                                                                            MESH_GROUP=mesh_group['UID'],
-                                                                                            PACKET_SIZE=mesh_group['PACKET_SIZE'],
-                                                                                            PACKET_PACING=mesh_group['PACKET_PACING'],
-                                                                                            BIDIR=client_behind_nat)
-
-                                        # if this client can receive a connection, open a listener
-                                        if not client2_behind_nat:
-                                            obj_listener_client2_listener = st_obj_mesh(syntraf_instance_type="LISTENER",
-                                                                                            UID_CLIENT=client['UID'],
-                                                                                            UID_SERVER=client2['UID'],
-                                                                                            PORT=listener_client2_port,
-                                                                                            INTERVAL=mesh_group['INTERVAL'],
-                                                                                            BIND_ADDRESS=client2['IP_ADDRESS'],
-                                                                                            CLIENT_PARAM_DSCP=mesh_group['DSCP'],
-                                                                                            MESH_GROUP=mesh_group['UID'],
-                                                                                            CLIENT_PARAM_PACKET_SIZE=mesh_group[
-                                                                                             'PACKET_SIZE'])
-
-                                        # if the other client can receive a connection, create a connector
-                                        if not client_behind_nat:
-                                            obj_connector_client2_connector = st_obj_mesh(syntraf_instance_type="CONNECTOR",
-                                                                                            UID_CLIENT=client2['UID'],
-                                                                                            UID_SERVER=client['UID'],
-                                                                                            DESTINATION_ADDRESS=client_ip,
-                                                                                            PORT=listener_client1_port,
-                                                                                            INTERVAL=mesh_group['INTERVAL'],
-                                                                                            BANDWIDTH=mesh_group['BANDWIDTH'],
-                                                                                            DSCP=mesh_group['DSCP'],
-                                                                                            MESH_GROUP=mesh_group['UID'],
-                                                                                            PACKET_SIZE=mesh_group['PACKET_SIZE'],
-                                                                                            PACKET_PACING=mesh_group['PACKET_PACING'],
-                                                                                            BIDIR=client2_behind_nat)
-
-                                        # Creating array inside dictionary before appending the objects
-                                        if not client['UID'] in dict_obj_listeners:
-                                            dict_obj_listeners[client['UID']] = []
-                                        if not client['UID'] in dict_obj_connectors:
-                                            dict_obj_connectors[client['UID']] = []
-                                        if not client2['UID'] in dict_obj_listeners:
-                                            dict_obj_listeners[client2['UID']] = []
-                                        if not client2['UID'] in dict_obj_connectors:
-                                            dict_obj_connectors[client2['UID']] = []
-
-                                        # Adding listeners and connectors
-                                        if obj_listener_client_listener is not None:
-                                            dict_obj_listeners[client['UID']].append(obj_listener_client_listener)
-                                        if obj_listener_client2_listener is not None:
-                                            dict_obj_listeners[client2['UID']].append(obj_listener_client2_listener)
-                                        if obj_connector_client_connector is not None:
-                                            dict_obj_connectors[client['UID']].append(obj_connector_client_connector)
-                                        if obj_connector_client2_connector is not None:
-                                            dict_obj_connectors[client2['UID']].append(obj_connector_client2_connector)
+                                        selected.append((mesh_group, client, client2))
 
         _dict_by_group_of_generated_tuple_for_map[mesh_group['UID']] = _list_tuple_for_map_gen
+
+    # Ports : seuls les flux qui auront un écouteur réclament leur port précédent ; ceux des flux disparus ne sont que
+    # évités (une sonde dont les pairs changent ne doit pas manquer de ports à cause des anciens), et une sonde derrière
+    # un NAT n'écoute rien : elle ne consomme aucun port de sa plage.
+    live_flows = set()
+    for mesh_group, client, client2 in selected:
+        if bool(client.get('BEHIND_NAT')) and bool(client2.get('BEHIND_NAT')):
+            continue
+        if not client.get('BEHIND_NAT'):
+            live_flows.add((mesh_group['UID'], client['UID'], client2['UID']))
+        if not client2.get('BEHIND_NAT'):
+            live_flows.add((mesh_group['UID'], client2['UID'], client['UID']))
+    reserved_ports, avoided_ports = {}, {}
+    for key, port in previous_ports.items():
+        (reserved_ports if key in live_flows else avoided_ports).setdefault(key[1], set()).add(port)
+
+    for mesh_group, client, client2 in selected:
+        # Adresse par laquelle chacun joint l'autre (lib/st_addresses.py) : forcée (OVERRIDE_DST_NODE_IP), sinon celle du
+        # réseau qu'ils partagent, sinon l'adresse déclarée
+        from lib import st_addresses
+        client_ip = st_addresses.choose(client2, client)[0]
+        client2_ip = st_addresses.choose(client, client2)[0]
+
+        # Manage bidirectionnal connection in case there is a node behind a firewall/NAT
+        client_behind_nat = client['BEHIND_NAT'] if 'BEHIND_NAT' in client else False
+        client2_behind_nat = client2['BEHIND_NAT'] if 'BEHIND_NAT' in client2 else False
+
+        # Objets de CETTE paire seulement (avant : « in locals() » reprenait ceux de la paire précédente quand un côté
+        # derrière un NAT n'en créait pas : connecteur vers soi-même, port d'écoute sur le client derrière le NAT)
+        obj_listener_client_listener = obj_listener_client2_listener = None
+        obj_connector_client_connector = obj_connector_client2_connector = None
+
+        # Two client behind NAT, do not create connector/listener
+        if client_behind_nat and client2_behind_nat:
+            log.warning(f"CLIENT {client['UID']} AND {client2['UID']} ARE BOTH BEHIND A NAT: NO MEASUREMENT BETWEEN THEM")
+            continue
+
+        # obtain a free port for the listeners (only a client that can receive a connection listens)
+        listener_client1_port = listener_client2_port = None
+        if not client_behind_nat:
+            listener_client1_port = take_port(
+                port_ranges, client['UID'], previous_ports.get((mesh_group['UID'], client['UID'], client2['UID'])),
+                reserved_ports, taken_ports, avoided_ports)
+        if not client2_behind_nat:
+            listener_client2_port = take_port(
+                port_ranges, client2['UID'], previous_ports.get((mesh_group['UID'], client2['UID'], client['UID'])),
+                reserved_ports, taken_ports, avoided_ports)
+
+        # if this client can receive a connection, open a listener
+        if not client_behind_nat:
+            # add the listeners and connectors of the current pair
+            obj_listener_client_listener = st_obj_mesh(syntraf_instance_type="LISTENER",
+                                                       UID_CLIENT=client2['UID'],
+                                                       UID_SERVER=client['UID'],
+                                                       PORT=listener_client1_port,
+                                                       INTERVAL=mesh_group['INTERVAL'],
+                                                       BIND_ADDRESS=client['IP_ADDRESS'],
+                                                       CLIENT_PARAM_DSCP=mesh_group['DSCP'],
+                                                       MESH_GROUP=mesh_group['UID'],
+                                                       CLIENT_PARAM_PACKET_SIZE=mesh_group['PACKET_SIZE'])
+
+        # if the other client can receive a connection, create a connector
+        if not client2_behind_nat:
+            obj_connector_client_connector = st_obj_mesh(syntraf_instance_type="CONNECTOR",
+                                                         UID_CLIENT=client['UID'],
+                                                         UID_SERVER=client2['UID'],
+                                                         DESTINATION_ADDRESS=client2_ip,
+                                                         PORT=listener_client2_port,
+                                                         INTERVAL=mesh_group['INTERVAL'],
+                                                         BANDWIDTH=mesh_group['BANDWIDTH'],
+                                                         DSCP=mesh_group['DSCP'],
+                                                         MESH_GROUP=mesh_group['UID'],
+                                                         PACKET_SIZE=mesh_group['PACKET_SIZE'],
+                                                         PACKET_PACING=mesh_group['PACKET_PACING'],
+                                                         BIDIR=client_behind_nat)
+
+        # if this client can receive a connection, open a listener
+        if not client2_behind_nat:
+            obj_listener_client2_listener = st_obj_mesh(syntraf_instance_type="LISTENER",
+                                                        UID_CLIENT=client['UID'],
+                                                        UID_SERVER=client2['UID'],
+                                                        PORT=listener_client2_port,
+                                                        INTERVAL=mesh_group['INTERVAL'],
+                                                        BIND_ADDRESS=client2['IP_ADDRESS'],
+                                                        CLIENT_PARAM_DSCP=mesh_group['DSCP'],
+                                                        MESH_GROUP=mesh_group['UID'],
+                                                        CLIENT_PARAM_PACKET_SIZE=mesh_group['PACKET_SIZE'])
+
+        # if the other client can receive a connection, create a connector
+        if not client_behind_nat:
+            obj_connector_client2_connector = st_obj_mesh(syntraf_instance_type="CONNECTOR",
+                                                          UID_CLIENT=client2['UID'],
+                                                          UID_SERVER=client['UID'],
+                                                          DESTINATION_ADDRESS=client_ip,
+                                                          PORT=listener_client1_port,
+                                                          INTERVAL=mesh_group['INTERVAL'],
+                                                          BANDWIDTH=mesh_group['BANDWIDTH'],
+                                                          DSCP=mesh_group['DSCP'],
+                                                          MESH_GROUP=mesh_group['UID'],
+                                                          PACKET_SIZE=mesh_group['PACKET_SIZE'],
+                                                          PACKET_PACING=mesh_group['PACKET_PACING'],
+                                                          BIDIR=client2_behind_nat)
+
+        # Creating array inside dictionary before appending the objects
+        for uid in (client['UID'], client2['UID']):
+            dict_obj_listeners.setdefault(uid, [])
+            dict_obj_connectors.setdefault(uid, [])
+
+        # Adding listeners and connectors
+        if obj_listener_client_listener is not None:
+            dict_obj_listeners[client['UID']].append(obj_listener_client_listener)
+        if obj_listener_client2_listener is not None:
+            dict_obj_listeners[client2['UID']].append(obj_listener_client2_listener)
+        if obj_connector_client_connector is not None:
+            dict_obj_connectors[client['UID']].append(obj_connector_client_connector)
+        if obj_connector_client2_connector is not None:
+            dict_obj_connectors[client2['UID']].append(obj_connector_client2_connector)
 
     # We must validate if the MAX_BANDWIDTH clause is respected for each client
     for m_client in _config.get('SERVER_CLIENT', []):
@@ -1620,6 +1653,10 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config={}):
 
     # Every declared client starts empty: a client left without any listener or connector (e.g. its only mesh group
     # was disabled from the webui) must not keep its previous edges.
+    # Une sonde retirée de la configuration ne garde pas la sienne (elle comptait encore dans la capacité).
+    declared = {client['UID'] for client in _config.get('SERVER_CLIENT', [])}
+    for uid in [u for u in _dict_by_node_generated_config if u not in declared]:
+        del _dict_by_node_generated_config[uid]
     for client in _config.get('SERVER_CLIENT', []):
         _dict_by_node_generated_config[client['UID']] = {'LISTENERS': {}, 'CONNECTORS': {}}
 
@@ -1664,20 +1701,22 @@ def previous_listener_ports(generated):
     return out
 
 
-def take_port(port_ranges, uid, wanted, reserved, taken):
+def take_port(port_ranges, uid, wanted, reserved, taken, avoided=None):
     """Port d'écoute pour un flux de uid : wanted (son port précédent) s'il est encore dans la plage et libre ; sinon
-    le plus haut port libre de la plage que ne réclame aucun flux existant (reserved). Comme avant, la borne basse de
-    la plage n'est jamais attribuée."""
+    le plus haut port libre de la plage que ne réclame aucun flux existant (reserved) et que n'utilisait aucun flux
+    disparu (avoided : évité tant qu'il reste autre chose, repris sinon). Comme avant, la borne basse de la plage n'est
+    jamais attribuée."""
     low, high = port_ranges[uid]
     used = taken.setdefault(uid, set())
     if wanted is not None and low < wanted <= high and wanted not in used:
         used.add(wanted)
         return wanted
     blocked = used | reserved.get(uid, set())
-    for port in range(high, low, -1):
-        if port not in blocked:
-            used.add(port)
-            return port
+    for skip in (blocked | (avoided or {}).get(uid, set()), blocked):
+        for port in range(high, low, -1):
+            if port not in skip:
+                used.add(port)
+                return port
     log.error("Port exhaustion encountered when generating client configuration. Please expand the "
               "MESH_LISTENERS_PORT_RANGE value.")
     raise PortExhausted(uid)
@@ -1732,14 +1771,36 @@ def file_exist(path):
 
 
 #################################################################################
+### RUN "iperf3 -h" WITH A TIMEOUT ; NONE IF THE BINARY DOES NOT ANSWER (CAPABILITY CONSIDERED ABSENT)
+#################################################################################
+IPERF3_PROBE_TIMEOUT_S = 15
+
+
+def _run_iperf3_help(args):
+    # Un binaire qui bloque empêchait SYNTRAF de démarrer : sans réponse dans le délai, la capacité est absente.
+    # Sortie dans un fichier temporaire plutôt que dans un tube : sous Windows, un tube tenu par un processus enfant
+    # (script enveloppant iperf3) bloquerait la lecture même après kill().
+    with tempfile.TemporaryFile() as out:
+        with subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT) as proc:
+            try:
+                proc.wait(timeout=IPERF3_PROBE_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                log.error(f"IPERF BINARY {args[0]} DID NOT ANSWER '-h' WITHIN {IPERF3_PROBE_TIMEOUT_S} SECONDS")
+                proc.kill()
+                return None
+        out.seek(0)
+        return subprocess.CompletedProcess(args, proc.returncode, out.read())
+
+
+#################################################################################
 ### RETURN TRUE IF IPERF SUPPORT TIMESTAMP
 #################################################################################
 def is_iperf3_support_skew_threshold(_config, iperf_bin_path):
     args = (iperf_bin_path, "-h")
     # Some version of iperf3 output help to stderr, merging both
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = _run_iperf3_help(args)
 
-    if not "--time-skew-threshold" in result.stdout.decode('utf-8'):
+    if result is None or not "--time-skew-threshold" in result.stdout.decode('utf-8', errors='replace'):
         log.error(f"DOES IPERF BINARY {_config['GLOBAL']['IPERF3_BINARY_PATH']} SUPPORT TIME SKEW THRESHOLD (--time-skew-threshold) : NO")
         return False
     else:
@@ -1754,9 +1815,9 @@ def is_iperf3_support_skew_threshold(_config, iperf_bin_path):
 def is_iperf3_support_timestamp(_config, iperf_bin_path):
     args = (iperf_bin_path, "-h")
     # Some version of iperf3 output help to stderr, merging both
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = _run_iperf3_help(args)
 
-    if not "--timestamps" in result.stdout.decode('utf-8'):
+    if result is None or not "--timestamps" in result.stdout.decode('utf-8', errors='replace'):
         log.error(
             f"DOES IPERF BINARY {_config['GLOBAL']['IPERF3_BINARY_PATH']} SUPPORT TIMESTAMP (--timestamps) : NO")
         log.error("See : https://github.com/esnet/iperf/issues/909")
@@ -1773,9 +1834,9 @@ def is_iperf3_support_timestamp(_config, iperf_bin_path):
 def is_iperf3_support_ssl(_config, iperf_bin_path):
     args = (iperf_bin_path, "-h")
     # Some version of iperf3 output help to stderr, merging both
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = _run_iperf3_help(args)
 
-    if not "--rsa-private-key-path" in result.stdout.decode('utf-8'):
+    if result is None or not "--rsa-private-key-path" in result.stdout.decode('utf-8', errors='replace'):
         log.error(
             f"DOES IPERF BINARY {_config['GLOBAL']['IPERF3_BINARY_PATH']} SUPPORT AUTHENTICATION (--rsa-private-key-path, --authorized-users-path, --rsa-public-key-path) : NO")
         return False

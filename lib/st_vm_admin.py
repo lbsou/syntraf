@@ -5,8 +5,10 @@ compare à la rétention cible de la base (DB_RETENTION) et explique comment l'a
 La version libre ne supprime pas une plage de dates : la purge porte sur des séries entières (un client ou un
 mesh group retiré).
 """
+import http.client
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -22,6 +24,17 @@ METRIC_MATCH = '__name__=~"SYNTRAF_.*"'
 
 class VmError(Exception):
     pass
+
+
+class VmUnreachable(VmError):
+    """La base ne répond pas (connexion refusée, délai dépassé, réseau coupé)."""
+
+
+# Une base qui vient de ne pas répondre n'est pas réinterrogée avant UNREACHABLE_COOLDOWN_S : sans cela, chaque requête
+# d'une page (14 pour la relecture de la carte) attend son propre délai de HTTP_TIMEOUT_S l'une après l'autre.
+UNREACHABLE_COOLDOWN_S = 5
+_UNREACHABLE = {}  # adresse de la base -> (instant jusqu'auquel on n'insiste pas, raison)
+_UNREACHABLE_LOCK = threading.Lock()
 
 
 class VmAdmin:
@@ -63,18 +76,29 @@ class VmAdmin:
         start = end - retention_hours * 3600
         data = self._get_json("/api/v1/query_range", {
             "query": f"count(count_over_time({{{METRIC_MATCH}}}[1d]))", "start": start, "end": end, "step": "1d"})
-        values = [v for r in data.get("result", []) for v in r.get("values", [])]
-        return min((int(float(t)) for t, _ in values), default=None)
+        try:
+            values = [v for r in self._result(data, "/api/v1/query_range") for v in r.get("values", [])]
+            return min((int(float(t)) for t, _ in values), default=None)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise VmError(f"/api/v1/query_range: unexpected answer ({type(exc).__name__}: {exc})")
+
+    @staticmethod
+    def _result(data, path):
+        """Liste des séries d'une réponse de requête ; VmError si la base répond autre chose."""
+        result = data.get("result", []) if isinstance(data, dict) else None
+        if not isinstance(result, list) or not all(isinstance(r, dict) for r in result):
+            raise VmError(f"{path}: unexpected answer (no list of series)")
+        return result
 
     def query(self, query, time=None):
         """Requête instantanée : liste de séries {metric, value} ; time (secondes Unix) : à cet instant passé."""
         params = {"query": query} if time is None else {"query": query, "time": time}
-        return (self._get_json("/api/v1/query", params) or {}).get("result", [])
+        return self._result(self._get_json("/api/v1/query", params) or {}, "/api/v1/query")
 
     def query_range(self, query, start, end, step):
         """Requête PromQL/MetricsQL sur une plage : liste de séries {metric, values}."""
         data = self._get_json("/api/v1/query_range", {"query": query, "start": start, "end": end, "step": step})
-        return (data or {}).get("result", [])
+        return self._result(data or {}, "/api/v1/query_range")
 
     # -------------------------------------------------------------------------------------------- orphelins
 
@@ -85,7 +109,10 @@ class VmAdmin:
                 "mesh_groups": sorted(set(self._label_values("MESH_GROUP")) - set(mesh_groups))}
 
     def _label_values(self, label):
-        return self._get_json(f"/api/v1/label/{label}/values", {"match[]": f"{{{METRIC_MATCH}}}"}) or []
+        values = self._get_json(f"/api/v1/label/{label}/values", {"match[]": f"{{{METRIC_MATCH}}}"}) or []
+        if not isinstance(values, list):
+            raise VmError(f"/api/v1/label/{label}/values: unexpected answer (no list of values)")
+        return values
 
     # ------------------------------------------------------------------------------------------------ purge
 
@@ -191,9 +218,12 @@ class VmAdmin:
 
     def _get_json_raw(self, path, params=None):
         try:
-            return json.loads(self._get_text(path, params))
+            data = json.loads(self._get_text(path, params))
         except ValueError as exc:
             raise VmError(f"{path}: invalid JSON ({exc})")
+        if not isinstance(data, dict):  # « null », une liste... : jamais un objet à interroger avec .get
+            raise VmError(f"{path}: unexpected answer (not a JSON object)")
+        return data
 
     def _get_json(self, path, params=None):
         data = self._get_json_raw(path, params)
@@ -219,14 +249,26 @@ class VmAdmin:
             headers["Authorization"] = f"Bearer {self.db['DB_TOKEN']}"
         proxy = self.db.get("DB_USE_WEB_PROXY")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy} if proxy else {}))
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        with _UNREACHABLE_LOCK:
+            until, reason = _UNREACHABLE.get(self.base_url, (0, ""))
+        if time.monotonic() < until:
+            raise VmUnreachable(f"{self.base_url} unreachable: {reason} (not retried for {UNREACHABLE_COOLDOWN_S} s)")
         try:
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
             with opener.open(req, timeout=HTTP_TIMEOUT_S) as resp:
                 return resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read().decode("utf-8", "replace")
+            try:
+                return exc.code, exc.read().decode("utf-8", "replace")
+            except (http.client.HTTPException, OSError) as read_exc:
+                raise VmError(f"{self.base_url} answered HTTP {exc.code} then cut the answer: {read_exc!r}")
         except (urllib.error.URLError, OSError) as exc:
-            raise VmError(f"{self.base_url} unreachable: {exc}")
+            reason = str(exc)
+            with _UNREACHABLE_LOCK:
+                _UNREACHABLE[self.base_url] = (time.monotonic() + UNREACHABLE_COOLDOWN_S, reason)
+            raise VmUnreachable(f"{self.base_url} unreachable: {exc}")
+        except (http.client.HTTPException, ValueError) as exc:  # réponse coupée (IncompleteRead), adresse invalide
+            raise VmError(f"{self.base_url}: unusable answer: {type(exc).__name__}: {exc}")
 
 
 def rename_labels(metric, old, new):

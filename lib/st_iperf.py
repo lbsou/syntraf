@@ -2,7 +2,7 @@ from lib.st_global import DefaultValues
 from lib.st_crypto import *
 from lib.st_conf_validation import is_port_available, validate_ipv4
 from lib.st_global import DefaultValues
-from lib.st_process_and_thread import thread_read_log, thread_udp_hole, get_obj_process_n_thread
+from lib.st_process_and_thread import thread_read_log, thread_udp_hole, get_obj_process_n_thread, _discard
 import subprocess
 import sys
 import logging
@@ -130,49 +130,77 @@ def udp_hole_punch(dst_ip, dst_port, iperf3_connector_obj_pnt, connector_key, th
     iperf3_connectors_log.info(f"UDP_HOLE FOR {connector_key}, IPERF3 PROCESS ID: '{iperf3_pid}' TERMINATED")
 
 
+def _abandoned(config, connector_key, flow):
+    """Le connecteur a été fermé par NEWCONFIG, ou n'est plus dans la configuration, depuis que la surveillance l'a
+    décidé : le lancement (hors EDGES_LOCK) ne doit plus avoir lieu."""
+    return getattr(flow, "closing", False) or connector_key not in (config.get('CONNECTORS') or {})
+
+
+def _stop_udp_hole(connector_key, threads_n_processes):
+    """Arrête le fil de NAT keepalive d'un connecteur dont le lancement est abandonné."""
+    for thr in list(threads_n_processes):
+        if thr.syntraf_instance_type == "UDP_HOLE" and thr.name == connector_key:
+            thr.exit_boolean[0] = True
+            _discard(threads_n_processes, thr)
+
+
 #################################################################################
 ### START AN IPERF3 CLIENT AS CHILD PROCESS
 #################################################################################
 def iperf3_client(config, connector_key, connector_value, threads_n_processes):
     try:
         iperf3_obj_proc_n_thread = get_obj_process_n_thread(threads_n_processes, "CONNECTOR", connector_key)
+        if iperf3_obj_proc_n_thread is None:  # retiré (NEWCONFIG) avant le lancement : rien à lancer
+            return
+        if _abandoned(config, connector_key, iperf3_obj_proc_n_thread):
+            return
+        # Lue une seule fois : le lancement se fait hors EDGES_LOCK et NEWCONFIG peut remplacer CONNECTORS entre-temps
+        # (KeyError journalisée en ERROR) ; l'abandon est revérifié avant le Popen.
+        edge = (config.get('CONNECTORS') or {}).get(connector_key)
+        if edge is None:
+            _stop_udp_hole(connector_key, threads_n_processes)
+            return
 
-        env_var = os.environ
-        env_var['IPERF3_PASSWORD'] = config['CLIENT']['IPERF3_PASSWORD']
+        # Le mot de passe va dans l'environnement du seul iperf3 : os.environ, modifié, serait hérité par tous les
+        # sous-processus de la sonde (traceroute, tests TCP...)
+        env_var = dict(os.environ, IPERF3_PASSWORD=config['CLIENT']['IPERF3_PASSWORD'])
         # print(_config['CLIENT']['IPERF3_PASSWORD'])
         # DEBUG
         # subprocess.call(shlex.split("echo %IPERF3_PASSWORD%"), shell=True, env=env_var)
 
-        if config['CONNECTORS'][connector_key]['BIDIR']:
+        if edge['BIDIR']:
             bidir_arg = "--bidir"
             iperf3_connectors_log.debug(f"{connector_key} - BIDIRECTIONAL MODE ACTIVATED")
         else:
             bidir_arg = ""
 
-        valid_ip = False
-        ip_address = None
-        while not valid_ip:
-            try:
-                ip_address = socket.gethostbyname(socket.gethostbyname(config['CONNECTORS'][connector_key]['DESTINATION_ADDRESS']))
-                if validate_ipv4(ip_address):
-                    valid_ip = True
-            except socket.gaierror as e:
-                if e.errno == socket.EAI_AGAIN:
-                    logging.error(f"TEMPORARY FAILURE IN NAME RESOLUTION OF {ip_address}")
-            time.sleep(1)
+        # Une seule tentative : cette fonction tourne dans la boucle de surveillance, que rien ne doit figer (une
+        # destination qui ne se résout pas, ou qui n'est pas IPv4, bouclait ici sans fin ni message pour tous les flux).
+        # Sans processus lancé, le prochain tour de surveillance réessaie.
+        destination = edge['DESTINATION_ADDRESS']
+        try:
+            ip_address = socket.gethostbyname(destination)
+        except OSError as exc:  # gaierror : EAI_AGAIN (échec temporaire) ou nom inconnu / adresse non IPv4
+            iperf3_connectors_log.error(f"IPERF3 CLIENT FOR CONNECTOR '{connector_key}' NOT STARTED: CANNOT RESOLVE "
+                                        f"'{destination}': {exc}. RETRYING AT THE NEXT WATCHDOG PASS")
+            return
+        if not validate_ipv4(ip_address):
+            iperf3_connectors_log.error(f"IPERF3 CLIENT FOR CONNECTOR '{connector_key}' NOT STARTED: '{destination}' "
+                                        f"RESOLVES TO '{ip_address}', NOT AN IPV4 ADDRESS")
+            return
 
         args = []
         args.append(config['GLOBAL']['IPERF3_BINARY_PATH'])
         args.append("-u")
-        args.extend(["-l", config['CONNECTORS'][connector_key]['PACKET_SIZE']])
+        args.extend(["-l", edge['PACKET_SIZE']])
         args.extend(["-c", ip_address])
         args.extend(["-t", "0"])
-        args.extend(["-b", config['CONNECTORS'][connector_key]['BANDWIDTH']])
+        args.extend(["-b", edge['BANDWIDTH']])
         args.append("--udp-counters-64bit")
         args.extend(["--connect-timeout=" + connect_timeout_ms(config)])
-        args.extend(["--dscp", config['CONNECTORS'][connector_key]['DSCP']])
-        args.extend(["--pacing-timer", str(config['CONNECTORS'][connector_key]['PACKET_PACING'])])
-        args.extend(["-p", str(config['CONNECTORS'][connector_key]['PORT'])])
+        args.extend(["--dscp", edge['DSCP']])
+        args.extend(["--pacing-timer", str(edge['PACKET_PACING'])])
+        args.extend(["-p", str(edge['PORT'])])
         args.extend(output_args(config['GLOBAL']['IPERF3_BINARY_PATH']))
         args.extend([a for a in (bidir_arg, "--forceflush") if a])  # pas d'argument vide sans --bidir
 
@@ -195,22 +223,34 @@ def iperf3_client(config, connector_key, connector_value, threads_n_processes):
         #    args.append("--rcv-timeout")
         #    args.append(DefaultValues.DEFAULT_IPERF3_RCV_TIMEOUT)
 
+        args = [str(a) for a in args]  # un serveur plus ancien envoie des entiers (PACKET_SIZE, BANDWIDTH, DSCP)
         arguments = " "
         arguments = arguments.join(args)
         # iperf3_listeners_log.error(arguments)
 
         #print(_config['CLIENT']['IPERF3_PASSWORD'])
 
-        if config['CONNECTORS'][connector_key]['BIDIR']:
+        if edge['BIDIR']:
             # Make sure we have udp_hole punching and read_log thread for each bidir connector
             thread_udp_hole(config, connector_key, connector_value, threads_n_processes, iperf3_obj_proc_n_thread)
             time.sleep(2)
 
+        # Appelée hors EDGES_LOCK (voir launch_iperf3_client) : NEWCONFIG a pu retirer ce connecteur pendant l'attente
+        # ci-dessus. Il peut encore le retirer entre ce test et le Popen : adopt() tue alors le processus.
+        if _abandoned(config, connector_key, iperf3_obj_proc_n_thread):
+            _stop_udp_hole(connector_key, threads_n_processes)
+            iperf3_connectors_log.warning(f"IPERF3 CLIENT FOR CONNECTOR '{connector_key}' NOT STARTED: THE CONNECTOR "
+                                          f"WAS REMOVED BY A NEW CONFIGURATION WHILE IT STARTED")
+            return
+
         p = subprocess.Popen(args, close_fds=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE, stdin=None, text=True, env=env_var, bufsize=1)
-        iperf3_obj_proc_n_thread.subproc = p
+        if not iperf3_obj_proc_n_thread.adopt(p):  # NEWCONFIG a retiré ce connecteur pendant le lancement
+            iperf3_connectors_log.warning(f"IPERF3 CLIENT FOR CONNECTOR '{connector_key}' STOPPED AT ONCE: THE "
+                                          f"CONNECTOR WAS REMOVED BY A NEW CONFIGURATION WHILE IT STARTED")
+            return
 
         if p.poll() is None:
-            iperf3_connectors_log.warning(f"IPERF3 CLIENT FOR CONNECTOR '{connector_key}' STARTED WITH SERVER {config['CONNECTORS'][connector_key]['DESTINATION_ADDRESS']}:{config['CONNECTORS'][connector_key]['PORT']} {arguments}")
+            iperf3_connectors_log.warning(f"IPERF3 CLIENT FOR CONNECTOR '{connector_key}' STARTED WITH SERVER {edge['DESTINATION_ADDRESS']}:{edge['PORT']} {arguments}")
         else:
             last_breath = p.communicate()[1]
 
@@ -230,6 +270,8 @@ def iperf3_client(config, connector_key, connector_value, threads_n_processes):
 #################################################################################
 def iperf3_server(config, listener_key, listener_value, threads_n_processes):
     iperf3_obj_proc_n_thread = get_obj_process_n_thread(threads_n_processes, "LISTENER", listener_key)
+    if iperf3_obj_proc_n_thread is None:  # retiré (NEWCONFIG) avant le lancement : rien à lancer
+        return
 
     iperf3_listeners_log.debug(config['LISTENERS'][listener_key]['BIND_ADDRESS'])
 
@@ -263,12 +305,16 @@ def iperf3_server(config, listener_key, listener_value, threads_n_processes):
             args.append("--time-skew-threshold")
             args.append(config['GLOBAL']['IPERF3_TIME_SKEW_THRESHOLD'])
 
+        args = [str(a) for a in args]
         arguments = " "
         arguments = arguments.join(args)
         # iperf3_listeners_log.error(arguments)
 
         p = subprocess.Popen(args, close_fds=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE, stdin=None, text=True, bufsize=1)
-        iperf3_obj_proc_n_thread.subproc = p
+        if not iperf3_obj_proc_n_thread.adopt(p):  # NEWCONFIG a retiré ce listener pendant le lancement
+            iperf3_listeners_log.warning(f"IPERF3 SERVER FOR LISTENER '{listener_key}' STOPPED AT ONCE: THE "
+                                         f"LISTENER WAS REMOVED BY A NEW CONFIGURATION WHILE IT STARTED")
+            return
 
         if p.poll() is None:
             iperf3_listeners_log.warning(f"IPERF3 SERVER FOR LISTENER '{listener_key}' STARTED ON PORT {config['LISTENERS'][listener_key]['PORT']}")

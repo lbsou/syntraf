@@ -36,12 +36,23 @@ def recv_exact(sock, n: int, deadline=None):
     return bytes(data)
 
 
-def recv_message(sock, max_bytes: int, deadline=None):
-    """Un message préfixé par sa taille (4 octets, gros-boutiste) ; None si la connexion se ferme."""
+# Taille au-delà de laquelle min_rate ne prolonge plus l'échéance (un morceau de release fait ~350 ko en base64)
+MIN_RATE_EXTENSION_MAX_BYTES = 1024 * 1024
+
+
+def recv_message(sock, max_bytes: int, deadline=None, min_rate=None):
+    """Un message préfixé par sa taille (4 octets, gros-boutiste) ; None si la connexion se ferme.
+
+    min_rate (octets par seconde) : une fois la taille lue, l'échéance est prolongée de taille / min_rate. Sans cela, une
+    échéance fixe coupait un gros message (un morceau de release de ~350 ko) sur un lien lent, en pleine lecture. La borne
+    reste finie : un pair qui n'envoie pas au moins min_rate octets par seconde dépasse l'échéance."""
     size = recv_exact(sock, 4, deadline)
     if size is None:
         return None
     length = struct.unpack(">l", size)[0]
     if length < 0 or length > max_bytes:
         raise ProtocolViolation(f"message of {length} bytes (limit {max_bytes})")
+    if deadline is not None and min_rate:
+        # bornée : une taille annoncée de 64 Mio accordait 18 h à un pair qui envoie un octet de temps en temps
+        deadline += min(length, MIN_RATE_EXTENSION_MAX_BYTES) / min_rate
     return recv_exact(sock, length, deadline)

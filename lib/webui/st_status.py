@@ -41,7 +41,7 @@ def clients(state):
     rows = []
     # Avant son authentification, une connexion est rangée sous son adresse IP (objet temporaire, gardé après un
     # refus) : ce n'est pas un client. Les demandes refusées ou en attente ont leur propre panneau.
-    known = {u: o for u, o in known.items() if u in declared or not _is_ip(u)}
+    known = {u: o for u, o in list(known.items()) if u in declared or not _is_ip(u)}  # copie : les connexions vont et viennent
     for uid in sorted(set(declared) | set(known)):
         obj, decl, gen = known.get(uid), declared.get(uid, {}), generated.get(uid) or {}
         rows.append({

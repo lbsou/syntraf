@@ -32,7 +32,8 @@ def server_config(**client):
 
 
 def payload(token, uid="NODE_A", key=KEY):
-    return {"PAYLOAD": {"CLIENT_UID": uid, "TOKEN": token, "PUBLIC_KEY": key, "SYNTRAF_CLIENT_VERSION": "0.46"}}
+    return {"PAYLOAD": {"CLIENT_UID": uid, "TOKEN": token, "PUBLIC_KEY": key, "SYNTRAF_CLIENT_VERSION": "0.46",
+                        "TIMESTAMP": 1_800_000_000.0}}  # un AUTH complet (voir lib/st_channel_guard.py)
 
 
 def test_server_hands_over_the_own_token_to_a_pinned_client(tmp_path):
@@ -79,7 +80,7 @@ def test_client_falls_back_to_the_shared_token_after_a_refusal(tmp_path, monkeyp
     sent = []
     monkeypatch.setattr(st_mesh, "sock_send", lambda s, p, c: sent.append(p["TOKEN"]))
     answers = iter([{"COMMAND": "AUTH_FAILED", "PAYLOAD": "INVALID TOKEN"}, {"COMMAND": "AUTHENTICATION SUCCESSFUL"}])
-    monkeypatch.setattr(st_mesh, "sock_rcv", lambda s: next(answers))
+    monkeypatch.setattr(st_mesh, "sock_rcv", lambda s, *a, **k: next(answers))
     assert st_mesh.client_send_auth(cfg, 0, None) is False
     assert st_mesh.client_send_auth(cfg, 0, None) is True
     assert sent == ["old-own", "shared"]

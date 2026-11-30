@@ -59,8 +59,16 @@ def measure(generated):
                         "processes": len(connectors) + len(listeners),
                         "kbps_out": sum(_bps(c.get("BANDWIDTH")) for c in connectors.values()) / 1000}
         total += len(connectors)
-        points += sum(1 / max(int(c.get("INTERVAL") or 1), 1) for c in connectors.values())
+        points += sum(1 / _interval_s(c.get("INTERVAL")) for c in connectors.values())
     return {"total_flows": total, "points_per_s": round(points, 1), "clients": clients}
+
+
+def _interval_s(value):
+    """INTERVAL d'un flux en secondes : validate_interval accepte un décimal (« 1.5 »), int() le faisait échouer."""
+    try:
+        return max(float(value or 1), 1.0)
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def _flows(entry):
