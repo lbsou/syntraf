@@ -20,6 +20,7 @@ from lib import st_db_write, st_enrollment, st_log_forward, st_log_store, st_nat
 import base64
 import itertools
 
+import errno
 import socket
 # SYNTRAF SERVER IMPORT
 if not CompilationOptions.client_only:
@@ -163,8 +164,69 @@ def get_system_infos():
     return system_infos
 
 
+# Erreurs de connexion qui disent « le serveur n'est pas joignable » (refus, délai, réseau ou hôte injoignable) : elles
+# seules reportent l'échéance de confirmation d'une release en attente. Pas TLS, pas l'authentification, pas le protocole.
+_NETWORK_ERRNOS = {getattr(errno, name) for name in ("ECONNREFUSED", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH",
+                                                     "ENETDOWN", "EHOSTDOWN", "ENETRESET") if hasattr(errno, name)}
+
+
+def client_network_failure(exc):
+    """La connexion a échoué au niveau RÉSEAU (le serveur n'a pas pu être atteint) ?"""
+    if isinstance(exc, ssl.SSLError):  # sous-classe d'OSError : le serveur a répondu, ce n'est pas le réseau
+        return False
+    if isinstance(exc, (socket.gaierror, TimeoutError, ConnectionRefusedError)):
+        return True
+    return isinstance(exc, OSError) and exc.errno in _NETWORK_ERRNOS
+
+
+PROBE_TIMEOUT_S = 5
+PROBE_MIN_INTERVAL_S = 60
+_last_raw_probe = None   # time.monotonic() de la dernière sonde TCP brute de ce processus
+
+
+def client_server_unreachable(_config):
+    """Sonde TCP brute et indépendante du code de connexion de la release : SERVER:SERVER_PORT tels qu'écrits dans la
+    configuration, sans TLS ni code de session. True seulement si elle échoue elle aussi au niveau réseau : une release
+    au code réseau défectueux (mauvais port, nom mal calculé) ne doit pas reporter elle-même son échéance."""
+    try:
+        host, port = _config['CLIENT']['SERVER'], int(_config['CLIENT']['SERVER_PORT'])
+        with socket.create_connection((host, port), timeout=PROBE_TIMEOUT_S):
+            return False
+    except OSError as exc:
+        return client_network_failure(exc)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def client_hold_confirmation(_config=None):
+    """Le serveur est injoignable (réseau) : la release en attente ne peut pas se confirmer, son échéance ne court pas
+    (st_updater.hold_confirmation, au plus une fois par minute, au plus 24 h), si la sonde brute (_config donnée) le
+    confirme. Sans effet hors du superviseur."""
+    rid = os.environ.get(st_updater.ENV_RELEASE)
+    if not rid or not os.environ.get(st_updater.ENV_CHILD):
+        return
+    base = str(DefaultValues.SYNTRAF_INSTALL_DIR)
+    if not st_updater.hold_possible(base, rid):  # release confirmée, ou reportée il y a moins d'une minute
+        return
+    if _config is not None:
+        global _last_raw_probe
+        now = time.monotonic()
+        if _last_raw_probe is not None and now - _last_raw_probe < PROBE_MIN_INTERVAL_S:
+            return   # sonde brute au plus une fois par minute et par processus : sinon une connexion vide à chaque tentative
+        _last_raw_probe = now
+    if _config is not None and not client_server_unreachable(_config):
+        client_log.warning("THE SERVER ANSWERS A PLAIN TCP CONNECTION: THE CONFIRMATION DEADLINE IS NOT POSTPONED")
+        return
+    try:
+        if st_updater.hold_confirmation(base, rid):
+            client_log.info(f"SERVER UNREACHABLE: CONFIRMATION DEADLINE OF RELEASE {rid} POSTPONED")
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la reconnexion
+        client_log.warning(f"CONFIRMATION DEADLINE NOT POSTPONED: {type(exc).__name__}:{exc}")
+
+
 def client_sck_init(_config):
     ssl_conn = None
+    connected = False   # la connexion TCP + TLS est établie : une erreur ensuite n'est plus « réseau »
     try:
         # Résolution d'abord, une seule fois : un nom introuvable met fin à cette tentative (le watchdog réessaie
         # dans quelques secondes), au lieu d'une boucle sans fin et sans message qui ne laissait jamais le fil mourir.
@@ -173,6 +235,7 @@ def client_sck_init(_config):
             server_ip_addr = socket.gethostbyname(server_name)
         except socket.gaierror as e:
             client_log.warning(f"ERROR RESOLVING THE NAME OF THE SERVER '{server_name}' : {e.strerror or e}")
+            client_hold_confirmation(_config)
             sys.exit()
         if not validate_ipv4(server_ip_addr):
             client_log.warning(f"THE SERVER '{server_name}' RESOLVES TO '{server_ip_addr}', NOT AN IPV4 ADDRESS")
@@ -191,7 +254,8 @@ def client_sck_init(_config):
         context.verify_mode = ssl.CERT_NONE
 
         # Wrapping the socket
-        ssl_conn = context.wrap_socket(s, server_side=False, do_handshake_on_connect=True)
+        # Connexion TCP et poignée de main TLS séparées : seul un échec de la première est une panne réseau
+        ssl_conn = context.wrap_socket(s, server_side=False, do_handshake_on_connect=False)
 
         client_log.info(f"TRYING TO CONNECT TO : {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']}")
 
@@ -199,6 +263,8 @@ def client_sck_init(_config):
         # reconnection long after the network is back; then the control channel timeout applies.
         ssl_conn.settimeout(DefaultValues.CONTROL_CHANNEL_CONNECT_TIMEOUT)
         ssl_conn.connect((server_ip_addr, int(_config['CLIENT']['SERVER_PORT'])))
+        connected = True
+        ssl_conn.do_handshake()
         ssl_conn.settimeout(DefaultValues.CONTROL_CHANNEL_TIMEOUT)
         client_check_server_identity(_config, ssl_conn)
 
@@ -210,12 +276,16 @@ def client_sck_init(_config):
     except (ConnectionRefusedError, ConnectionResetError) as exc:
         client_log.warning(
             f"ERROR CONNECTING TO {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']} : CONNECTION REFUSED")
+        if not connected and client_network_failure(exc):
+            client_hold_confirmation(_config)
         sys.exit()
     except OSError as exc:
         # Any failure (unreachable, connect timeout...) ends this attempt: the watchdog retries shortly.
         # Continuing used to hand back an unconnected socket that then waited for nothing.
         reason = "NETWORK UNREACHABLE" if exc.errno == 101 else f"{type(exc).__name__.upper()}: {exc}"
         client_log.warning(f"ERROR CONNECTING TO {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']} : {reason}")
+        if not connected and client_network_failure(exc):
+            client_hold_confirmation(_config)
         sys.exit()
     except Exception as exc:
         client_log.error(f"client:{type(exc).__name__}:{exc}", exc_info=True)
@@ -279,7 +349,7 @@ def running_release():
 
 def last_failed_release():
     try:
-        failed = st_updater.read_state(str(DefaultValues.SYNTRAF_DATA_DIR))["failed"]
+        failed = st_updater.read_state(str(DefaultValues.SYNTRAF_INSTALL_DIR))["failed"]
         return failed[-1] if failed else None
     except Exception:  # noqa: BLE001
         return None
@@ -288,7 +358,7 @@ def last_failed_release():
 def client_confirm_release():
     """La version démarrée a rejoint le serveur et reçu sa config : elle devient définitive (plus de retour arrière)."""
     rid = os.environ.get(st_updater.ENV_RELEASE)
-    if rid and st_updater.confirm(str(DefaultValues.SYNTRAF_DATA_DIR), rid):
+    if rid and st_updater.confirm(str(DefaultValues.SYNTRAF_INSTALL_DIR), rid):
         client_log.info(f"RELEASE {rid} CONFIRMED")
 
 
@@ -319,7 +389,7 @@ def client_command_update(_config, ssl_conn, received_data):
         except OSError:
             pass
         return
-    base = str(DefaultValues.SYNTRAF_DATA_DIR)
+    base = str(DefaultValues.SYNTRAF_INSTALL_DIR)
     # Release déjà en service, ou déjà installée et en attente de bascule (UPDATE mis deux fois en file) : stage()
     # supprime le dossier de la release avant de la réextraire, donc celui de la version qui tourne, ou que le
     # superviseur s'apprête à démarrer. Rien n'est retéléchargé ; la bascule est seulement redemandée si elle attend.
@@ -1393,7 +1463,7 @@ RELEASE_CHUNK_BYTES = 256 * 1024
 def server_send_release_chunk(sckt, payload):
     """Morceau de la release intégrée du serveur (la seule qu'il distribue)."""
     try:
-        info = st_release.builtin(DefaultValues.SYNTRAF_ROOT_DIR, DefaultValues.SYNTRAF_DATA_DIR,
+        info = st_release.builtin(DefaultValues.SYNTRAF_ROOT_DIR, DefaultValues.SYNTRAF_INSTALL_DIR,
                                   DefaultValues.SYNTRAF_VERSION)
         if payload.get('RELEASE') != info['id']:
             sock_send(sckt, {"ERROR": f"this server distributes release {info['id']} only"}, "RELEASE_CHUNK")

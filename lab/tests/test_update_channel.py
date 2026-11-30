@@ -29,10 +29,12 @@ def server_release(tmp_path, monkeypatch):
     client.mkdir()
     (client / "requirements_client.txt").write_text("toml==0.10.2\n")
     monkeypatch.setattr(DefaultValues, "SYNTRAF_ROOT_DIR", src)
-    monkeypatch.setattr(DefaultValues, "SYNTRAF_DATA_DIR", client)
+    monkeypatch.setattr(DefaultValues, "SYNTRAF_INSTALL_DIR", client)
     monkeypatch.setattr(st_mesh, "RELEASE_CHUNK_BYTES", 64 * 1024)
     # le client met à jour une AUTRE version que celle qui tourne (une release déjà en service est ignorée)
     monkeypatch.setattr(st_mesh, "_RUNNING_RELEASE", ["0.0+running"])
+    # sans wheelhouse, la release tourne avec l'interpréteur de l'installation : ses paquets sont fixés (pas ceux de l'image)
+    monkeypatch.setattr(st_updater, "_installed_distributions", lambda python: {"toml": "0.10.2"})
     info = st_release.builtin(src, tmp_path / "server_data", DefaultValues.SYNTRAF_VERSION)
     return info, client
 

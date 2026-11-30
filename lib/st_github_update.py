@@ -32,6 +32,7 @@ log = logging.getLogger("syntraf." + __name__)
 REPOSITORY = "lbsou/syntraf"
 API_BASE = os.environ.get("SYNTRAF_UPDATE_API") or "https://api.github.com"  # autre adresse : essais seulement
 CHECK_EVERY_S = 24 * 3600
+RETRY_AFTER_FAILURE_S = 3600   # après un contrôle sans réponse, on n'attend pas un jour de plus
 TIMEOUT_S = 60
 MAX_ARCHIVE = 200 * 1024 * 1024
 # Clé publique du projet (tools/release_key.py public) ; plusieurs clés possibles pour une rotation
@@ -129,8 +130,12 @@ def http_get(url, proxy=None):
 
 def _latest(get, repository):
     data = json.loads(get(f"{API_BASE}/repos/{repository}/releases/latest"))
+    if not isinstance(data, dict):
+        raise UpdateError("unexpected answer from GitHub: not a release object")
     version = ".".join(map(str, parse_version(data.get("tag_name"))))
-    assets = {a.get("name"): a.get("browser_download_url") for a in data.get("assets") or []}
+    listed = data.get("assets")
+    assets = {a.get("name"): a.get("browser_download_url") for a in listed if isinstance(a, dict)} \
+        if isinstance(listed, list) else {}
     return data, version, assets
 
 
@@ -168,9 +173,8 @@ def check(get, current, repository=REPOSITORY, keys=None, proxy=None):
 def apply(get, current, base, python, repository=REPOSITORY, keys=None, stage=None, request_restart=None):
     """Télécharge et vérifie la dernière release, la confie au superviseur ; il bascule dans les secondes qui
     suivent (et revient en arrière si elle ne se confirme pas)."""
-    if stage is None or request_restart is None:
-        from lib import st_updater
-        stage, request_restart = stage or st_updater.stage, request_restart or st_updater.request_restart
+    from lib import st_updater
+    stage, request_restart = stage or st_updater.stage, request_restart or st_updater.request_restart
     _data, version, assets = _latest(get, repository)
     name = f"syntraf-release-{version}.json"
     if name not in assets or f"{name}.sig" not in assets:
@@ -180,6 +184,13 @@ def apply(get, current, base, python, repository=REPOSITORY, keys=None, stage=No
         raise UpdateError(f"version {info['version']} is not newer than this server's {current}: refused")
     if info["file"] not in assets:
         raise UpdateError(f"the release archive {info['file']} is missing from the GitHub release")
+    state = st_updater.read_state(base)
+    if state["current"] == info["id"] and (state["pending"] or {}).get("id") == info["id"]:
+        # Seconde demande avant la bascule (double clic) : stage() supprimerait le dossier que le superviseur va
+        # démarrer. Rien n'est retéléchargé ; la bascule est seulement redemandée.
+        request_restart(base)
+        log.warning(f"SERVER UPDATE FROM GITHUB: RELEASE {info['id']} ALREADY INSTALLED, SWITCHING")
+        return {"version": version, "release": info["id"]}
     archive = get(assets[info["file"]])
     if len(archive) != int(info["size"]) or hashlib.sha256(archive).hexdigest() != info["sha256"]:
         raise UpdateError("the downloaded archive does not match its signed digest: refused")
@@ -234,15 +245,20 @@ class Checker:
         return self.status
 
     def _run(self, config, current, repo):
+        failed = True
         try:
             get, proxy = self._get(config)
             self.status = check(get, current, repo, proxy=proxy)
+            failed = bool(self.status.get("error"))
             if self.status.get("available"):
                 log.warning(f"SYNTRAF {self.status['latest']} IS AVAILABLE (THIS SERVER: {current}): "
                             f"UPDATES PAGE, « UPDATE THIS SERVER »")
         finally:
             with self.lock:
                 self.running = False
+                if failed and self.last is not None:
+                    # Sans réponse de GitHub : nouvel essai dans RETRY_AFTER_FAILURE_S, pas dans un jour
+                    self.last -= CHECK_EVERY_S - RETRY_AFTER_FAILURE_S
 
 
 CHECKER = Checker()

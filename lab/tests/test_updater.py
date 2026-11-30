@@ -28,6 +28,13 @@ def base(tmp_path):
                                     "requirements_client.txt": "toml==0.10.2\n"})
 
 
+@pytest.fixture(autouse=True)
+def installation_packages(monkeypatch):
+    """Paquets de l'interpréteur de l'installation (sans wheelhouse, la release tourne avec lui) : fixes, pas ceux de la
+    machine qui lance les tests."""
+    monkeypatch.setattr(up, "_installed_distributions", lambda python: {"toml": "0.10.2", "scapy": "2.8.0"})
+
+
 def release(tmp_path, files=None):
     src = tree(tmp_path / "release_src", dict({"syntraf.py": "print('v2')\n", "lib/st_x.py": "X = 2\n",
                                                "requirements_client.txt": "toml==0.10.2\n"}, **(files or {})))
@@ -51,8 +58,8 @@ def test_a_corrupted_download_is_refused(base, tmp_path):
     assert up.read_state(str(base))["current"] is None
 
 
-def test_removing_a_requirement_needs_no_wheelhouse(tmp_path):
-    # le client a déjà tout ce que la release demande (elle en demande moins) : elle s'installe
+def test_a_release_asking_what_the_installation_has_needs_no_wheelhouse(tmp_path):
+    # l'interpréteur de l'installation a déjà tout ce que la release demande : elle s'installe
     base = tree(tmp_path / "base2", {"syntraf.py": "print('v1')\n", "lib/st_x.py": "X = 1\n",
                                      "requirements_client.txt": "toml==0.10.2\n# commentaire\nscapy==2.8.0\n"})
     info = release(tmp_path, {"requirements_client.txt": "toml==0.10.2\n"})

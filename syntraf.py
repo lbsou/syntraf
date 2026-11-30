@@ -71,6 +71,10 @@ log = logging.getLogger("syntraf")
 def run():
     # ready to forward TERM, INT and BREAK to handler
     signal_handler_init()
+    if os.environ.get("SYNTRAF_SUPERVISED"):
+        # Arrêt demandé par le superviseur par un fichier (service Windows sans console : pas de CTRL_BREAK)
+        from lib import st_updater
+        st_updater.start_stop_watcher()
 
     # READING ARGUMENTS
     parser = argparse.ArgumentParser()
@@ -291,6 +295,10 @@ def run():
             server_update_tick(config)
             # Accessibilité entrante des sondes (NAT, pare-feu) : tests demandés ou automatiques
             reach_tick(config, dict_of_clients, _dict_by_node_generated_config, dict_of_commands_for_network_clients)
+        # Sonde et serveur : une release confirmée peut remplacer le superviseur de l'installation (jamais mis à jour
+        # à distance autrement) ; SYNTRAF s'arrête alors proprement et sort avec le code que le service relance
+        from lib import st_updater
+        st_updater.supervisor_upgrade_tick(config['GLOBAL'].get('LOGDIR'))
         time.sleep(float(config['GLOBAL']['WATCHDOG_CHECK_RATE']))
 
 
@@ -307,9 +315,9 @@ def server_update_tick(config):
         # Une release installée depuis GitHub est « en attente » : après une minute de fonctionnement normal, elle
         # devient définitive (sinon le superviseur revient à la précédente : MAX_ATTEMPTS, CONFIRM_GRACE_S)
         if rid and not _RELEASE_CONFIRMED and time.time() - _SERVER_STARTED_AT >= CONFIRM_AFTER_S:
-            _RELEASE_CONFIRMED.append(rid)
-            if st_updater.confirm(str(DefaultValues.SYNTRAF_DATA_DIR), rid):
+            if st_updater.confirm(str(DefaultValues.SYNTRAF_INSTALL_DIR), rid):
                 log.warning(f"SERVER RELEASE {rid} CONFIRMED")
+            _RELEASE_CONFIRMED.append(rid)  # après coup : un échec d'écriture est retenté au passage suivant
     except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la surveillance
         log.warning(f"SERVER UPDATE CHECK NOT DONE: {type(exc).__name__}:{exc}")
 

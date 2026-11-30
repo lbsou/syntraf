@@ -149,6 +149,89 @@ EOF
     fi
 }
 
+# S016 : sous le superviseur, SYNTRAF range ses données persistantes dans <préfixe>/app (crypto/ : clés X509 épinglées,
+# clés RSA iperf3, certificats web ; paths.json ; reachability.json), que cette installation efface. Elles sont donc
+# mises à l'abri avant l'effacement (renommage dans <préfixe>/.syntraf-preserved : droits conservés, aucune copie) et
+# remises dans le nouveau <préfixe>/app ensuite ; uninstall.sh (sans --purge) laisse le même dossier. Règle de conflit
+# unique (la même dans uninstall.sh) : un élément présent dans app est celui EN SERVICE et gagne ; si
+# .syntraf-preserved contient déjà le même élément, celui-ci y est écarté en <élément>.old-<horodatage> (jamais effacé,
+# avertissement). Exception : si .syntraf-preserved/.install-in-progress est là (installation précédente interrompue
+# entre la mise à l'abri et la remise en place, le service a pu recréer une identité dans app), l'élément CONSERVÉ gagne
+# et celui d'app est écarté en .old-*. Une erreur arrête le script (set -e).
+APP_DATA="crypto paths.json reachability.json"
+
+app_has() { [ -e "$1" ] || [ -L "$1" ]; }
+
+preserve_app_data() {
+    pad_app=$1/app; pad_keep=$1/.syntraf-preserved
+    for pad_item in $APP_DATA; do
+        app_has "$pad_app/$pad_item" || continue
+        ( umask 077; mkdir -p "$pad_keep" )
+        if app_has "$pad_keep/$pad_item"; then
+            pad_old=$pad_keep/$pad_item.old-$(date +%Y%m%d-%H%M%S); pad_n=1
+            while app_has "$pad_old"; do pad_n=$((pad_n + 1)); pad_old=$pad_keep/$pad_item.old-$(date +%Y%m%d-%H%M%S)-$pad_n; done
+            if app_has "$pad_keep/.install-in-progress"; then
+                # installation précédente interrompue : l'élément d'app est né du redémarrage du service sans identité,
+                # l'élément conservé est celui que les sondes connaissent : il gagne, celui d'app est écarté à sa place
+                mv "$pad_app/$pad_item" "$pad_old"
+                echo "Attention : installation précédente interrompue ; $pad_item conservé dans $pad_keep est gardé, celui de $pad_app est écarté sous $pad_old" >&2
+                continue
+            fi
+            mv "$pad_keep/$pad_item" "$pad_old"
+            echo "Attention : $pad_item de $pad_app est celui en service ; celui qui était conservé dans $pad_keep est écarté sous $pad_old" >&2
+        fi
+        mv "$pad_app/$pad_item" "$pad_keep/$pad_item"
+    done
+}
+
+# .syntraf-preserved doit être un dossier : un fichier ou un lien (même vers un dossier) y ferait échouer la mise à
+# l'abri après coup. À appeler AVANT de toucher aux services ou au moindre fichier.
+check_preserved_dir() {
+    cpd_keep=$1/.syntraf-preserved
+    if { [ -e "$cpd_keep" ] || [ -L "$cpd_keep" ]; } && { [ -L "$cpd_keep" ] || [ ! -d "$cpd_keep" ]; }; then
+        echo "Erreur : $cpd_keep existe mais n'est pas un dossier (fichier ou lien) ; il doit recevoir l'identité à garder. Le déplacer ou le supprimer à la main, puis relancer. Rien n'a été modifié." >&2
+        exit 1
+    fi
+}
+
+# Les <élément>.old-* écartés par la règle de conflit ne sont jamais effacés (clés privées possibles) : les signaler
+report_old_copies() {
+    roc_list=
+    for roc_f in "$1"/.syntraf-preserved/*.old-*; do
+        app_has "$roc_f" || continue
+        roc_list=${roc_list:+$roc_list, }$roc_f
+    done
+    if [ -n "$roc_list" ]; then
+        echo "Anciennes copies écartées : $roc_list, à supprimer à la main si inutiles (elles peuvent contenir des clés privées)."
+    fi
+}
+
+# Marque la mise à l'abri faite PAR L'INSTALLATION (après le déplacement des éléments) ; restore_app_data l'efface une
+# fois tout remis en place. S'il est encore là à l'installation suivante, celle-ci a été interrompue : l'élément conservé
+# gagne (voir preserve_app_data). uninstall.sh ne l'écrit jamais.
+mark_install_in_progress() {
+    if [ -d "$1/.syntraf-preserved" ]; then ( umask 077; : > "$1/.syntraf-preserved/.install-in-progress" ); fi
+}
+
+# Remet dans le nouveau <préfixe>/app ce que preserve_app_data (ou uninstall.sh) a mis à l'abri. Un élément déjà présent
+# dans app (livré par le package) n'est jamais écrasé : l'élément conservé reste en place (avertissement). Le dossier
+# est supprimé s'il est vide, gardé dès qu'il reste quoi que ce soit (élément resté, ou <élément>.old-*).
+restore_app_data() {
+    rad_app=$1/app; rad_keep=$1/.syntraf-preserved
+    [ -d "$rad_keep" ] || return 0
+    for rad_item in $APP_DATA; do
+        app_has "$rad_keep/$rad_item" || continue
+        if app_has "$rad_app/$rad_item"; then
+            echo "Attention : $rad_app/$rad_item existe déjà ; l'élément conservé reste dans $rad_keep" >&2
+        else
+            mv "$rad_keep/$rad_item" "$rad_app/$rad_item"
+        fi
+    done
+    rm -f "$rad_keep/.install-in-progress"
+    rmdir "$rad_keep" 2>/dev/null || echo "Attention : $rad_keep n'est pas vide, il est gardé" >&2
+    report_old_copies "$1"
+}
+
 # glibc trop ancienne pour le Python et les wheels du package : le dire avant de rien toucher
 if [ -f "$HERE/payload/GLIBC_MIN" ] && [ "$OS" = Linux ]; then
     NEED=$(cat "$HERE/payload/GLIBC_MIN")
@@ -161,6 +244,7 @@ if [ -f "$HERE/payload/GLIBC_MIN" ] && [ "$OS" = Linux ]; then
 fi
 
 echo "SYNTRAF $ROLE $VERSION → $PREFIX"
+check_preserved_dir "$PREFIX"
 if [ "$SERVICE" = 1 ]; then for c in $COMPONENTS; do service_stop "$c"; done; fi
 mkdir -p "$PREFIX" "$CONF_DIR" "$DATA_DIR" "$LOG_DIR"
 
@@ -171,9 +255,12 @@ PY=$PREFIX/python/bin/python3
 "$PY" -m pip install --no-index --find-links "$HERE/payload/wheels" --disable-pip-version-check --quiet --root-user-action=ignore --no-warn-script-location \
     -r "$HERE/payload/requirements.txt"
 
-# Code
+# Code : les données que le superviseur range dans <préfixe>/app (identité comprise) traversent le remplacement
+preserve_app_data "$PREFIX"
+mark_install_in_progress "$PREFIX"
 rm -rf "$PREFIX/app"
 cp -R "$HERE/payload/app" "$PREFIX/app"
+restore_app_data "$PREFIX"
 
 # iperf3v : celui du package (Linux, macOS 15+), sinon celui du système
 mkdir -p "$PREFIX/bin"

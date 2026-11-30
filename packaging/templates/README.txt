@@ -34,6 +34,7 @@ et le nouveau jeton :
 La sonde oublie l'ancienne clé et se présente de nouveau ; l'approuver dans Configuration › Clients du serveur.
 
 Désinstallation : ./uninstall.sh (ou .\uninstall.cmd) ; --purge / -Purge efface aussi configuration et données.
+Réinstaller garde l'identité (clés, carnets) ; désinstaller sans --purge les met de côté dans <préfixe>/.syntraf-preserved (Windows : <préfixe>\.syntraf-preserved), remis en place par l'installation suivante.
 
 Windows : install.cmd et uninstall.cmd lancent install.ps1 et uninstall.ps1 sans dépendre de la stratégie
 d'exécution PowerShell. Un .ps1 extrait d'un zip téléchargé est refusé (« is not digitally signed ») ;

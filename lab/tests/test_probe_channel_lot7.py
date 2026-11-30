@@ -236,7 +236,7 @@ def test_a_new_name_with_a_trailing_newline_is_refused(tmp_path):
 class UpdateFixture:
     def __init__(self, monkeypatch, tmp_path, running="rel-1"):
         self.sent, self.staged, self.restarts = [], [], []
-        monkeypatch.setattr(st_mesh.DefaultValues, "SYNTRAF_DATA_DIR", tmp_path, raising=False)
+        monkeypatch.setattr(st_mesh.DefaultValues, "SYNTRAF_INSTALL_DIR", tmp_path, raising=False)
         monkeypatch.setattr(st_mesh, "_RUNNING_RELEASE", [running])
         monkeypatch.setenv(st_updater.ENV_CHILD, "1")
         monkeypatch.setattr(st_mesh.st_identity, "verify_release", lambda *a, **k: True)

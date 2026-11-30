@@ -768,7 +768,7 @@ def restart_server(state, actor):
         raise OpError(409, "This server is not started through its supervisor (syntraf.py run by the service): "
                            "restart the service itself (systemctl restart, or the Windows service)")
     store.log_event(state["config_file_path"], actor, "RESTART_SERVER", "Server restart requested")
-    st_updater.request_restart(str(DefaultValues.SYNTRAF_DATA_DIR))
+    st_updater.request_restart(str(DefaultValues.SYNTRAF_INSTALL_DIR))
     log.warning(f"SERVER RESTART REQUESTED BY {actor}")
     return {"message": "Restarting: the server will be back in a few seconds"}
 
@@ -831,7 +831,7 @@ def server_update_status(state):
     st["supervised"] = bool(os.environ.get(st_updater.ENV_CHILD))
     proxy = gu.proxy_of(state["config"])
     st["proxy"] = gu.mask_proxy(proxy) if proxy else None
-    sv = st_updater.read_state(str(DefaultValues.SYNTRAF_DATA_DIR))
+    sv = st_updater.read_state(str(DefaultValues.SYNTRAF_INSTALL_DIR))
     st["release"] = os.environ.get(st_updater.ENV_RELEASE)
     st["pending"] = (sv.get("pending") or {}).get("id")
     st["last_failed"] = (sv.get("failed") or [None])[-1]
@@ -859,7 +859,7 @@ def server_update_apply(state, actor):
     repo = str((state["config"].get("GLOBAL", {}) or {}).get("UPDATE_REPOSITORY") or gu.REPOSITORY)
     proxy = gu.proxy_of(state["config"])
     try:
-        out = gu.apply(lambda url: gu.http_get(url, proxy), DefaultValues.SYNTRAF_VERSION, str(DefaultValues.SYNTRAF_DATA_DIR),
+        out = gu.apply(lambda url: gu.http_get(url, proxy), DefaultValues.SYNTRAF_VERSION, str(DefaultValues.SYNTRAF_INSTALL_DIR),
                        _sys.executable, repo)
     except gu.UpdateError as exc:
         raise OpError(409, f"Not updated: {exc}")
@@ -878,7 +878,7 @@ def server_update_apply(state, actor):
 def builtin_release():
     from lib import st_release
     from lib.st_global import DefaultValues
-    return st_release.builtin(DefaultValues.SYNTRAF_ROOT_DIR, DefaultValues.SYNTRAF_DATA_DIR,
+    return st_release.builtin(DefaultValues.SYNTRAF_ROOT_DIR, DefaultValues.SYNTRAF_INSTALL_DIR,
                               DefaultValues.SYNTRAF_VERSION)
 
 

@@ -89,7 +89,17 @@ def test_status_reports_active_faults():
     assert faults.active("c2") == []
 
 
+def _iperf3_pids(service):
+    out = docker.exec_(service, ["ps", "-eo", "pid=,stat=,args="]).stdout
+    return {line.split()[0] for line in out.splitlines()
+            if len(line.split()) > 2 and not line.split()[1].startswith("Z")
+            and line.split()[2].rsplit("/", 1)[-1] == "iperf3"}
+
+
 def test_kill_iperf_kills_processes():
-    assert health.snapshot("c1").iperf3_count > 0
+    """Les iperf3 visés disparaissent. La surveillance de la sonde en relance aussitôt d'autres (voulu) : compter
+    « zéro iperf3 » juste après le kill échouait dès que la relance battait docker exec."""
+    before = _iperf3_pids("c1")
+    assert before
     faults.kill_iperf("c1")
-    assert health.snapshot("c1").iperf3_count == 0
+    assert not before & _iperf3_pids("c1")

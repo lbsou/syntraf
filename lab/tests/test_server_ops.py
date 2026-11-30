@@ -174,7 +174,7 @@ def test_logging_settings_are_validated(state):
 def test_restart_asks_the_supervisor_and_is_audited(state, tmp_path, monkeypatch):
     from lib import st_updater
     from lib.st_global import DefaultValues
-    monkeypatch.setattr(DefaultValues, "SYNTRAF_DATA_DIR", tmp_path)
+    monkeypatch.setattr(DefaultValues, "SYNTRAF_INSTALL_DIR", tmp_path)
     monkeypatch.setenv(st_updater.ENV_CHILD, "1")
     ops.restart_server(state, actor="10.0.0.9")
     assert st_updater.read_state(str(tmp_path))["restart"] is True

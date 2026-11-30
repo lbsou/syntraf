@@ -54,11 +54,18 @@ class CompilationOptions:
 
 class DefaultValues:
     # GLOBAL
-    SYNTRAF_VERSION = "0.45.85"
+    SYNTRAF_VERSION = "0.45.116"
     SYNTRAF_ROOT_DIR = pathlib.Path(__file__).parent.parent.absolute()  # code de la version qui tourne
-    # Données (clés, état) : dans l'installation en place, même quand une release installée à distance tourne
-    # (st_updater la désigne par SYNTRAF_BASE_DIR) ; sinon l'identité du client changerait à chaque mise à jour.
-    SYNTRAF_DATA_DIR = pathlib.Path(os.environ.get("SYNTRAF_BASE_DIR") or SYNTRAF_ROOT_DIR).absolute()
+    # Deux dossiers distincts (S016) :
+    # - SYNTRAF_INSTALL_DIR : installation en place, celle que le superviseur (st_updater) désigne par SYNTRAF_BASE_DIR
+    #   (releases/, state.json, cache des releases distribuées) ; même quand une release installée à distance tourne ;
+    # - SYNTRAF_DATA_DIR : données persistantes (crypto/, paths.json, reachability.json, proc/, .env) ; la variable
+    #   SYNTRAF_DATA_DIR, si elle est posée, sinon SYNTRAF_BASE_DIR (comportement d'avant). Les lanceurs installés ne la
+    #   posent pas : sous le superviseur, ces données vivent dans <préfixe>/app, et c'est install.sh / install.ps1 qui les
+    #   conservent à la réinstallation (.syntraf-preserved), uninstall sans --purge qui les met de côté au même endroit.
+    SYNTRAF_INSTALL_DIR = pathlib.Path(os.environ.get("SYNTRAF_BASE_DIR") or SYNTRAF_ROOT_DIR).absolute()
+    SYNTRAF_DATA_DIR = pathlib.Path(os.environ.get("SYNTRAF_DATA_DIR") or os.environ.get("SYNTRAF_BASE_DIR")
+                                    or SYNTRAF_ROOT_DIR).absolute()
     SYNTRAF_PID_FILE = os.path.join(SYNTRAF_DATA_DIR, 'syntraf.pid')
     SYNTRAF_PROC_DIR = os.path.join(SYNTRAF_DATA_DIR, "proc")
 

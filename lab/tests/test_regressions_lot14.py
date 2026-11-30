@@ -266,7 +266,7 @@ def test_a_switch_that_cannot_be_requested_is_reported_as_failed_not_as_staged(m
     _, st_mesh = import_mesh()
     from lib import st_updater
     sent = []
-    monkeypatch.setattr(st_mesh.DefaultValues, "SYNTRAF_DATA_DIR", tmp_path, raising=False)
+    monkeypatch.setattr(st_mesh.DefaultValues, "SYNTRAF_INSTALL_DIR", tmp_path, raising=False)
     monkeypatch.setattr(st_mesh, "_RUNNING_RELEASE", ["rel-1"])
     monkeypatch.setenv(st_updater.ENV_CHILD, "1")
     monkeypatch.setattr(st_mesh.st_identity, "verify_release", lambda *a, **k: True)

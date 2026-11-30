@@ -35,7 +35,19 @@ if ($role -eq "probe" -and -not (Test-Path $conf) -and (-not $Server -or -not $T
     throw "Première installation d'une sonde : -Server et -Token sont nécessaires."
 }
 
+# .syntraf-preserved doit être un dossier : un fichier ou un lien (même vers un dossier) ferait échouer la mise à l'abri
+# après coup. À appeler AVANT d'arrêter les services ou de toucher au moindre fichier.
+function Assert-PreservedDirectory([string]$PrefixDir) {
+    $keep = Join-Path $PrefixDir ".syntraf-preserved"
+    try { $item = Get-Item -LiteralPath $keep -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { return }
+    if (-not $item.PSIsContainer -or $item.LinkType) {
+        throw "$keep existe mais n'est pas un dossier (fichier ou lien) ; il doit recevoir l'identité à garder. Le déplacer ou le supprimer à la main, puis relancer. Rien n'a été modifié."
+    }
+}
+
 Write-Host "SYNTRAF $role $version -> $Prefix"
+Assert-PreservedDirectory $Prefix
 if (-not $NoService) {
     foreach ($t in $tasks) {
         if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
@@ -45,6 +57,80 @@ if (-not $NoService) {
 }
 New-Item -ItemType Directory -Force $Prefix, $DataDir, $logDir, $dataSub | Out-Null
 
+# S016 : sous le superviseur, SYNTRAF range ses données persistantes dans <préfixe>\app (crypto\ : clés X509 épinglées,
+# clés RSA iperf3, certificats web ; paths.json ; reachability.json), que cette installation efface. Elles sont donc
+# mises à l'abri avant l'effacement (déplacement dans <préfixe>\.syntraf-preserved, même volume : renommage, droits
+# conservés, aucune copie) et remises dans le nouveau <préfixe>\app ensuite ; uninstall.ps1 (sans -Purge) laisse le même
+# dossier. Règle de conflit unique (la même dans uninstall.ps1) : un élément présent dans app est celui EN SERVICE et
+# gagne ; si .syntraf-preserved contient déjà le même élément, celui-ci y est écarté en <élément>.old-<horodatage>
+# (jamais effacé, avertissement). Exception : si .syntraf-preserved\.install-in-progress est là (installation précédente
+# interrompue entre la mise à l'abri et la remise en place, le service a pu recréer une identité dans app), l'élément
+# CONSERVÉ gagne et celui d'app est écarté en .old-*. Une erreur arrête le script.
+function Get-AppDataItems { "crypto", "paths.json", "reachability.json" }
+
+function Save-AppData([string]$PrefixDir) {
+    $app = Join-Path $PrefixDir "app"; $keep = Join-Path $PrefixDir ".syntraf-preserved"
+    foreach ($item in Get-AppDataItems) {
+        $src = Join-Path $app $item
+        if (-not (Test-Path -LiteralPath $src)) { continue }
+        New-Item -ItemType Directory -Force $keep | Out-Null
+        $dst = Join-Path $keep $item
+        if (Test-Path -LiteralPath $dst) {
+            $stamp = Get-Date -Format yyyyMMdd-HHmmss; $n = 1
+            $old = "$dst.old-$stamp"
+            while (Test-Path -LiteralPath $old) { $n++; $old = "$dst.old-$stamp-$n" }
+            if (Test-Path -LiteralPath (Join-Path $keep ".install-in-progress")) {
+                # installation précédente interrompue : l'élément d'app est né du redémarrage du service sans identité,
+                # l'élément conservé est celui que les sondes connaissent : il gagne, celui d'app est écarté à sa place
+                Move-Item -LiteralPath $src -Destination $old
+                Write-Warning "Installation précédente interrompue ; $item conservé dans $keep est gardé, celui de $app est écarté sous $old"
+                continue
+            }
+            Move-Item -LiteralPath $dst -Destination $old
+            Write-Warning "$item de $app est celui en service ; celui qui était conservé dans $keep est écarté sous $old"
+        }
+        Move-Item -LiteralPath $src -Destination $dst
+    }
+}
+
+# Marque la mise à l'abri faite PAR L'INSTALLATION (après le déplacement des éléments) ; Restore-AppData l'efface une fois
+# tout remis en place. Encore là à l'installation suivante, il signale une installation interrompue. uninstall.ps1 ne
+# l'écrit jamais.
+function Set-InstallInProgress([string]$PrefixDir) {
+    $keep = Join-Path $PrefixDir ".syntraf-preserved"
+    if (Test-Path -LiteralPath $keep -PathType Container) { New-Item -ItemType File -Force (Join-Path $keep ".install-in-progress") | Out-Null }
+}
+
+# Remet dans le nouveau <préfixe>\app ce que Save-AppData (ou uninstall.ps1) a mis à l'abri. Un élément déjà présent dans
+# app (livré par le package) n'est jamais écrasé : l'élément conservé reste en place (avertissement). Le dossier est
+# supprimé s'il est vide, gardé dès qu'il reste quoi que ce soit (élément resté, ou <élément>.old-*).
+function Restore-AppData([string]$PrefixDir) {
+    $app = Join-Path $PrefixDir "app"; $keep = Join-Path $PrefixDir ".syntraf-preserved"
+    if (-not (Test-Path -LiteralPath $keep)) { return }
+    foreach ($item in Get-AppDataItems) {
+        $src = Join-Path $keep $item
+        if (-not (Test-Path -LiteralPath $src)) { continue }
+        $dst = Join-Path $app $item
+        if (Test-Path -LiteralPath $dst) {
+            Write-Warning "$dst existe déjà ; l'élément conservé reste dans $keep"
+        } else {
+            Move-Item -LiteralPath $src -Destination $dst
+        }
+    }
+    $marker = Join-Path $keep ".install-in-progress"
+    if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $marker }
+    if (@(Get-ChildItem -LiteralPath $keep -Force).Count -eq 0) { Remove-Item -LiteralPath $keep }
+    else { Write-Warning "$keep n'est pas vide, il est gardé" }
+}
+
+# Les <élément>.old-* écartés par la règle de conflit ne sont jamais effacés (clés privées possibles) : les signaler
+function Show-OldCopies([string]$PrefixDir) {
+    $keep = Join-Path $PrefixDir ".syntraf-preserved"
+    if (-not (Test-Path -LiteralPath $keep -PathType Container)) { return }
+    $old = @(Get-ChildItem -LiteralPath $keep -Force | Where-Object { $_.Name -like "*.old-*" } | ForEach-Object { $_.FullName })
+    if ($old.Count) { Write-Host ("Anciennes copies écartées : " + ($old -join ", ") + ", à supprimer à la main si inutiles (elles peuvent contenir des clés privées).") }
+}
+
 # Python portable, puis les dépendances depuis les wheels du package (aucun accès réseau)
 if (Test-Path "$Prefix\python") { Remove-Item -Recurse -Force "$Prefix\python" }
 tar -xzf "$here\payload\python.tar.gz" -C "$Prefix"
@@ -53,9 +139,13 @@ $py = Join-Path $Prefix "python\python.exe"
 & $py -m pip install --no-index --find-links "$here\payload\wheels" --disable-pip-version-check --quiet --no-warn-script-location -r "$here\payload\requirements.txt"
 if ($LASTEXITCODE) { throw "Installation des dépendances impossible" }
 
-# Code et iperf3v
+# Code et iperf3v : les données que le superviseur range dans <préfixe>\app (identité comprise) traversent le remplacement
+Save-AppData $Prefix
+Set-InstallInProgress $Prefix
 if (Test-Path "$Prefix\app") { Remove-Item -Recurse -Force "$Prefix\app" }
 Copy-Item -Recurse "$here\payload\app" "$Prefix\app"
+Restore-AppData $Prefix
+Show-OldCopies $Prefix
 New-Item -ItemType Directory -Force "$Prefix\bin" | Out-Null
 Copy-Item "$here\payload\bin\*" "$Prefix\bin\" -Force
 $iperf = Join-Path $Prefix "bin\iperf3v.exe"
