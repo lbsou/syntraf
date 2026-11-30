@@ -123,17 +123,18 @@ def choose_interface(client_config):
     return interface_for_address(address, addrs) if address else None
 
 
+NIC_RECHECK_EVERY = 10  # mesures entre deux vérifications de la carte qui mène au serveur (portable, VPN)
+
+
 class system_stats(object):
     def __init__(self, _config):
         self.timestamp = datetime.now()
+        self._client_cfg = _config.get('CLIENT')
+        self._updates = 0
         if 'CLIENT' in _config:
             nic = choose_interface(_config['CLIENT'])
             if nic:
-                self.nic = nic
-                self.nic_meter = NicMeter(nic)
-                self.nic_meter.sample()  # référence : le débit se calcule à partir de la mesure suivante
-                self.nic_rx_bps = self.nic_tx_bps = self.nic_speed_mbps = None
-                self.if_pct_usage_tx = self.if_pct_usage_rx = 0
+                self._use_nic(nic)
             else:
                 log.warning("NETWORK INTERFACE NOT FOUND: NO NETWORK USAGE STATISTICS")
         try:
@@ -142,6 +143,25 @@ class system_stats(object):
             self._hasdata = True
         except Exception as exc:
             print(exc)
+
+    def _use_nic(self, nic):
+        """Mesure cette carte, à partir de la prochaine mesure (la première sert de référence)."""
+        self.nic = nic
+        self.nic_meter = NicMeter(nic)
+        self.nic_meter.sample()
+        self.nic_rx_bps = self.nic_tx_bps = self.nic_speed_mbps = None
+        self.if_pct_usage_tx = self.if_pct_usage_rx = 0
+
+    def _recheck_nic(self):
+        """La carte vers le serveur a pu changer (portable qui passe du câble au Wi-Fi, VPN) : on la suit."""
+        try:
+            nic = choose_interface(self._client_cfg or {})
+        except Exception as exc:  # noqa: BLE001
+            log.debug(f"choose_interface:{type(exc).__name__}:{exc}")
+            return
+        if nic and nic != getattr(self, 'nic', None):
+            log.info(f"NETWORK INTERFACE FOR STATISTICS: {nic}")
+            self._use_nic(nic)
 
     def get_hasdata(self):
         return self._hasdata
@@ -156,9 +176,17 @@ class system_stats(object):
             self.mem_pct_free = grab_free_memory()
 
             # Network usage : débit réel depuis la mesure précédente, et part du débit de la carte s'il est connu
+            self._updates += 1
+            if self._client_cfg is not None and self._updates % NIC_RECHECK_EVERY == 0:
+                self._recheck_nic()
             if hasattr(self, 'nic'):
                 rates = self.nic_meter.sample()
-                if rates:
+                if not rates:
+                    # carte disparue (ou première mesure) : rien plutôt que des valeurs figées présentées comme récentes
+                    self.nic_rx_bps = self.nic_tx_bps = self.nic_speed_mbps = None
+                    self.if_pct_usage_rx = self.if_pct_usage_tx = 0
+                    self._recheck_nic()
+                else:
                     self.nic_rx_bps, self.nic_tx_bps = round(rates["rx_bps"]), round(rates["tx_bps"])
                     self.nic_speed_mbps = rates["speed_mbps"]
                     # anciens champs (serveurs plus anciens) : 0 quand le débit de la carte est inconnu, comme avant

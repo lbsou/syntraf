@@ -444,6 +444,14 @@ def iperf3_print_last_breath(edge_key, edge_type, threads_n_processes, thr_temp)
     try:
         outs, last_breath = thr_temp.subproc.communicate(timeout=1)
 
+        if not said:  # erreur arrivée après la dernière lecture de READ_LOG : dans ce qui restait de la sortie
+            import json
+            for line in (outs or "").splitlines():
+                if '"event"' in line and '"error"' in line:
+                    try:
+                        said = str(json.loads(line).get("data") or "")
+                    except ValueError:
+                        pass
         last_breath = last_breath.replace("\r", "")
         last_breath = last_breath.replace("\n", "")
         log.warning(f"IPERF3 {edge_type} '{edge_key}' DIED OR NEVER START. LAST BREATH : '{last_breath.upper()} - {stderr_last_breath}'"

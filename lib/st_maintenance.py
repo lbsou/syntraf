@@ -78,8 +78,8 @@ def load(config_path):
         return []
     if _CACHE["path"] != config_path or _CACHE["mtime"] != mtime:
         try:
-            import toml
-            windows = toml.load(config_path).get("MAINTENANCE", [])
+            from lib import st_toml
+            windows = st_toml.load(config_path).get("MAINTENANCE", [])
         except Exception:  # noqa: BLE001 - fichier en cours d'écriture : on garde la dernière lecture
             return _CACHE["windows"]
         _CACHE.update(path=config_path, mtime=mtime, windows=windows)

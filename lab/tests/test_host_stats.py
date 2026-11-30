@@ -133,3 +133,45 @@ def test_a_probe_builds_and_sends_the_load_of_its_host(monkeypatch):
     assert (sent["cpu_pct"], sent["cpu_pct_usage"], sent["mem_pct_free"], sent["nic"]) == (20.0, 20, 25, "eth0")
     v = hs.from_payload(sent)
     assert (v["cpu_pct"], v["mem_used_pct"], v["nic_speed_mbps"]) == (20.0, 75.0, 1000)
+
+
+def stats_on(monkeypatch, interfaces, counters, speed=1000):
+    """Une sonde dont la carte choisie suit la liste interfaces (une valeur par appel, la dernière ensuite)."""
+    import psutil
+    from lib import st_system_stats as ss
+    monkeypatch.setattr(ss.time, "sleep", lambda s: None)
+    monkeypatch.setattr(psutil, "cpu_times_percent", lambda **k: [SimpleNamespace(_asdict=lambda: {"idle": 80.0})])
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(_asdict=lambda: {"available": 25, "total": 100}))
+    monkeypatch.setattr(psutil, "net_io_counters", lambda **k: {n: SimpleNamespace(bytes_recv=v[0], bytes_sent=v[1])
+                                                               for n, v in counters.items()})
+    monkeypatch.setattr(psutil, "net_if_stats", lambda: {n: SimpleNamespace(speed=speed) for n in counters})
+    seq = list(interfaces)
+    monkeypatch.setattr(ss, "choose_interface", lambda client: seq.pop(0) if len(seq) > 1 else seq[0])
+    return ss.system_stats({"CLIENT": {"SERVER": "192.0.2.1"}})
+
+
+def test_a_vanished_network_card_reports_nothing_instead_of_frozen_values(monkeypatch):
+    counters = {"eth0": (0, 0)}
+    stats = stats_on(monkeypatch, ["eth0"], counters)
+    counters["eth0"] = (125_000_000, 0)
+    stats.update_stats()
+    assert stats.as_dict()["nic_rx_bps"] is not None
+    counters.clear()  # la carte disparaît
+    stats.update_stats()
+    sent = stats.as_dict()
+    assert sent["nic_rx_bps"] is None and sent["nic_tx_bps"] is None
+
+
+def test_a_laptop_that_changes_network_follows_its_new_card(monkeypatch):
+    counters = {"Ethernet": (0, 0), "Wi-Fi": (0, 0)}
+    stats = stats_on(monkeypatch, ["Ethernet"] + ["Wi-Fi"] * 50, counters)
+    assert stats.nic == "Ethernet"
+    for _ in range(12):  # la carte vers le serveur est revue régulièrement
+        stats.update_stats()
+    assert stats.as_dict()["nic"] == "Wi-Fi"
+
+
+def test_huge_or_invalid_numbers_from_a_buggy_probe_are_dropped():
+    v = hs.from_payload({"cpu_pct": 10 ** 400, "mem_pct_free": 10 ** 400, "nic_rx_bps": 10 ** 400,
+                         "nic_speed_mbps": 10 ** 400, "cpu_pct_usage": 10 ** 400})
+    assert v["cpu_pct"] is None and v["mem_used_pct"] is None and v["nic_rx_bps"] is None

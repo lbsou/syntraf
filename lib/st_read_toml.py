@@ -20,9 +20,9 @@ def read_conf(config_file):
 
     # Reading TOML config file
     try:
-        config = toml.load(p, _dict=dict)
+        config = st_toml.load(p)
 
-    except toml.TomlDecodeError as err:
+    except st_toml.DecodeError as err:
         log.error(f"IS CONFIG FILE {p.absolute()} DECODING SUCCESSFUL : NO")
         log.error(f"{err}")
         return False, None
@@ -42,8 +42,8 @@ def read_toml(config_file_path):
         log.error(f"UNABLE TO OPEN '{p.absolute()}', FILE DOES NOT EXIST")
         return False
     try:
-        config = toml.load(p, _dict=dict)
-    except toml.TomlDecodeError as err:
+        config = st_toml.load(p)
+    except st_toml.DecodeError as err:
         log.error(f"DECODING OF FILE '{p.absolute()}' FAILED")
         log.error(f"{err}")
         return False
@@ -62,9 +62,17 @@ def write_toml(config, config_file_path):
     if not p.is_file():
         log.error(f"UNABLE TO OPEN '{p.absolute()}', FILE DOES NOT EXIST")
         return False
+    text = st_toml.dumps(config)
+    try:  # un fichier qui ne se relirait pas à l'identique n'est jamais écrit (SYNTRAF ne redémarrerait plus)
+        same = st_toml.loads(text) == config
+    except st_toml.DecodeError:
+        same = False
+    if not same:
+        log.error(f"CONFIG NOT WRITTEN TO '{p.absolute()}': IT WOULD NOT READ BACK IDENTICALLY")
+        return False
     try:
         with open_private(p) as toml_file:  # la configuration d'un client contient son jeton
-            st_toml.dump(config, toml_file)
+            toml_file.write(text)
     except TypeError as err:
         log.error(f"AN ERROR OCCURED WHILE WRITING CONFIG TO FILE '{p.absolute()}'")
         log.error(f"{err}")

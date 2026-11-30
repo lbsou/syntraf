@@ -22,8 +22,33 @@ def _norm(path):
     return os.path.normcase(os.path.realpath(path))
 
 
+def is_orphan(p):
+    """Le processus a-t-il perdu le SYNTRAF qui l'a lancé ? Jamais un processus dont le parent vit : un test TCP en
+    cours, une autre sonde du même hôte, un iperf3 lancé à la main.
+    - parent disparu, ou son numéro repris par un processus plus récent (Windows ne rattache pas les orphelins) ;
+    - Linux et macOS : rattaché au PID 1, et lancé avec --forceflush comme tous les iperf3 de SYNTRAF."""
+    import psutil
+    try:
+        ppid, born = p.ppid(), p.create_time()
+    except (psutil.Error, OSError):
+        return False
+    if ppid == 1:
+        try:
+            return "--forceflush" in p.cmdline()
+        except (psutil.Error, OSError):
+            return False
+    if ppid <= 0:
+        return True
+    try:
+        return psutil.Process(ppid).create_time() > born
+    except psutil.NoSuchProcess:
+        return True
+    except (psutil.Error, OSError):
+        return False
+
+
 def strays(binary):
-    """Processus (psutil) qui exécutent exactement ce binaire, hormis SYNTRAF lui-même."""
+    """Processus orphelins (psutil) qui exécutent exactement ce binaire."""
     if not binary:
         return []
     import psutil
@@ -32,7 +57,7 @@ def strays(binary):
     for p in psutil.process_iter(["pid", "exe"]):
         try:
             exe = p.info.get("exe")
-            if exe and p.pid != me and _norm(exe) == target:
+            if exe and p.pid != me and _norm(exe) == target and is_orphan(p):
                 out.append(p)
         except (psutil.Error, OSError, ValueError):
             continue
@@ -62,16 +87,16 @@ def kill_strays(binary, timeout=5.0):
 
 
 def _holders(port):
-    """Processus (psutil) qui ont une socket locale sur ce port (TCP en écoute ou UDP)."""
+    """Processus (psutil) qui écoutent en TCP sur ce port (l'erreur « in use » d'iperf3 vient de son écoute TCP) ;
+    à défaut, ceux qui y ont une socket UDP. Liste vide si personne n'est visible (droits, port réservé)."""
     import psutil
-    pids = set()
     try:
         conns = psutil.net_connections(kind="inet")
     except (psutil.Error, OSError):
         return []
-    for c in conns:
-        if c.laddr and c.laddr.port == port and c.pid and (c.status == psutil.CONN_LISTEN or c.type == 2):
-            pids.add(c.pid)
+    mine = [c for c in conns if c.laddr and c.laddr.port == port and c.pid]
+    tcp = {c.pid for c in mine if c.status == psutil.CONN_LISTEN}
+    pids = tcp or {c.pid for c in mine if c.type == 2}
     out = []
     for pid in sorted(pids):
         try:
@@ -103,11 +128,16 @@ def free_port(port, binary, timeout=5.0):
     un autre programme est nommé dans le journal (une fois). Renvoie (pid arrêtés, [(pid, exécutable) étrangers])."""
     target = _norm(binary) if binary else None
     killed, others, mine = [], [], []
-    for p in _holders(port):
+    holders = _holders(port)
+    if not holders and (port, None) not in _REPORTED:
+        _REPORTED.add((port, None))
+        log.warning(f"PORT {port} UNAVAILABLE, HOLDER UNKNOWN (NOT VISIBLE WITH THESE RIGHTS, OR RESERVED BY THE "
+                    f"SYSTEM: ON WINDOWS, SEE netsh int ipv4 show excludedportrange protocol=tcp)")
+    for p in holders:
         if p.pid == os.getpid():
             continue
         exe = _exe(p)
-        if target and exe and _norm(exe) == target:
+        if target and exe and _norm(exe) == target and is_orphan(p):
             log.warning(f"PORT {port} HELD BY AN IPERF3 LEFT BY A PREVIOUS RUN (PID {p.pid}): STOPPING IT")
             try:
                 p.kill()
@@ -124,6 +154,17 @@ def free_port(port, binary, timeout=5.0):
     if mine:
         _wait(mine, timeout)
     return killed, others
+
+
+def supervisor_alive():
+    """Le superviseur (parent de ce SYNTRAF) vit-il encore ? Sinon, sortir pour être relancé éteindrait la sonde."""
+    import psutil
+    try:
+        me = psutil.Process()
+        parent = me.parent()
+        return parent is not None and parent.create_time() <= me.create_time()
+    except (psutil.Error, OSError):
+        return False
 
 
 def bind_to_me():

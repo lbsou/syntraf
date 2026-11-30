@@ -15,18 +15,27 @@ FIELDS = ("cpu_pct", "cpu_busiest_core_pct", "mem_used_pct", "nic_rx_bps", "nic_
           "nic_rx_pct", "nic_tx_pct")
 
 
-def _pct(value):
-    """Un pourcentage borné à [0, 100], ou None (absent, texte d'erreur de la sonde, NaN)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+def _finite(value):
+    """Un nombre fini, ou None (absent, texte d'erreur de la sonde, NaN, entier trop grand pour un float)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return round(min(100.0, max(0.0, float(value))), 1)
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _pct(value):
+    """Un pourcentage borné à [0, 100], ou None."""
+    value = _finite(value)
+    return None if value is None else round(min(100.0, max(0.0, value)), 1)
 
 
 def _positive(value):
     """Un nombre positif (débit, vitesse de carte), ou None."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-        return None
-    return value
+    value = _finite(value)
+    return None if value is None or value < 0 else value
 
 
 def from_payload(payload) -> dict:

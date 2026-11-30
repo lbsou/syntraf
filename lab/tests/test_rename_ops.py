@@ -139,3 +139,17 @@ def test_the_connection_state_follows_the_rename(state):
     state["dict_of_clients"]["NODE_A"] = Obj()
     ops.rename_client(state, "NODE_A", {"NEW_UID": "STARLINK"}, actor="admin")
     assert "NODE_A" not in state["dict_of_clients"] and state["dict_of_clients"]["STARLINK"].client_uid == "STARLINK"
+
+
+def test_renaming_a_connected_client_moves_its_pending_commands_with_it(state):
+    """Sa session lit ses commandes sous le nom courant de sa fiche (lib/st_mesh.py) : SET_UID doit l'y attendre,
+    sinon la sonde ne l'apprendrait jamais."""
+    from types import SimpleNamespace
+    probe = SimpleNamespace(client_uid="NODE_A", status="CONNECTED")
+    state["dict_of_clients"]["NODE_A"] = probe
+    state.setdefault("dict_of_commands_for_network_clients", {})["NODE_A"] = [{"ACTION": "RECONNECT_CLIENT"}]
+    ops.rename_client(state, "NODE_A", {"NEW_UID": "STARLINK"}, actor="admin")
+    cmds = state["dict_of_commands_for_network_clients"]
+    assert state["dict_of_clients"]["STARLINK"] is probe and probe.client_uid == "STARLINK"
+    assert cmds["STARLINK"][:2] == [{"ACTION": "SET_UID", "UID": "STARLINK"}, {"ACTION": "RECONNECT_CLIENT"}]
+    assert not cmds.get("NODE_A")

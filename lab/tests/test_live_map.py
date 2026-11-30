@@ -295,3 +295,10 @@ def test_a_probe_on_the_map_carries_the_load_of_its_host():
     m = lm.build(FLOWS, clients, METRICS)
     nodes = {n["id"]: n for n in m["nodes"]}
     assert nodes["A"]["host"] == host and nodes["B"]["host"] is None
+
+
+def test_a_nan_load_is_not_shown_on_the_map():
+    class NanVm:
+        def query(self, expr, time=None):
+            return [{"metric": {"client": "A"}, "value": [time, "NaN"]}] if "cpu_percent[" in expr else []
+    assert lm.read_host(NanVm(), 1000) == {}

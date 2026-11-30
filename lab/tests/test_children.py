@@ -21,17 +21,40 @@ WINDOWS = os.name == "nt"
 
 
 def fake_iperf3(tmp_path):
-    """Un exécutable à nous (copie d'un programme qui attend), qui joue le rôle de l'iperf3 de SYNTRAF."""
+    """Un exécutable à nous (copie d'un programme qui attend), qui joue le rôle de l'iperf3 de SYNTRAF. Sous Linux,
+    une copie de sh, pour porter --forceflush comme les iperf3 de SYNTRAF (« sleep 60; : » : sh ne s'efface pas)."""
     if WINDOWS:
         src = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "ping.exe"
         dst = tmp_path / "iperf3v.exe"
         args = ["-n", "60", "127.0.0.1"]
     else:
-        src = Path(shutil.which("sleep"))
+        src = Path(shutil.which("sh"))
         dst = tmp_path / "iperf3v"
-        args = ["60"]
+        args = ["-c", "sleep 60; :", "--forceflush"]
     shutil.copy2(src, dst)
     return dst, args
+
+
+ORPHAN = r"""
+import subprocess, sys
+kw = {} if sys.platform == "win32" else {"start_new_session": True}
+p = subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+print(p.pid, flush=True)
+"""
+
+
+def orphan(binary, args):
+    """Lance le faux iperf3 par un intermédiaire qui meurt aussitôt : comme l'iperf3 d'un SYNTRAF arrêté."""
+    out = subprocess.run([sys.executable, "-c", ORPHAN, str(binary)] + args, capture_output=True, text=True, check=True)
+    return int(out.stdout.strip())
+
+
+def kill(pid):
+    import psutil
+    try:
+        psutil.Process(pid).kill()
+    except psutil.Error:
+        pass
 
 
 def alive(pid):
@@ -53,15 +76,28 @@ def wait_dead(pid, seconds=10.0):
 
 def test_an_iperf3_left_by_a_previous_run_is_found_and_killed(tmp_path):
     binary, args = fake_iperf3(tmp_path)
-    left = subprocess.Popen([str(binary)] + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    left = orphan(binary, args)
     try:
-        assert [p.pid for p in st_children.strays(str(binary))] == [left.pid]
-        killed = st_children.kill_strays(str(binary))
-        assert killed == [left.pid]
-        assert wait_dead(left.pid)
+        assert [p.pid for p in st_children.strays(str(binary))] == [left]
+        assert st_children.kill_strays(str(binary)) == [left]
+        assert wait_dead(left)
     finally:
-        left.kill()
-        left.wait()
+        kill(left)
+
+
+def test_an_iperf3_whose_parent_is_alive_is_never_killed(tmp_path, caplog):
+    """Revue : le nettoyage tuait tout processus du même binaire (test TCP en cours, autre sonde sur l'hôte, iperf3
+    lancé à la main). Seuls les orphelins sont arrêtés ; les autres sont signalés."""
+    binary, args = fake_iperf3(tmp_path)
+    living = subprocess.Popen([str(binary)] + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        with caplog.at_level("WARNING"):
+            assert st_children.strays(str(binary)) == []
+            assert st_children.kill_strays(str(binary)) == []
+        assert alive(living.pid)
+    finally:
+        living.kill()
+        living.wait()
 
 
 def test_other_programs_and_an_unknown_binary_are_left_alone(tmp_path):
@@ -179,8 +215,8 @@ def test_the_program_holding_a_port_is_found():
 
 
 class Proc:
-    def __init__(self, pid, exe):
-        self.pid, self._exe, self.killed = pid, exe, False
+    def __init__(self, pid, exe, orphan=True):
+        self.pid, self._exe, self.killed, self.orphan = pid, exe, False, orphan
 
     def exe(self):
         return self._exe
@@ -192,6 +228,7 @@ class Proc:
 def test_a_port_held_by_our_own_stray_iperf3_is_freed(monkeypatch, caplog, tmp_path):
     ours, other = Proc(4242, str(tmp_path / "iperf3v.exe")), Proc(4343, r"C:\Tools\other.exe")
     monkeypatch.setattr(st_children, "_holders", lambda port: [ours, other])
+    monkeypatch.setattr(st_children, "is_orphan", lambda p: p.orphan)
     monkeypatch.setattr(st_children, "_wait", lambda procs, timeout: None)
     with caplog.at_level("WARNING"):
         killed, others = st_children.free_port(15999, str(tmp_path / "iperf3v.exe"))
@@ -225,3 +262,84 @@ def test_the_death_of_an_iperf3_says_what_iperf3_said(caplog):
         breath = pt.iperf3_print_last_breath("KEY_SERVING_W34650", "LISTENER", threads, thr)
     assert "Address already in use" in caplog.text and "Address already in use" in breath
     assert threads == []
+
+
+def test_a_port_held_by_a_living_iperf3_of_ours_is_reported_not_freed(monkeypatch, caplog, tmp_path):
+    """Un test TCP ou une autre sonde du même hôte : même binaire, parent vivant. Jamais tué."""
+    busy = Proc(6161, str(tmp_path / "iperf3v.exe"), orphan=False)
+    monkeypatch.setattr(st_children, "_holders", lambda port: [busy])
+    monkeypatch.setattr(st_children, "is_orphan", lambda p: p.orphan)
+    st_children._REPORTED.clear()
+    with caplog.at_level("WARNING"):
+        killed, others = st_children.free_port(15999, str(tmp_path / "iperf3v.exe"))
+    assert killed == [] and not busy.killed and others == [(6161, str(tmp_path / "iperf3v.exe"))]
+    assert "6161" in caplog.text
+
+
+def test_an_unknown_holder_is_said_once(monkeypatch, caplog):
+    """Personne de visible ne tient le port (droits insuffisants, port réservé par le système) : on le dit."""
+    monkeypatch.setattr(st_children, "_holders", lambda port: [])
+    st_children._REPORTED.clear()
+    with caplog.at_level("WARNING"):
+        st_children.free_port(15999, "x")
+        st_children.free_port(15999, "x")
+    assert caplog.text.count("PORT 15999") == 1
+
+
+def test_the_tcp_listener_counts_before_a_udp_socket_on_the_same_number(monkeypatch):
+    import psutil
+    from types import SimpleNamespace as NS
+    conns = [NS(laddr=NS(port=15999), pid=11, status="NONE", type=2),   # UDP éphémère d'un connecteur
+             NS(laddr=NS(port=15999), pid=22, status=psutil.CONN_LISTEN, type=1)]
+    monkeypatch.setattr(psutil, "net_connections", lambda kind: conns)
+    monkeypatch.setattr(psutil, "Process", lambda pid: NS(pid=pid))
+    assert [p.pid for p in st_children._holders(15999)] == [22]
+
+
+def test_a_restart_without_a_living_supervisor_does_not_stop_the_probe(monkeypatch, tmp_path):
+    """Revue : sortir avec EXIT_RESTART quand le superviseur est mort éteignait la sonde pour de bon."""
+    try:
+        import lib.st_process_and_thread  # noqa: F401
+        from lib import st_mesh, st_updater
+    except (ImportError, SystemExit):
+        pytest.skip("dépendances de SYNTRAF absentes (lancer dans l'image du lab)")
+    from lib.st_global import DefaultValues
+
+    class Conn:
+        def shutdown(self, how): pass
+        def close(self): pass
+    monkeypatch.setenv(st_updater.ENV_CHILD, "1")
+    monkeypatch.setattr(DefaultValues, "SYNTRAF_PID_FILE", str(tmp_path / "absent.pid"))
+    monkeypatch.setattr(st_children, "supervisor_alive", lambda: False)
+    monkeypatch.setattr(st_mesh.os, "_exit", lambda code: pytest.fail("sortie sans superviseur pour relancer"))
+    monkeypatch.setattr(st_mesh.os, "execv", lambda *a: pytest.fail("execv"))
+    monkeypatch.setattr(st_mesh.os, "execl", lambda *a: pytest.fail("execl"))
+    st_mesh.client_command_restart(Conn())  # rien : la boucle de contrôle se reconnectera
+
+
+def test_the_supervisor_of_this_test_is_alive():
+    assert st_children.supervisor_alive() is True  # le parent de pytest vit
+
+
+def test_a_new_session_forgets_the_error_of_the_previous_one():
+    from lib import st_iperf3_readlog as rl
+    from types import SimpleNamespace
+    obj = SimpleNamespace(last_error="error - authentication failed")
+    rl.json_start({"event": "start", "data": {"timestamp": {"timesecs": 1}}}, obj)
+    assert obj.last_error == ""
+
+
+def test_the_error_is_found_in_the_last_output_when_the_reader_missed_it(caplog):
+    try:
+        import lib.st_process_and_thread as pt
+    except (ImportError, SystemExit):
+        pytest.skip("dépendances de SYNTRAF absentes (lancer dans l'image du lab)")
+    from types import SimpleNamespace
+    line = '{"event":"error","data":"error - unable to start listener for connections: Address already in use"}'
+    done = subprocess.Popen([sys.executable, "-c", f"print({line!r})"], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    done.wait()
+    thr = SimpleNamespace(subproc=done, last_error="")
+    with caplog.at_level("WARNING"):
+        breath = pt.iperf3_print_last_breath("KEY", "LISTENER", [thr], thr)
+    assert "Address already in use" in breath and "Address already in use" in caplog.text

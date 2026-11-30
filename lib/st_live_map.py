@@ -96,9 +96,11 @@ def read_host(vm, at):
         for r in result or []:
             uid = (r.get("metric") or {}).get("client")
             try:
-                out.setdefault(uid, {})[field] = round(float(r["value"][1]), 1)
+                value = float(r["value"][1])
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
+            if value == value and value not in (float("inf"), float("-inf")):  # ni NaN ni infini
+                out.setdefault(uid, {})[field] = round(value, 1)
     return out
 
 

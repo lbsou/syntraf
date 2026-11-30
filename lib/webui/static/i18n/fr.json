@@ -1052,6 +1052,7 @@
  "Update group by group (pilot first, then the next waves). A client's deployment group is set on the Clients page.": "Mettez à jour groupe par groupe (le pilote d'abord, puis les vagues suivantes). Le groupe de déploiement d'un client se règle sur la page Clients.",
  "Update selected": "Mettre à jour la sélection",
  "Update sent to {0} client(s).": "Mise à jour envoyée à {0} client(s).",
+ "Update sent to {0} client(s). Skipped: {1}.": "Mise à jour envoyée à {0} client(s). Ignorés : {1}.",
  "Update this group…": "Mettre à jour ce groupe…",
  "Update this server": "Mettre à jour ce serveur",
  "Update this server from GitHub now? It restarts on the new version within seconds.": "Mettre ce serveur à jour depuis GitHub maintenant ? Il redémarre sur la nouvelle version dans les secondes qui suivent.",

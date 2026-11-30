@@ -68,6 +68,7 @@ def json_start(event, iperf3_obj):
         iperf3_obj.bidir_local_addr = connected[1].get("local_host")
     ts = data.get("timestamp") or {}
     if iperf3_obj is not None:
+        iperf3_obj.last_error = ""  # nouvelle session : l'erreur d'une session précédente ne vaut plus
         start = ts.get("timemillisecs")
         iperf3_obj.test_start = start / 1000.0 if start else ts.get("timesecs") or time.time()
         iperf3_obj.clock_offset = 0.0  # nouvelle session : plus de correction (voir json_interval)

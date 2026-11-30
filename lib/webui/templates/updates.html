@@ -121,14 +121,14 @@ async function load() {
     el("groups-card").hidden = !groups.some(g => g.group);
     el("groups").innerHTML = groups.map(g => {
         const done = g.up_to_date === g.clients;
-        const name = g.group ? `<span class="badge bg-secondary">${st.esc(g.group)}</span>` : '<span class="text-white-50">no group</span>';
+        const name = g.group ? `<span class="badge bg-secondary" data-no-i18n>${st.esc(g.group)}</span>` : '<span class="text-white-50">no group</span>';
         return `<tr><th scope="row">${name}</th>
             <td><span class="badge ${done ? "bg-success" : "bg-warning text-dark"}">${g.up_to_date} / ${g.clients}</span></td>
             <td class="text-end">${g.group && !done ? `<button class="btn btn-sm btn-primary" data-group="${st.esc(g.group)}"><i class="fas fa-cloud-download-alt me-1"></i>Update this group…</button>` : ""}</td></tr>`;
     }).join("");
     const filter = el("group_filter"), current = filter.value;
     filter.innerHTML = '<option value="*">All groups</option>' + groups.map(g =>
-        `<option value="${st.esc(g.group)}">${g.group ? st.esc(g.group) : "No group"}</option>`).join("");
+        `<option value="${st.esc(g.group)}"${g.group ? " data-no-i18n" : ""}>${g.group ? st.esc(g.group) : "No group"}</option>`).join("");
     filter.value = [...filter.options].some(o => o.value === current) ? current : "*";
     const shown = r.data.clients.filter(c => filter.value === "*" || c.group === filter.value);
     r.data.clients.filter(c => !shown.includes(c)).forEach(c => selected.delete(c.uid));
@@ -136,7 +136,7 @@ async function load() {
         const [cls, label] = BADGES[c.stage] || ["bg-secondary", c.stage];
         return `<tr><td><input class="form-check-input" type="checkbox" data-uid="${st.esc(c.uid)}" aria-label="Select ${st.esc(c.uid)}"
                 ${selected.has(c.uid) ? "checked" : ""}></td>
-            <th scope="row">${st.esc(c.uid)}</th><td>${c.group ? `<span class="badge bg-secondary">${st.esc(c.group)}</span>` : ""}</td>
+            <th scope="row" data-no-i18n>${st.esc(c.uid)}</th><td>${c.group ? `<span class="badge bg-secondary" data-no-i18n>${st.esc(c.group)}</span>` : ""}</td>
             <td><code>${st.esc(c.release || "–")}</code></td>
             <td><span class="badge ${cls}">${label}</span></td><td class="small text-white-50">${st.esc(c.detail)}</td></tr>`;
     }).join("") || '<tr><td colspan="6" class="st-empty"><i class="fas fa-network-wired"></i>No client declared.</td></tr>';
@@ -200,7 +200,7 @@ el("update").addEventListener("click", async () => {
     const body = `${ready.join(", ")} will download this server's release, install it and restart. Their measurements stop for a few seconds.`
         + (left.length ? ` Skipped: ${left.map(u => `${u} (${reason(u)})`).join(", ")}.` : "");
     if (!await st.confirm({title: `Update ${ready.length} client(s)?`, body, confirmText: "Update"})) return;
-    const r = await st.api("POST", "/api/v1/updates", {CLIENTS: clients, FORCE: el("force").checked});
+    const r = await st.api("POST", "/api/v1/updates", {CLIENTS: ready, FORCE: el("force").checked});
     if (!r.ok) { st.toast(r.error.message, "danger"); return; }
     const skipped = Object.entries(r.data.skipped).map(([u, why]) => `${u}: ${why}`);
     st.toast(`Update sent to ${r.data.queued.length} client(s).` + (skipped.length ? ` Skipped: ${skipped.join("; ")}.` : ""),

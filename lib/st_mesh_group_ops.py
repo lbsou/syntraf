@@ -65,8 +65,8 @@ class OpError(Exception):
 
 def read_disk(state):
     try:
-        return toml.load(state["config_file_path"])
-    except (OSError, toml.TomlDecodeError) as exc:
+        return st_toml.load(state["config_file_path"])
+    except (OSError, st_toml.DecodeError) as exc:
         raise OpError(500, f"Unable to read the configuration file: {exc}")
 
 
@@ -1186,6 +1186,9 @@ def rename_client(state, uid, values, actor, dry_run=False):
             obj = objs.pop(uid)
             obj.client_uid = new
             objs.setdefault(new, obj)
+            # sa session lit ses commandes sous le nom courant de la fiche : SET_UID et les autres la suivent
+            cmds = state["dict_of_commands_for_network_clients"]
+            cmds.setdefault(new, [])[0:0] = cmds.pop(uid, [])
         history = _rename_history(state, cfg, uid, new, actor)
     return dict(result, uid=new, previous_uid=uid, history=history)
 
@@ -1672,8 +1675,8 @@ def restore(state, version, actor, dry_run=False):
     except KeyError:
         raise OpError(404, f"Version '{version}' not found")
     try:
-        target = toml.loads(text)
-    except toml.TomlDecodeError as exc:
+        target = st_toml.loads(text)
+    except st_toml.DecodeError as exc:
         raise OpError(422, f"Version '{version}' is not valid TOML: {exc}")
     result = _commit(state, target, actor, "RESTORE_CONFIG", f"Configuration restored to version {version}", dry_run)
     return dict(result, version=version)
@@ -1742,8 +1745,8 @@ def _commit(state, disk_cfg, actor, action, summary, dry_run):
     old_text = _read_text(state["config_file_path"])
     new_text = st_toml.dumps(disk_cfg)
     try:  # un fichier qui ne se relirait pas à l'identique n'est jamais écrit (le serveur ne redémarrerait plus)
-        reread = toml.loads(new_text)
-    except toml.TomlDecodeError:
+        reread = st_toml.loads(new_text)
+    except st_toml.DecodeError:
         reread = None
     if reread != disk_cfg:
         log.error(f"{action} NOT APPLIED: THE CONFIGURATION WOULD NOT READ BACK IDENTICALLY")
