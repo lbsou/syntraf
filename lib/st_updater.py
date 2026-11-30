@@ -100,6 +100,26 @@ def _releases(base):
     return os.path.join(base, "releases")
 
 
+DIR_RETRY_BUDGET_S = 8.0        # suppression / renommage d'un dossier de release refusés passagèrement (Windows) ;
+                                 # sous le délai du canal (15 s) : l'installation tourne dans le fil de session
+
+
+def _retry_dir(action, budget_s=None):
+    """ACTION (suppression ou renommage d'un dossier) réessayée sur PermissionError avec des attentes croissantes
+    (0,25 s, 0,5 s, 1 s, 2 s, 4 s), DIR_RETRY_BUDGET_S au total ; la dernière erreur est remontée telle quelle."""
+    budget = DIR_RETRY_BUDGET_S if budget_s is None else budget_s
+    waited, delay = 0.0, 0.25
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if waited + delay > budget:
+                raise
+            time.sleep(delay)
+            waited += delay
+            delay = min(delay * 2, 8.0)
+
+
 def _retry_locked(action):
     """Windows : ouvrir ou remplacer state.json pendant qu'un autre processus l'ouvre lève PermissionError ; l'autre
     a fini en quelques millisecondes. Quelques essais rapprochés, puis l'erreur est remontée telle quelle."""
@@ -397,11 +417,24 @@ def _install_release(base, archive, release_id, python, target):
     except Exception:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    shutil.rmtree(target, ignore_errors=True)
-    if os.path.exists(target):   # Windows : un fichier encore ouvert ; ne pas écraser à moitié
+    # Windows : un dossier fraîchement extrait (ou un ancien dossier cible) peut rester ouvert quelques secondes par un
+    # autre processus (antivirus qui analyse les fichiers neufs, indexeur) : suppression et renommage refusés
+    # (WinError 5). Réessais pendant DIR_RETRY_BUDGET_S au plus avant d'abandonner (W34650, production).
+    def remove_target():
+        shutil.rmtree(target, ignore_errors=True)
+        if os.path.exists(target):
+            raise PermissionError(5, "still present", target)
+    try:
+        _retry_dir(remove_target)
+    except PermissionError:      # un fichier toujours ouvert : ne pas écraser à moitié
         shutil.rmtree(tmp, ignore_errors=True)
         raise UpdateError(f"the previous installation of {release_id} cannot be removed")
-    os.replace(tmp, target)
+    try:
+        _retry_dir(lambda: os.replace(tmp, target))
+    except PermissionError as exc:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise UpdateError(f"the release {release_id} cannot be moved into place (a file stays open: antivirus?): "
+                          f"{exc}")
     if manifest.get("has_wheelhouse"):
         # Le venv est créé à sa place définitive : un venv contient des chemins absolus, il ne se déplace pas.
         try:
