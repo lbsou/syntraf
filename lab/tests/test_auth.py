@@ -109,6 +109,16 @@ def test_a_session_unlocks_the_api_but_writes_need_the_custom_header(app_env):
     assert r.status_code == 200
 
 
+def test_mesh_group_members_set_through_the_api_must_be_declared(app_env):
+    c = app_env["client"].application.test_client()
+    login(c)
+    r = c.put("/api/v1/mesh-groups/GROUP1?dry_run=1", json={"BANDWIDTH": "120K", "DSCP": "0", "PACKET_SIZE": "218",
+                                                             "INTERVAL": "1", "MEMBER_UIDS": ["NOPE"]},
+              headers={"X-Requested-With": "syntraf"})
+    assert r.status_code == 400
+    assert r.get_json()["error"]["fields"] == {"MEMBER_UIDS": "Declared clients only"}
+
+
 def test_a_write_from_another_origin_is_refused(app_env):
     c = app_env["client"].application.test_client()
     login(c)

@@ -40,6 +40,19 @@
                 <label for="mg_description" class="form-label">Description <span class="text-white-50">(optional)</span></label>
                 <input class="form-control" id="mg_description" type="text" maxlength="200">
             </div>
+            <fieldset class="mb-3" id="mg_members_box" data-field="MEMBER_UIDS">
+                <legend class="form-label fs-6">Members</legend>
+                <div class="d-flex flex-wrap align-items-center gap-3 mb-1">
+                    <span id="mg_members_count" class="small" aria-live="polite"></span>
+                    <div class="form-check form-switch mb-0">
+                        <input class="form-check-input" type="checkbox" id="mg_members_only">
+                        <label class="form-check-label small" for="mg_members_only">Members only</label>
+                    </div>
+                </div>
+                <table id="mg_members" class="table table-sm"></table>
+                <div class="form-text">Search by name: the header box checks or unchecks every probe the search shows. Hubs are always members.</div>
+                <div class="invalid-feedback d-block" data-feedback="MEMBER_UIDS"></div>
+            </fieldset>
             <fieldset class="mb-3">
                 <legend class="form-label fs-6">Topology</legend>
                 <div class="st-topologies" role="radiogroup" aria-label="Topology">
@@ -248,12 +261,97 @@ function syncTopology() {
     const t = topoValue();
     document.getElementById("mg_hubs").hidden = t === "MESH";
     document.getElementById("mg_hub2_wrap").hidden = t !== "DUAL_HUB";
-    renderTopologySummary();
+    hubsChanged();
 }
 document.querySelectorAll('input[name="mg_topology"]').forEach(r => r.addEventListener("change", syncTopology));
 
+// ---- Membres : liste filtrable par nom. L'ensemble « selected » fait foi ; la table l'affiche et le met à jour.
+// Pas de pagination : la case d'en-tête coche alors toutes les lignes que la recherche montre, pas une seule page.
+const $members = $("#mg_members");
+let clientRows = [];             // clients déclarés (GET /api/v1/config/clients)
+let initialMembers = new Set();  // membres à l'ouverture de la fenêtre (aucun pour une création)
+let selected = new Set();        // membres cochés ; les hubs s'y ajoutent toujours (selectedMembers)
+
+const selectedMembers = () => [...new Set([...selected, ...topologyBody().HUBS])].sort();
+
+function membersChanged() {
+    const now = new Set(selectedMembers());
+    const added = [...now].filter(u => !initialMembers.has(u)).length;
+    const removed = [...initialMembers].filter(u => !now.has(u)).length;
+    document.getElementById("mg_members_count").textContent =
+        `${now.size} of ${clientRows.length} probes selected · +${added} / −${removed}`;
+    // « Membres seulement » suit la sélection : une sonde décochée quitte la liste, comme au changement de hub
+    if (document.getElementById("mg_members_only").checked) applyMembersOnly();
+    renderTopologySummary();
+}
+
+function memberNotes(row) {
+    const notes = [];
+    if (row.HUB) notes.push('<span class="badge bg-primary">hub</span>');
+    if (row.PAUSED) notes.push('<span class="badge bg-secondary">paused</span>');
+    if (row.BEHIND_NAT) notes.push('<span class="badge bg-warning text-dark">outbound only</span>');
+    return notes.join(" ");
+}
+
+function membersSearchText() {
+    return $members.closest(".bootstrap-table").find(".search input").val() || "";
+}
+
+function renderMembersTable() {
+    const hubs = new Set(topologyBody().HUBS), searchText = membersSearchText();
+    // membres actuels en tête, puis ordre alphabétique
+    const rows = clientRows.map(c => ({UID: c.UID, DESCRIPTION: c.DESCRIPTION || "", PAUSED: c.PAUSED,
+                                       BEHIND_NAT: c.BEHIND_NAT, HUB: hubs.has(c.UID)}))
+        .sort((a, b) => (initialMembers.has(b.UID) - initialMembers.has(a.UID)) || a.UID.localeCompare(b.UID));
+    $members.bootstrapTable("destroy").bootstrapTable({
+        data: rows, search: true, searchText: searchText, showSearchClearButton: true, searchAlign: "left",
+        // hauteur fixe (défilement) pour une longue liste seulement : quelques sondes ne laissent pas de bande vide
+        height: rows.length > 8 ? 300 : undefined,
+        clickToSelect: true, idField: "UID", uniqueId: "UID", maintainMetaData: true,
+        formatNoMatches: () => document.getElementById("mg_members_only").checked
+            ? "No member selected yet." : "No probe matches the search.",
+        // la case reflète toujours « selected » (bootstrap-table remet ses propres états à zéro à chaque recherche)
+        columns: [{field: "state", checkbox: true,
+                   formatter: (v, row) => ({disabled: row.HUB, checked: row.HUB || selected.has(row.UID)})}]
+            .concat(st.escapedColumns([
+                {field: "UID", title: "Name", sortable: true},
+                {field: "DESCRIPTION", title: "Description"},
+                {field: "NOTES", title: "Notes", searchable: false, formatter: (v, row) => memberNotes(row)},
+            ])),
+    });
+    applyMembersOnly();
+}
+
+function applyMembersOnly() {
+    const only = document.getElementById("mg_members_only").checked;
+    $members.bootstrapTable("filterBy", only ? {UID: selectedMembers()} : {});
+}
+
+// Une case : une sonde. Case d'en-tête : toutes les lignes que montre la recherche ; les autres ne changent pas.
+$members.on("check.bs.table", (e, row) => { selected.add(row.UID); membersChanged(); });
+$members.on("uncheck.bs.table", (e, row) => { selected.delete(row.UID); membersChanged(); });
+$members.on("check-all.bs.table uncheck-all.bs.table", e => {
+    const add = e.type === "check-all";
+    for (const row of $members.bootstrapTable("getData")) {
+        if (add) selected.add(row.UID); else selected.delete(row.UID);
+    }
+    membersChanged();
+});
+document.getElementById("mg_members_only").addEventListener("change", applyMembersOnly);
+// Entrée dans la recherche filtre la liste : elle n'envoie pas le formulaire (aperçu) qui contient la table
+document.getElementById("mg_members_box").addEventListener("keydown", e => {
+    if (e.key === "Enter" && e.target.matches(".search input")) e.preventDefault();
+});
+// la table est dessinée pendant que la fenêtre est cachée : recalculer sa hauteur une fois affichée
+document.getElementById("modal_form").addEventListener("shown.bs.modal", () => $members.bootstrapTable("resetView"));
+
+// Un hub est toujours membre : sa case est verrouillée et suit le choix des hubs
+function hubsChanged() {
+    if (clientRows.length) renderMembersTable();
+    membersChanged();
+}
+
 // ---- Résumé : connexions et bande passante par nœud (mêmes formules que lib/st_topology.py)
-let groupMembers = [];   // membres actuels du groupe édité (aucun pour une création)
 const HUB_COUNT = {MESH: 0, HUB_SPOKE: 1, DUAL_HUB: 2};
 
 function parseBps(text) {
@@ -286,7 +384,7 @@ function flowBandwidth() {
 function renderTopologySummary() {
     const t = topoValue();
     const hubs = topologyBody().HUBS;
-    const n = new Set(groupMembers.concat(hubs)).size;
+    const n = selectedMembers().length;
     const bw = flowBandwidth();
     for (const key of ["MESH", "HUB_SPOKE", "DUAL_HUB"]) {
         const f = topologyFigures(key, n);
@@ -295,7 +393,7 @@ function renderTopologySummary() {
     }
     const box = document.getElementById("mg_topology_summary");
     if (n < 2) {
-        box.innerHTML = `<p class="small text-white-50 mb-0"><i class="fas fa-info-circle me-1"></i>${n} member(s): flows appear once the group has at least two members (Clients page).</p>`;
+        box.innerHTML = `<p class="small text-white-50 mb-0"><i class="fas fa-info-circle me-1"></i>${n} member(s): select at least two members to create flows.</p>`;
         return;
     }
     const f = topologyFigures(t, n);
@@ -313,7 +411,7 @@ function renderTopologySummary() {
 
 // Deux sondes « sortant seulement » (derrière un NAT ou un pare-feu) ne peuvent pas se mesurer : paires sans flux
 function unmeasuredPairs(t, hubs) {
-    const members = [...new Set(groupMembers.concat(hubs))];
+    const members = selectedMembers();
     const linked = (a, b) => t === "MESH" || hubs.includes(a) || hubs.includes(b);
     const out = [];
     for (let i = 0; i < members.length; i++)
@@ -330,12 +428,20 @@ function unmeasuredWarning(t, hubs) {
         <p class="small text-white-50 mb-0">${pairs.map(st.esc).join(", ")}</p>
         <p class="small text-white-50 mb-0">Choose a reachable probe as the hub, or open the inbound ports of one probe of each pair.</p>`;
 }
-["mg_hub1", "mg_hub2", "mg_bandwidth_unit", "mg_profile"].forEach(id => document.getElementById(id).addEventListener("change", renderTopologySummary));
+["mg_bandwidth_unit", "mg_profile"].forEach(id => document.getElementById(id).addEventListener("change", renderTopologySummary));
+["mg_hub1", "mg_hub2"].forEach(id => document.getElementById(id).addEventListener("change", hubsChanged));
 document.getElementById("mg_bandwidth").addEventListener("input", renderTopologySummary);
 
 async function fillTopology(group) {
     const r = await st.api("GET", "/api/v1/config/clients");
-    declaredClients = r.ok ? r.data.map(c => c.UID) : [];
+    clientRows = r.ok ? r.data : [];
+    declaredClients = clientRows.map(c => c.UID);
+    // membres relus à chaque ouverture : la table des groupes peut dater du chargement de la page (sonde ajoutée,
+    // retirée ou supprimée depuis la page Clients)
+    if (group && r.ok) {
+        initialMembers = new Set(clientRows.filter(c => (c.MESH_GROUP_UID_LIST || []).includes(group.UID)).map(c => c.UID));
+        selected = new Set(initialMembers);
+    }
     outboundOnly = new Set(r.ok ? r.data.filter(c => c.BEHIND_NAT).map(c => c.UID) : []);
     const options = '<option value="">— choose —</option>' + declaredClients.map(u => `<option value="${st.esc(u)}">${st.esc(u)}</option>`).join("");
     document.getElementById("mg_hub1").innerHTML = options;
@@ -345,7 +451,7 @@ async function fillTopology(group) {
     const hubs = group && group.HUBS ? group.HUBS : [];
     document.getElementById("mg_hub1").value = hubs[0] || "";
     document.getElementById("mg_hub2").value = hubs[1] || "";
-    syncTopology();
+    syncTopology();   // dessine aussi la liste des membres (hubsChanged)
 }
 
 function topologyBody() {
@@ -356,7 +462,11 @@ function topologyBody() {
 }
 
 function openForm(group) {
-    groupMembers = group && group.MEMBER_UIDS ? group.MEMBER_UIDS : [];
+    initialMembers = new Set(group && group.MEMBER_UIDS ? group.MEMBER_UIDS : []);
+    selected = new Set(initialMembers);
+    clientRows = [];
+    document.getElementById("mg_members_only").checked = false;
+    $members.bootstrapTable("destroy");
     fillProfiles(group ? group.IPERF3_PROFILE : "").then(renderTopologySummary);
     fillTopology(group);
     editing = group ? group.UID : null;
@@ -405,6 +515,9 @@ form.addEventListener("submit", async e => {
         IPERF3_PROFILE: document.getElementById("mg_profile").value,
         ...topologyBody(),
     };
+    // MEMBER_UIDS seulement si la sélection a changé : enregistrer un autre réglage ne touche pas aux membres
+    const members = selectedMembers();
+    if (members.length !== initialMembers.size || members.some(u => !initialMembers.has(u))) body.MEMBER_UIDS = members;
     const btn = document.getElementById("btn_save");
     st.setBusy(btn, true);
     const method = editing ? "PUT" : "POST";

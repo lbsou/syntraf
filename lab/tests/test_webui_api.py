@@ -720,3 +720,16 @@ def test_the_vpn_subnets_and_tunnel_mode_are_global_settings(env):
     assert r.status_code == 200 and r.json["restart_required"] == []
     data = c.get("/api/v1/topology/live").json
     assert data["vpn_networks"] == ["10.251.0.0/16"] and data["vpn_mode"] == "full"
+
+
+def test_members_set_from_the_group_preview_then_apply_show_on_the_clients_page(env):
+    # parcours de la fenêtre : aperçu (dry_run), application, puis la page Clients relit l'appartenance
+    c, body = env["client"], {"BANDWIDTH": "100K", "DSCP": "0", "PACKET_SIZE": "218", "INTERVAL": "1",
+                              "MEMBER_UIDS": ["NODE_A"]}
+    preview = c.put("/api/v1/mesh-groups/GROUP1?dry_run=1", json=body)
+    assert preview.status_code == 200 and "NODE_B" in preview.json["affected_clients"]
+    assert c.put("/api/v1/mesh-groups/GROUP1", json=body).status_code == 200
+    groups = {cl["UID"]: cl["MESH_GROUP_UID_LIST"] for cl in c.get("/api/v1/config/clients").json}
+    assert groups == {"NODE_A": ["GROUP1"], "NODE_B": []}
+    [group] = [g for g in c.get("/api/v1/mesh-groups").json if g["UID"] == "GROUP1"]
+    assert (group["MEMBER_UIDS"], group["MEMBERS"]) == (["NODE_A"], 1)

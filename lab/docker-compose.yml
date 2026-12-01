@@ -9,9 +9,11 @@ x-syntraf: &syntraf
   cap_add: [NET_ADMIN]
   mem_limit: 192m
   # le script du dépôt (et non la copie figée dans l'image) : il évolue sans reconstruire l'image
+  # SYNTRAF_SRC : arbre de travail monté sur /src (par défaut le dépôt principal) ; permet à une autre
+  # session de faire tourner le lab sur son propre arbre (git worktree) sans toucher au dépôt principal
   entrypoint: ["sh", "/src/lab/docker/entrypoint.sh"]
   volumes:
-    - ../:/src:ro
+    - ${SYNTRAF_SRC:-../}:/src:ro
 
 x-client-depends: &client-depends
   depends_on:
@@ -68,7 +70,7 @@ services:
     environment:
       ROLE: server
     volumes:
-      - ../:/src:ro
+      - ${SYNTRAF_SRC:-../}:/src:ro
       - ./reports/logs/server:/logs
       - server-crypto:/app/crypto
     ports:
@@ -84,21 +86,21 @@ services:
     <<: [*syntraf, *client-depends]
     container_name: syntraf-lab-c1
     environment: {ROLE: client, CLIENT_UID: LAB_C1}
-    volumes: ["../:/src:ro", "./reports/logs/c1:/logs", "c1-crypto:/app/crypto"]
+    volumes: ["${SYNTRAF_SRC:-../}:/src:ro", "./reports/logs/c1:/logs", "c1-crypto:/app/crypto"]
     networks: {syntraf_lab: {ipv4_address: 172.30.0.31}}
 
   c2:
     <<: [*syntraf, *client-depends]
     container_name: syntraf-lab-c2
     environment: {ROLE: client, CLIENT_UID: LAB_C2}
-    volumes: ["../:/src:ro", "./reports/logs/c2:/logs", "c2-crypto:/app/crypto"]
+    volumes: ["${SYNTRAF_SRC:-../}:/src:ro", "./reports/logs/c2:/logs", "c2-crypto:/app/crypto"]
     networks: {syntraf_lab: {ipv4_address: 172.30.0.32}}
 
   c3:
     <<: [*syntraf, *client-depends]
     container_name: syntraf-lab-c3
     environment: {ROLE: client, CLIENT_UID: LAB_C3}
-    volumes: ["../:/src:ro", "./reports/logs/c3:/logs", "c3-crypto:/app/crypto"]
+    volumes: ["${SYNTRAF_SRC:-../}:/src:ro", "./reports/logs/c3:/logs", "c3-crypto:/app/crypto"]
     networks: {syntraf_lab: {ipv4_address: 172.30.0.33}}
 
   c4:
@@ -106,7 +108,7 @@ services:
     container_name: syntraf-lab-c4
     # Derrière le routeur NAT starlink-gw : aucune connexion entrante possible (BEHIND_NAT dans server.toml)
     environment: {ROLE: client, CLIENT_UID: STARLINK, LAB_GATEWAY: 10.99.0.2}
-    volumes: ["../:/src:ro", "./reports/logs/c4:/logs", "c4-crypto:/app/crypto"]
+    volumes: ["${SYNTRAF_SRC:-../}:/src:ro", "./reports/logs/c4:/logs", "c4-crypto:/app/crypto"]
     networks: {starlink_lan: {ipv4_address: 10.99.0.34}}
     depends_on:
       server:
@@ -133,7 +135,7 @@ services:
     <<: [*syntraf, *client-depends]
     container_name: syntraf-lab-c5
     environment: {ROLE: client, CLIENT_UID: LTE_5G, LAB_GATEWAY: 10.98.0.2}
-    volumes: ["../:/src:ro", "./reports/logs/c5:/logs", "c5-crypto:/app/crypto"]
+    volumes: ["${SYNTRAF_SRC:-../}:/src:ro", "./reports/logs/c5:/logs", "c5-crypto:/app/crypto"]
     networks: {mobile_lan: {ipv4_address: 10.98.0.35}}
     depends_on:
       server:

@@ -49,6 +49,17 @@ intervalle 1 s). Le code du dépôt est monté en lecture seule et copié dans c
 au démarrage : une modification du code se teste par `labctl down` puis `labctl up`, sans
 reconstruire l'image.
 
+Le code monté est celui du dépôt principal (le dossier parent de `lab/`). Pour faire tourner le lab sur un autre
+arbre de travail (`git worktree`, par exemple celui d'une autre session) sans toucher au dépôt principal :
+
+```sh
+SYNTRAF_SRC=C:/Users/L/Documents/Projets_PYTHON/syntraf-membres python lab/labctl.py up    # sh / Git Bash
+$env:SYNTRAF_SRC = "C:\Users\L\Documents\Projets_PYTHON\syntraf-membres"; python lab/labctl.py up   # PowerShell
+```
+
+Changer d'arbre recrée les conteneurs (les réglages faits dans l'interface du serveur sont perdus, les clés restent
+dans leurs volumes) ; sans `SYNTRAF_SRC`, rien ne change. Le lab est partagé : une seule session l'utilise à la fois.
+
 ## Commandes `labctl`
 
 ```

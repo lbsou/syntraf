@@ -290,6 +290,7 @@
  "Days": "Jours",
  "Declare a client": "Déclarer un client",
  "Declared client presenting a new key (reinstalled?). Approving pins the new key and keeps its settings.": "Client déclaré qui présente une nouvelle clé (réinstallé ?). L'approbation épingle la nouvelle clé et garde ses réglages.",
+ "Declared clients only": "Clients déclarés uniquement",
  "Delete": "Supprimer",
  "Delete TCP test “{0}”?": "Supprimer le test TCP « {0} » ?",
  "Delete its data": "Supprimer ses données",
@@ -1278,7 +1279,6 @@
  "{0} kb/s": "{0} kb/s",
  "{0} measurements received and not yet forwarded by the server": "{0} mesures reçues et pas encore transmises par le serveur",
  "{0} measurements waiting on probe {1} (they do not reach the server)": "{0} mesures en attente sur la sonde {1} (elles n'arrivent pas au serveur)",
- "{0} member(s): flows appear once the group has at least two members (Clients page).": "{0} membre(s) : les flux apparaissent quand le groupe a au moins deux membres (page Clients).",
  "{0} members · {1} flows in total": "{0} membres · {1} flux au total",
  "{0} members · {1} flows in total · set a bandwidth to see the throughput": "{0} membres · {1} flux au total · indiquez un débit pour voir le volume",
  "{0} members · {1} flows in total · {2} per flow": "{0} membres · {1} flux au total · {2} par flux",
@@ -1317,5 +1317,12 @@
  "Must be a list": "Doit être une liste",
  "Must be a whole number": "Doit être un nombre entier",
  "PASSWORD contains characters that cannot be stored": "PASSWORD contient des caractères impossibles à enregistrer",
- "PASSWORD must be text": "PASSWORD doit être du texte"
+ "PASSWORD must be text": "PASSWORD doit être du texte",
+ "Members only": "Membres seulement",
+ "No probe matches the search.": "Aucune sonde ne correspond à la recherche.",
+ "Notes": "Remarques",
+ "Search by name: the header box checks or unchecks every probe the search shows. Hubs are always members.": "Recherchez par nom : la case d'en-tête coche ou décoche toutes les sondes que la recherche affiche. Les hubs sont toujours membres.",
+ "{0} member(s): select at least two members to create flows.": "{0} membre(s) : choisissez au moins deux membres pour créer des flux.",
+ "{0} of {1} probes selected · +{2} / −{3}": "{0} sondes choisies sur {1} · +{2} / −{3}",
+ "No member selected yet.": "Aucun membre choisi pour l'instant."
 }

@@ -934,7 +934,13 @@ OPENAPI = {
                                                       "BANDWIDTH": {"type": "string", "example": "200K"},
                                                       "DSCP": {"type": "string", "example": "0"},
                                                       "PACKET_SIZE": {"type": "string", "example": "218"},
-                                                      "INTERVAL": {"type": "string", "example": "1"}}}},
+                                                      "INTERVAL": {"type": "string", "example": "1"},
+                                                      "MEMBER_UIDS": {
+                                                          "type": "array", "items": {"type": "string"},
+                                                          "description": "Exact list of member clients; omit it "
+                                                                         "(or send null) to leave membership "
+                                                                         "unchanged, [] to keep only the hubs. Hubs "
+                                                                         "always stay members."}}}},
         "responses": {"Error": {"description": "Error", "content": {"application/json": {"schema": {
             "type": "object", "properties": {"error": {"type": "object", "properties": {
                 "message": {"type": "string"}, "fields": {"type": "object"}}}}}}}}},

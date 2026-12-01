@@ -164,3 +164,95 @@ def test_keys_added_when_a_client_connects_do_not_count_as_a_change(state):
     state["_dict_by_node_generated_config"]["NODE_A"]["CLIENT"] = {"IPERF3_USERNAME": "u"}
     state["_dict_by_node_generated_config"]["NODE_A"]["GLOBAL"] = {"IPERF3_TIME_SKEW_THRESHOLD": 5}
     assert ops.duplicate(state, "GROUP1", actor="x", dry_run=True)["affected_clients"] == []
+
+
+# ---------------------------------------------------------------- membres choisis depuis la fenêtre du groupe
+
+def members(cfg, uid):
+    return sorted(c["UID"] for c in cfg["SERVER_CLIENT"] if uid in (c.get("MESH_GROUP_UID_LIST") or []))
+
+
+def three_nodes(tmp_path, **client_extra):
+    cfg = disk_config(**client_extra)
+    cfg["SERVER_CLIENT"].append(dict({"UID": "NODE_C", "IP_ADDRESS": "10.0.0.3", "MESH_GROUP_UID_LIST": ["SPARE"]},
+                                     **client_extra))
+    return make_state(tmp_path, cfg)
+
+
+def test_member_uids_adds_and_removes_members_in_one_change(tmp_path):
+    state = three_nodes(tmp_path)
+    ops.update(state, "GROUP1", values(MEMBER_UIDS=["NODE_A", "NODE_C"]), actor="x")
+    assert members(disk(state), "GROUP1") == ["NODE_A", "NODE_C"]
+    node_c = next(c for c in disk(state)["SERVER_CLIENT"] if c["UID"] == "NODE_C")
+    assert node_c["MESH_GROUP_UID_LIST"] == ["SPARE", "GROUP1"]
+    [entry] = store.audit_entries(state["config_file_path"])
+    assert entry["action"] == "UPDATE_MESH_GROUP"
+
+
+def test_without_member_uids_membership_is_unchanged(state):
+    ops.update(state, "GROUP1", values(), actor="x")
+    assert members(disk(state), "GROUP1") == ["NODE_A", "NODE_B"]
+
+
+def test_empty_member_uids_removes_every_member_but_the_hub(state):
+    ops.update(state, "GROUP1", values(MEMBER_UIDS=[], TOPOLOGY="HUB_SPOKE", HUBS=["NODE_A"]), actor="x")
+    assert members(disk(state), "GROUP1") == ["NODE_A"]
+
+
+def test_hub_missing_from_member_uids_stays_member(tmp_path):
+    state = three_nodes(tmp_path)
+    ops.update(state, "GROUP1", values(MEMBER_UIDS=["NODE_C"], TOPOLOGY="HUB_SPOKE", HUBS=["NODE_A"]), actor="x")
+    assert members(disk(state), "GROUP1") == ["NODE_A", "NODE_C"]
+
+
+def test_unknown_member_is_refused_and_nothing_is_written(state):
+    before = Path(state["config_file_path"]).read_text()
+    with pytest.raises(ops.OpError) as err:
+        ops.update(state, "GROUP1", values(MEMBER_UIDS=["NODE_A", "NOPE"]), actor="x")
+    assert err.value.status == 400
+    assert err.value.fields == {"MEMBER_UIDS": "Declared clients only"}
+    assert Path(state["config_file_path"]).read_text() == before
+
+
+def test_member_uids_dry_run_writes_nothing_and_lists_affected_clients(tmp_path):
+    state = three_nodes(tmp_path)
+    before = Path(state["config_file_path"]).read_text()
+    result = ops.update(state, "GROUP1", values(MEMBER_UIDS=["NODE_A", "NODE_B", "NODE_C"]), actor="x",
+                        dry_run=True)
+    assert Path(state["config_file_path"]).read_text() == before
+    assert "NODE_C" in result["affected_clients"]
+
+
+def test_create_with_member_uids(tmp_path):
+    state = three_nodes(tmp_path)
+    ops.create(state, values(UID="GROUP2", MEMBER_UIDS=["NODE_A", "NODE_C"]), actor="x")
+    assert members(disk(state), "GROUP2") == ["NODE_A", "NODE_C"]
+
+
+def test_adding_members_beyond_max_bandwidth_is_refused(tmp_path):
+    state = three_nodes(tmp_path, MAX_BANDWIDTH="150K")
+    before = Path(state["config_file_path"]).read_text()
+    with pytest.raises(ops.OpError) as err:
+        ops.update(state, "GROUP1", values(MEMBER_UIDS=["NODE_A", "NODE_B", "NODE_C"]), actor="x")
+    assert err.value.status == 409
+    assert Path(state["config_file_path"]).read_text() == before
+
+
+def test_null_member_uids_leaves_membership_unchanged(state):
+    # un champ facultatif sérialisé à null par un script veut dire « non fourni », pas « vider le groupe »
+    ops.update(state, "GROUP1", values(MEMBER_UIDS=None), actor="x")
+    assert members(disk(state), "GROUP1") == ["NODE_A", "NODE_B"]
+
+
+def test_member_uids_does_not_touch_clients_without_a_group_list(tmp_path):
+    cfg = disk_config()
+    cfg["SERVER_CLIENT"].append({"UID": "NODE_C", "IP_ADDRESS": "10.0.0.3"})  # clé facultative absente
+    state = make_state(tmp_path, cfg)
+    result = ops.update(state, "GROUP1", values(MEMBER_UIDS=["NODE_A"]), actor="x", dry_run=True)
+    assert "NODE_C" not in result["affected_clients"]
+
+
+def test_invalid_members_and_hubs_are_reported_together(state):
+    with pytest.raises(ops.OpError) as err:
+        ops.update(state, "GROUP1", values(MEMBER_UIDS=["NOPE"], TOPOLOGY="HUB_SPOKE", HUBS=["GHOST"]), actor="x")
+    assert set(err.value.fields) == {"MEMBER_UIDS", "HUBS"}

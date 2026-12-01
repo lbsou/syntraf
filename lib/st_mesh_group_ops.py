@@ -49,6 +49,7 @@ FIELD_MESSAGES = {
     "DSCP": "An integer between 0 and 63",
     "PACKET_SIZE": "An integer between 16 and 65507 (bytes)",
     "INTERVAL": "An integer between 1 and 60 (seconds)",
+    "MEMBER_UIDS": "Declared clients only",
 }
 
 
@@ -161,6 +162,7 @@ def create(state, values, actor, dry_run=False):
     before = copy.deepcopy(cfg)
     new = {"UID": uid}
     _apply_form(new, values)
+    _apply_members(cfg, uid, values)
     _apply_topology(cfg, new, values)
     cfg.setdefault("MESH_GROUP", []).append(new)  # premier groupe d'un serveur neuf
     _refuse_rate_conflicts(before, cfg, values)
@@ -174,6 +176,7 @@ def update(state, uid, values, actor, dry_run=False):
     g = _require(cfg, uid)
     before = copy.deepcopy(cfg)
     _apply_form(g, values)
+    _apply_members(cfg, uid, values)
     _apply_topology(cfg, g, values)
     _refuse_rate_conflicts(before, cfg, values)
     return dict(_commit(state, cfg, actor, "UPDATE_MESH_GROUP", f"Mesh group '{uid}' updated", dry_run), uid=uid)
@@ -1852,11 +1855,37 @@ def _commit(state, disk_cfg, actor, action, summary, dry_run):
     return dict(result, version=entry["version"])
 
 
+def _apply_members(cfg, group_uid, values):
+    """MEMBER_UIDS du formulaire : appartenance exacte du groupe. Absent, null ou "" = inchangée (un script qui
+    sérialise un champ non renseigné ne vide pas le groupe) ; [] = aucun membre hormis les hubs. Appelée avant
+    _apply_topology, qui rajoute les hubs : un hub reste toujours membre."""
+    raw = values.get("MEMBER_UIDS")
+    if raw is None or raw == "":
+        return
+    wanted = set(_as_list(raw))
+    clients = cfg.get("SERVER_CLIENT", [])
+    if wanted - {c["UID"] for c in clients}:
+        # signalée avec une éventuelle erreur de topologie (_apply_topology n'est pas encore passée)
+        _raise(dict(st_topology.errors(_topology_probe(values), [c["UID"] for c in clients]),
+                    MEMBER_UIDS=FIELD_MESSAGES["MEMBER_UIDS"]))
+    for c in clients:
+        groups = c.get("MESH_GROUP_UID_LIST") or []
+        if c["UID"] in wanted and group_uid not in groups:
+            c["MESH_GROUP_UID_LIST"] = groups + [group_uid]
+        elif c["UID"] not in wanted and group_uid in groups:
+            groups.remove(group_uid)  # liste déjà présente : on ne crée pas la clé chez un client qui ne l'a pas
+
+
+def _topology_probe(values):
+    """Topologie du formulaire (MESH par défaut) et ses hubs, sous la forme lue par st_topology.errors."""
+    topology = str(values.get("TOPOLOGY", "") or "MESH").strip().upper()
+    return {"TOPOLOGY": topology, "HUBS": _as_list(values.get("HUBS")) if topology != "MESH" else []}
+
+
 def _apply_topology(cfg, g, values):
     """Topologie du formulaire (MESH par défaut) ; un hub qui n'est pas encore membre du groupe le rejoint."""
-    topology = str(values.get("TOPOLOGY", "") or "MESH").strip().upper()
-    hubs = _as_list(values.get("HUBS")) if topology != "MESH" else []
-    probe = {"TOPOLOGY": topology, "HUBS": hubs}
+    probe = _topology_probe(values)
+    topology, hubs = probe["TOPOLOGY"], probe["HUBS"]
     _raise(st_topology.errors(probe, [c["UID"] for c in cfg.get("SERVER_CLIENT", [])]))
     if topology == "MESH":
         g.pop("TOPOLOGY", None)
