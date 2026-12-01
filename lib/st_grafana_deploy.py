@@ -6,9 +6,15 @@ VictoriaMetrics de SYNTRAF (uid « syntraf-vm », celle qu'utilisent les tableau
 Réglages (section [GRAFANA] de la configuration, page Grafana de l'interface) : URL, TOKEN (secret), FOLDER,
 DATASOURCE_URL (adresse de VictoriaMetrics vue par Grafana ; par défaut celle de la première base VictoriaMetrics),
 VERIFY_TLS. Bibliothèque standard uniquement.
+
+Grafana installé avec SYNTRAF (paquet hors ligne) : sa source de données et ses tableaux sont provisionnés par des
+fichiers, que l'API ne peut pas modifier. Le déploiement le dit au lieu d'échouer ; le serveur réécrit lui-même ces
+fichiers à son démarrage (refresh_provisioned), et Grafana les relit seul : les tableaux suivent la version de SYNTRAF,
+mise à jour par l'interface comprise.
 """
 import http.client
 import json
+import os
 import re
 import ssl
 import urllib.error
@@ -17,6 +23,8 @@ import urllib.request
 DATASOURCE_UID = "syntraf-vm"
 DATASOURCE_NAME = "SYNTRAF VictoriaMetrics"
 DEFAULT_FOLDER = "SYNTRAF"
+INSTALLED_WITH_SYNTRAF = ("This Grafana was installed with SYNTRAF: its data source and dashboards come from files, "
+                          "and the SYNTRAF server updates the dashboards itself when it starts. Nothing to deploy.")
 
 
 class GrafanaError(Exception):
@@ -77,8 +85,13 @@ class Client:
             raise GrafanaError(f"Grafana answered something unusable: {type(exc).__name__}: {exc}")
         except ValueError as exc:  # adresse que urllib refuse
             raise GrafanaError(f"Grafana address not usable: {exc}")
-        if status in (401, 403):
-            raise GrafanaError("Grafana refused the token or its role (a service account with the Admin role is needed to manage the data source)")
+        if status == 401:
+            raise GrafanaError("Grafana refused the token (unknown, expired or revoked)")
+        if status == 403:  # jeton accepté : rôle insuffisant, objet en lecture seule… Grafana en donne la raison
+            reason = (data or {}).get("message") if isinstance(data, dict) else None
+            raise GrafanaError(f"Grafana refused the request: {reason}" if reason else
+                               "Grafana refused the request (a service account with the Admin role is needed to manage "
+                               "the data source)")
         return status, data
 
 
@@ -103,8 +116,10 @@ def deploy(settings, http=None, dry_run=False, dashboards=None):
         raise GrafanaError("Address of VictoriaMetrics as seen by Grafana missing")
     datasource = {"uid": DATASOURCE_UID, "name": DATASOURCE_NAME, "type": "prometheus", "access": "proxy",
                   "url": ds_url, "isDefault": False, "jsonData": {"timeInterval": "1s", "httpMethod": "POST"}}
-    status, _ = c.call("GET", f"api/datasources/uid/{DATASOURCE_UID}")
+    status, current = c.call("GET", f"api/datasources/uid/{DATASOURCE_UID}")
     exists = status == 200
+    if exists and isinstance(current, dict) and current.get("readOnly"):   # provisionnée par fichier
+        raise GrafanaError(INSTALLED_WITH_SYNTRAF)
     if dry_run:
         result["datasource"] = "would be updated" if exists else "would be created"
     else:
@@ -141,3 +156,46 @@ def deploy(settings, http=None, dry_run=False, dashboards=None):
                     "url": f"{c.base}{(data or {}).get('url', '')}" if status == 200 else ""})
     result["dashboards"] = out
     return result
+
+
+# ------------------------------------------------------------------ Grafana installé avec SYNTRAF (paquet hors ligne)
+
+def provisioned_dir(config_file):
+    """Dossier des tableaux du Grafana installé avec SYNTRAF, lu dans son fichier de provisionnement : l'installateur
+    le met dans le dossier de la configuration (grafana-provisioning/dashboards/syntraf.yml). None sans ce fichier
+    (lab, Grafana externe)."""
+    prov = os.path.join(os.path.dirname(os.path.abspath(config_file)), "grafana-provisioning", "dashboards",
+                        "syntraf.yml")
+    try:
+        with open(prov, encoding="utf-8") as f:
+            match = re.search(r'path:\s*"([^"]+)"', f.read())
+    except OSError:
+        return None
+    return match.group(1) if match else None
+
+
+def refresh_provisioned(config_file, dashboards=None):
+    """Réécrit les fichiers de tableaux du Grafana installé avec SYNTRAF qui diffèrent de ceux de cette version (Grafana
+    relit le dossier seul, toutes les 10 s). Renvoie les noms réécrits ; [] sans Grafana installé ou déjà à jour."""
+    target = provisioned_dir(config_file)
+    if not target or not os.path.isdir(target):   # installé sans Grafana (--no-stack) : rien à créer
+        return []
+    if dashboards is None:
+        from lib import st_grafana_dashboards
+        dashboards = st_grafana_dashboards.all_dashboards()
+    from lib.st_grafana_dashboards import file_bytes
+    written = []
+    for name, dash in dashboards:
+        path, data = os.path.join(target, name), file_bytes(dash)
+        try:
+            with open(path, "rb") as f:
+                if f.read() == data:
+                    continue
+        except OSError:
+            pass
+        tmp = path + ".tmp"   # Grafana ne lit que les *.json : jamais un fichier à moitié écrit
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        written.append(name)
+    return written

@@ -181,6 +181,14 @@ def run():
     if "SERVER" in config:
         from lib import st_lifecycle  # repère « serveur démarré », écrit au premier passage de la surveillance
         st_lifecycle.record("SERVER_STARTED", "server", f"SYNTRAF server {DefaultValues.SYNTRAF_VERSION} started")
+        # Grafana installé avec SYNTRAF : ses tableaux suivent cette version (mise à jour par l'interface comprise)
+        try:
+            from lib import st_grafana_deploy
+            refreshed = st_grafana_deploy.refresh_provisioned(cli_parameters.config_file)
+            if refreshed:
+                log.warning(f"GRAFANA DASHBOARDS UPDATED FOR THIS VERSION: {', '.join(refreshed)}")
+        except Exception as exc:   # jamais au prix du démarrage du serveur
+            log.error(f"GRAFANA DASHBOARDS NOT UPDATED: {type(exc).__name__}: {exc}")
         if "DATABASE" in config:
             for database in config['DATABASE']:
                 from lib.st_db_factory import make_db_connection

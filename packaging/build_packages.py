@@ -292,10 +292,8 @@ def report_versions(versions):
 
 def dashboards():
     """[(nom de fichier, JSON)] : les tableaux de bord de SYNTRAF, tels que les génère le serveur."""
-    import json
     from lib import st_grafana_dashboards
-    return [(n, json.dumps(d, ensure_ascii=False, indent=2).encode("utf-8"))
-            for n, d in st_grafana_dashboards.all_dashboards()]
+    return [(n, st_grafana_dashboards.file_bytes(d)) for n, d in st_grafana_dashboards.all_dashboards()]
 
 
 def _commit_time():

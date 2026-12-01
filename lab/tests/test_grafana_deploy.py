@@ -95,3 +95,85 @@ def test_the_datasource_url_defaults_to_the_first_victoriametrics_database():
                             "DB_SERVER_USE_SSL": False}]}
     assert gd.default_datasource_url(config) == "http://10.1.2.3:8428"
     assert gd.default_datasource_url({}) == ""
+
+
+# --- refus de Grafana : la vraie raison, pas toujours « jeton ou rôle »
+
+def test_a_rejected_token_is_not_blamed_on_the_role():
+    with pytest.raises(gd.GrafanaError) as err:
+        gd.deploy(dict(SETTINGS, TOKEN="bad"), http=FakeGrafana())
+    assert str(err.value) == "Grafana refused the token (unknown, expired or revoked)"
+
+
+class RoleTooLow(FakeGrafana):
+    """Jeton accepté, rôle Editor : Grafana refuse l'écriture de la source de données (403) et dit pourquoi."""
+
+    def __call__(self, method, url, headers, body):
+        if method != "GET" and "api/datasources" in url:
+            self.calls.append((method, url))
+            return 403, {"message": "You'll need additional permissions to perform this action. "
+                                    "Permissions needed: datasources:create"}
+        return super().__call__(method, url, headers, body)
+
+
+def test_a_refused_request_gives_the_reason_grafana_gave():
+    with pytest.raises(gd.GrafanaError) as err:
+        gd.deploy(SETTINGS, http=RoleTooLow())
+    assert str(err.value) == ("Grafana refused the request: You'll need additional permissions to perform this action. "
+                              "Permissions needed: datasources:create")
+
+
+# --- Grafana installé avec SYNTRAF (paquet hors ligne) : source et tableaux provisionnés par fichiers
+
+class InstalledWithSyntraf(FakeGrafana):
+    def __init__(self):
+        super().__init__(existing_ds=True, existing_folder=True)
+        self.ds["syntraf-vm"]["readOnly"] = True
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_grafana_installed_with_syntraf_is_not_written_to_and_says_why(dry_run):
+    g = InstalledWithSyntraf()
+    with pytest.raises(gd.GrafanaError) as err:
+        gd.deploy(SETTINGS, http=g, dry_run=dry_run)
+    assert str(err.value) == gd.INSTALLED_WITH_SYNTRAF
+    assert all(m == "GET" for m, _ in g.calls)
+
+
+def installed(tmp_path, dashboards_dir=True):
+    """Disposition du paquet hors ligne : config.toml et grafana-provisioning/ dans le même dossier."""
+    conf = tmp_path / "etc"
+    (conf / "grafana-provisioning" / "dashboards").mkdir(parents=True)
+    target = tmp_path / "opt" / "grafana-dashboards"
+    if dashboards_dir:
+        target.mkdir(parents=True)
+    (conf / "grafana-provisioning" / "dashboards" / "syntraf.yml").write_text(
+        "apiVersion: 1\nproviders:\n  - name: syntraf\n    folder: SYNTRAF\n    type: file\n"
+        f'    options: {{path: "{target.as_posix()}"}}\n', encoding="utf-8")
+    (conf / "config.toml").write_text("", encoding="utf-8")
+    return conf / "config.toml", target
+
+
+def test_the_server_rewrites_the_dashboards_of_the_grafana_installed_with_it(tmp_path):
+    from lib import st_grafana_dashboards as sd
+    config_file, target = installed(tmp_path)
+    (target / "syntraf.json").write_text('{"title": "ancienne version"}', encoding="utf-8")
+    written = gd.refresh_provisioned(str(config_file))
+    names = [n for n, _ in sd.all_dashboards()]
+    assert sorted(written) == sorted(names)
+    for name, dash in sd.all_dashboards():
+        assert (target / name).read_bytes() == sd.file_bytes(dash), name
+    assert not [p for p in target.iterdir() if not p.name.endswith(".json")]   # pas de fichier temporaire laissé
+    assert gd.refresh_provisioned(str(config_file)) == []                      # déjà à jour : rien réécrit
+
+
+def test_without_a_grafana_installed_with_syntraf_nothing_is_written(tmp_path):
+    (tmp_path / "config.toml").write_text("", encoding="utf-8")
+    assert gd.refresh_provisioned(str(tmp_path / "config.toml")) == []          # lab, Grafana externe
+    config_file, target = installed(tmp_path / "b", dashboards_dir=False)
+    assert gd.refresh_provisioned(str(config_file)) == [] and not target.exists()   # Grafana non installé (--no-stack)
+
+
+def test_the_packages_and_the_server_write_the_same_bytes():
+    src = (Path(__file__).resolve().parents[2] / "packaging" / "build_packages.py").read_text(encoding="utf-8")
+    assert "st_grafana_dashboards.file_bytes(" in src

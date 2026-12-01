@@ -124,7 +124,10 @@ validate a QoS class (DSCP) end to end, check a satellite or LTE link.</p>
 installs VictoriaMetrics (listening on 127.0.0.1:8428 only, 12 months of retention by default) and Grafana (port
 3000), already bound together: SYNTRAF writes its measurements to that VictoriaMetrics, which also scrapes
 <code>/metrics</code>, and Grafana is provisioned with the data source and the SYNTRAF dashboards (folder SYNTRAF,
-« Vue d'ensemble » as the home page). <code>--no-stack</code> / <code>-NoStack</code> skips them if you have your
+« Vue d'ensemble » as the home page). These dashboards are files: the SYNTRAF server rewrites them for its version
+when it starts, so they follow an update made from the Updates page too (Grafana reads them again within seconds).
+The Grafana page's <em>Deploy</em> is for a Grafana of your own: on this one, the data source and the dashboards are
+read-only through the Grafana API. <code>--no-stack</code> / <code>-NoStack</code> skips them if you have your
 own. The install script creates the services and writes the configuration; run it again with a newer package to
 update (configuration, data, measurements and Grafana settings are kept).</p>
 <table>

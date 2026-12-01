@@ -688,3 +688,9 @@ def all_dashboards():
             ("syntraf-quality.json", quality_dashboard()), ("syntraf-tcp.json", tcp_dashboard()),
             ("syntraf-hubs.json", hubs_dashboard()), ("syntraf-correlation.json", correlation_dashboard()),
             ("syntraf-health.json", health_dashboard())]
+
+
+def file_bytes(dash):
+    """Contenu d'un fichier de tableau de bord, tel que l'écrivent les paquets d'installation et le serveur (le Grafana
+    installé avec SYNTRAF lit ces fichiers) : mêmes octets des deux côtés, pas de réécriture inutile au démarrage."""
+    return json.dumps(dash, ensure_ascii=False, indent=2).encode("utf-8")
