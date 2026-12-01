@@ -26,6 +26,20 @@ def test_loss_curves_are_red():
         assert p["fieldConfig"]["defaults"].get("color") == RED, p["title"]
 
 
+def test_loss_curves_scale_to_the_losses_so_small_ones_show():
+    # une échelle linéaire figée à 100 % écrase une perte de 2 % sur la ligne zéro, et une échelle automatique aussi dès
+    # qu'un seul pic à 100 % (coupure, redémarrage) passe dans la période : échelle symlog, linéaire de 0 à 1 % puis
+    # logarithmique jusqu'à 100 %
+    loss = [p for _, dash in bd.all_dashboards() for p in dash["panels"]
+            if p["type"] == "timeseries" and p["fieldConfig"]["defaults"]["unit"] == "percent" and is_loss(p)]
+    assert len(loss) >= 3
+    for p in loss:
+        defaults = p["fieldConfig"]["defaults"]
+        assert "max" not in defaults and defaults.get("min") == 0, p["title"]
+        assert defaults["custom"].get("axisSoftMax") == 1, p["title"]
+        assert defaults["custom"].get("scaleDistribution") == {"type": "symlog", "log": 10, "linearThreshold": 1}, p["title"]
+
+
 def test_other_curves_keep_their_colors():
     for p in panels():
         if not is_loss(p):

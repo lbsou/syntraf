@@ -957,10 +957,15 @@
             "lineWidth": 1,
             "fillOpacity": 10,
             "spanNulls": false,
-            "showPoints": "never"
+            "showPoints": "never",
+            "axisSoftMax": 1,
+            "scaleDistribution": {
+              "type": "symlog",
+              "log": 10,
+              "linearThreshold": 1
+            }
           },
           "min": 0,
-          "max": 100,
           "color": {
             "mode": "shades",
             "fixedColor": "red"

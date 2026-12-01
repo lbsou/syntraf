@@ -82,6 +82,12 @@ def steps(*pairs):
 LOSS_STEPS = steps(("green", None), ("yellow", 1), ("orange", 5), ("red", 20))
 # Courbes de pertes : en rouge (nuances distinctes par flux, pour les reconnaître dans la légende)
 LOSS_COLOR = {"color": {"mode": "shades", "fixedColor": "red"}}
+# Courbes de pertes en % : échelle symlog, linéaire de 0 à 1 % puis logarithmique, qui suit les données (au moins de
+# 0 à 1 %). Linéaire et figée à 100 %, elle écrasait une perte de 2 % sur la ligne zéro ; linéaire et automatique, il
+# suffisait d'un pic à 100 % (coupure, redémarrage) dans la période pour l'écraser de nouveau.
+LOSS_AXIS = {"min": 0, "custom": {"axisSoftMax": 1,
+                                  "scaleDistribution": {"type": "symlog", "log": 10, "linearThreshold": 1}},
+             **LOSS_COLOR}
 SILENCE_STEPS = steps(("green", None), ("orange", 5), ("red", 15))
 JITTER_STEPS = steps(("green", None), ("yellow", 1), ("orange", 5), ("red", 30))
 BITRATE_STEPS = steps(("red", None), ("orange", 50), ("green", 90))
@@ -217,6 +223,8 @@ def timeseries(pid, title, expr, unit, x, y, extra=None, legend=LEG, w=12):
                                 "calcs": ["mean", "max", "lastNotNull"]},
                      "tooltip": {"mode": "multi", "sort": "desc"}}}
     if extra:
+        extra = dict(extra)
+        p["fieldConfig"]["defaults"]["custom"].update(extra.pop("custom", {}))   # fusionné, pas remplacé
         p["fieldConfig"]["defaults"].update(extra)
     return p
 
@@ -302,7 +310,7 @@ def series_dashboard():
                          "rapporte plus)." + EMPTY_CELLS),
         ]),
         ("Évolution", [
-            timeseries(2, "Pertes", f"SYNTRAF_RX_PCT_LOSS{{{SEL}}}", "percent", 0, 0, {"min": 0, "max": 100, **LOSS_COLOR}),
+            timeseries(2, "Pertes", f"SYNTRAF_RX_PCT_LOSS{{{SEL}}}", "percent", 0, 0, LOSS_AXIS),
             bitrate,
             timeseries(4, "Gigue", f"SYNTRAF_RX_JITTER{{{SEL}}}", "ms", 0, 0),
             timeseries(5, "Paquets perdus par intervalle", f"SYNTRAF_RX_PACKET_LOSS{{{SEL}}}", "none", 0, 0, LOSS_COLOR),
@@ -421,7 +429,7 @@ def hubs_dashboard():
                    corner=spoke, nat=False),
             timeseries(6, "Pertes moyennes vers chaque hub",
                        f"avg by (MESH_GROUP, SERVER) ({only_expected(f'SYNTRAF_RX_PCT_LOSS{{{SEL}}}', spoke_to_hub)})",
-                       "percent", 0, 0, {"min": 0, "max": 100, **LOSS_COLOR}, legend="{{MESH_GROUP}} · hub {{SERVER}}"),
+                       "percent", 0, 0, LOSS_AXIS, legend="{{MESH_GROUP}} · hub {{SERVER}}"),
         ]),
         ("Hubs → spokes · 30 s", [
             matrix(2, "Pertes", current(loss, "30s", hub_to_spoke), "percent", 1, LOSS_STEPS, 0, 0,
@@ -542,7 +550,7 @@ def quality_dashboard():
             matrix(6, "RTT · 1 min", current(symmetric(rtt), "1m"), "ms", 1, RTT_STEPS, 0, 0, rtt_help),
             timeseries(7, "RTT par paire", rtt, "ms", 0, 0, {"min": 0}),
             timeseries(8, "Échos perdus", f"avg_over_time(SYNTRAF_LATENCY_LOSS_PCT{{{SEL}}}[1m])", "percent", 0, 0,
-                       {"min": 0, "max": 100, **LOSS_COLOR}, w=24),
+                       LOSS_AXIS, w=24),
         ]),
         ("Rafales de pertes · 15 min", [
             matrix(3, "Ratio de rafale", burst("BURST_RATIO"), "none", 1, BURST_RATIO_STEPS, 0, 0, burst_help),

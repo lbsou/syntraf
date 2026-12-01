@@ -697,7 +697,9 @@ neither can reach the other, so the pair is never measured (the server publishes
 <code>SYNTRAF_FLOW_NAT_PAIR</code>, next to the expected flows).</p>
 <ul>
   <li><strong>1 · Overview</strong>: loss and silence now (matrices), loss, bitrate (with the expected bitrate
-    dashed), jitter and lost packets over time, and the latest TCP tests;</li>
+    dashed), jitter and lost packets over time, and the latest TCP tests. Loss curves (here, toward each hub and for
+    lost echoes) use a symlog scale, linear from 0 to 1 % then logarithmic: a 2 % loss stays visible next to a
+    100 % outage in the same period;</li>
   <li><strong>2 · Matrices</strong>: loss, silence, jitter, bitrate now; average loss and lost packets over the
     displayed range;</li>
   <li><strong>3 · Voice quality &amp; latency</strong> and <strong>6 · Correlations</strong>: see below;</li>
