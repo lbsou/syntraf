@@ -43,14 +43,10 @@
             <fieldset class="mb-3" id="mg_members_box" data-field="MEMBER_UIDS">
                 <legend class="form-label fs-6">Members</legend>
                 <div class="d-flex flex-wrap align-items-center gap-3 mb-1">
-                    <span id="mg_members_count" class="small" aria-live="polite"></span>
-                    <div class="form-check form-switch mb-0">
-                        <input class="form-check-input" type="checkbox" id="mg_members_only">
-                        <label class="form-check-label small" for="mg_members_only">Members only</label>
-                    </div>
+                    <span id="mg_members_count" class="small mg-members-count" aria-live="polite"></span>
+                    <button type="button" class="btn btn-sm btn-outline-light" id="mg_members_edit"><i class="fas fa-users me-1"></i>Choose members…</button>
                 </div>
-                <table id="mg_members" class="table table-sm"></table>
-                <div class="form-text">Search by name: the header box checks or unchecks every probe the search shows. Hubs are always members.</div>
+                <div id="mg_members_list" class="small"></div>
                 <div class="invalid-feedback d-block" data-feedback="MEMBER_UIDS"></div>
             </fieldset>
             <fieldset class="mb-3">
@@ -142,6 +138,31 @@
             <button type="button" class="btn btn-success" id="btn_apply" hidden>Apply</button>
         </div>
       </form>
+    </div>
+  </div>
+</div>
+
+<!-- Choix des membres : fenêtre ouverte par-dessus celle du groupe, hors de son formulaire (Entrée dans la recherche
+     ne l'envoie pas). Annuler ou Échap rend la sélection d'avant l'ouverture. -->
+<div class="modal fade" id="modal_members" tabindex="-1" aria-labelledby="modal_members_title" aria-hidden="true" data-bs-backdrop="static">
+  <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title" id="modal_members_title">Choose members</h5></div>
+      <div class="modal-body">
+        <div class="d-flex flex-wrap align-items-center gap-3 mb-1">
+            <span class="small mg-members-count" aria-live="polite"></span>
+            <div class="form-check form-switch mb-0">
+                <input class="form-check-input" type="checkbox" id="mg_members_only">
+                <label class="form-check-label small" for="mg_members_only">Members only</label>
+            </div>
+        </div>
+        <table id="mg_members" class="table table-sm"></table>
+        <div class="form-text">Search by name: the header box checks or unchecks every probe the search shows. Hubs are always members.</div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="mg_members_cancel" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="mg_members_ok">OK</button>
+      </div>
     </div>
   </div>
 </div>
@@ -261,12 +282,12 @@ function syncTopology() {
     const t = topoValue();
     document.getElementById("mg_hubs").hidden = t === "MESH";
     document.getElementById("mg_hub2_wrap").hidden = t !== "DUAL_HUB";
-    hubsChanged();
+    membersChanged();
 }
 document.querySelectorAll('input[name="mg_topology"]').forEach(r => r.addEventListener("change", syncTopology));
 
-// ---- Membres : liste filtrable par nom. L'ensemble « selected » fait foi ; la table l'affiche et le met à jour.
-// Pas de pagination : la case d'en-tête coche alors toutes les lignes que la recherche montre, pas une seule page.
+// ---- Membres : choisis dans une fenêtre à part (liste filtrable par nom) ; la fenêtre du groupe en montre le résumé.
+// L'ensemble « selected » fait foi ; la table l'affiche et le met à jour. Pas de pagination : la case d'en-tête coche alors toutes les lignes que la recherche montre, pas une seule page.
 const $members = $("#mg_members");
 let clientRows = [];             // clients déclarés (GET /api/v1/config/clients)
 let initialMembers = new Set();  // membres à l'ouverture de la fenêtre (aucun pour une création)
@@ -278,11 +299,23 @@ function membersChanged() {
     const now = new Set(selectedMembers());
     const added = [...now].filter(u => !initialMembers.has(u)).length;
     const removed = [...initialMembers].filter(u => !now.has(u)).length;
-    document.getElementById("mg_members_count").textContent =
-        `${now.size} of ${clientRows.length} probes selected · +${added} / −${removed}`;
-    // « Membres seulement » suit la sélection : une sonde décochée quitte la liste, comme au changement de hub
+    const text = `${now.size} of ${clientRows.length} probes selected · +${added} / −${removed}`;
+    document.querySelectorAll(".mg-members-count").forEach(el => { el.textContent = text; });
+    // « Membres seulement » suit la sélection : une sonde décochée quitte la liste
     if (document.getElementById("mg_members_only").checked) applyMembersOnly();
+    renderMembersSummary();
     renderTopologySummary();
+}
+
+// Résumé dans la fenêtre du groupe : les premiers membres par nom (hubs en bleu), puis le nombre des autres
+const SUMMARY_MAX = 20;
+function renderMembersSummary() {
+    const members = selectedMembers(), hubs = new Set(topologyBody().HUBS);
+    const box = document.getElementById("mg_members_list");
+    if (!members.length) { box.innerHTML = '<span class="text-white-50">No member yet.</span>'; return; }
+    box.innerHTML = members.slice(0, SUMMARY_MAX)
+        .map(u => `<span class="badge ${hubs.has(u) ? "bg-primary" : "bg-secondary"} me-1">${st.esc(u)}</span>`).join("")
+        + (members.length > SUMMARY_MAX ? `<span class="text-white-50">+ ${members.length - SUMMARY_MAX} more</span>` : "");
 }
 
 function memberNotes(row) {
@@ -306,7 +339,7 @@ function renderMembersTable() {
     $members.bootstrapTable("destroy").bootstrapTable({
         data: rows, search: true, searchText: searchText, showSearchClearButton: true, searchAlign: "left",
         // hauteur fixe (défilement) pour une longue liste seulement : quelques sondes ne laissent pas de bande vide
-        height: rows.length > 8 ? 300 : undefined,
+        height: rows.length > 10 ? 420 : undefined,
         clickToSelect: true, idField: "UID", uniqueId: "UID", maintainMetaData: true,
         formatNoMatches: () => document.getElementById("mg_members_only").checked
             ? "No member selected yet." : "No probe matches the search.",
@@ -338,18 +371,32 @@ $members.on("check-all.bs.table uncheck-all.bs.table", e => {
     membersChanged();
 });
 document.getElementById("mg_members_only").addEventListener("change", applyMembersOnly);
-// Entrée dans la recherche filtre la liste : elle n'envoie pas le formulaire (aperçu) qui contient la table
-document.getElementById("mg_members_box").addEventListener("keydown", e => {
-    if (e.key === "Enter" && e.target.matches(".search input")) e.preventDefault();
+
+// Fenêtre des membres : la liste est redessinée à chaque ouverture (hubs verrouillés selon le choix du moment).
+const membersModalEl = document.getElementById("modal_members");
+const membersModal = new bootstrap.Modal(membersModalEl);
+let pickerSnapshot = null;   // sélection à l'ouverture ; null une fois validée par OK
+
+document.getElementById("mg_members_edit").addEventListener("click", () => {
+    pickerSnapshot = new Set(selected);
+    renderMembersTable();
+    membersModal.show();
 });
 // la table est dessinée pendant que la fenêtre est cachée : recalculer sa hauteur une fois affichée
-document.getElementById("modal_form").addEventListener("shown.bs.modal", () => $members.bootstrapTable("resetView"));
-
-// Un hub est toujours membre : sa case est verrouillée et suit le choix des hubs
-function hubsChanged() {
-    if (clientRows.length) renderMembersTable();
-    membersChanged();
-}
+membersModalEl.addEventListener("shown.bs.modal", () => {
+    $members.bootstrapTable("resetView");
+    const search = membersModalEl.querySelector(".search input");
+    if (search) search.focus();
+});
+document.getElementById("mg_members_ok").addEventListener("click", () => {
+    pickerSnapshot = null;
+    st.hideModal(membersModalEl);
+});
+// Annuler, Échap : la sélection revient à celle de l'ouverture
+membersModalEl.addEventListener("hidden.bs.modal", () => {
+    if (pickerSnapshot) { selected = pickerSnapshot; pickerSnapshot = null; membersChanged(); }
+    document.getElementById("mg_members_edit").focus();
+});
 
 // ---- Résumé : connexions et bande passante par nœud (mêmes formules que lib/st_topology.py)
 const HUB_COUNT = {MESH: 0, HUB_SPOKE: 1, DUAL_HUB: 2};
@@ -429,7 +476,7 @@ function unmeasuredWarning(t, hubs) {
         <p class="small text-white-50 mb-0">Choose a reachable probe as the hub, or open the inbound ports of one probe of each pair.</p>`;
 }
 ["mg_bandwidth_unit", "mg_profile"].forEach(id => document.getElementById(id).addEventListener("change", renderTopologySummary));
-["mg_hub1", "mg_hub2"].forEach(id => document.getElementById(id).addEventListener("change", hubsChanged));
+["mg_hub1", "mg_hub2"].forEach(id => document.getElementById(id).addEventListener("change", membersChanged));
 document.getElementById("mg_bandwidth").addEventListener("input", renderTopologySummary);
 
 async function fillTopology(group) {
@@ -451,7 +498,7 @@ async function fillTopology(group) {
     const hubs = group && group.HUBS ? group.HUBS : [];
     document.getElementById("mg_hub1").value = hubs[0] || "";
     document.getElementById("mg_hub2").value = hubs[1] || "";
-    syncTopology();   // dessine aussi la liste des membres (hubsChanged)
+    syncTopology();   // met aussi à jour le résumé des membres (membersChanged)
 }
 
 function topologyBody() {

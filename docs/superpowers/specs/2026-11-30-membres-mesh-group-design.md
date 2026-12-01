@@ -46,6 +46,9 @@ Membres : 12 sur 340 · +3 / −1     [ Rechercher : mtl______ ]  [x] Membres se
 [🔒] MTL-HUB        hub             connecté
                      ‹ 1 2 3 ›
 ```
+- Révision du 2026-12-01 (demande de l'utilisateur) : la liste est dans une **fenêtre à part**, ouverte par-dessus
+  celle du groupe par « Choisir les membres… ». La fenêtre du groupe garde le compteur et les 20 premiers membres
+  (badges, hubs en bleu, puis « + N autres »). OK garde le choix ; Annuler ou Échap rend la sélection de l'ouverture.
 - Recherche : contient, sans casse, sur le nom (et la description si gratuit avec `bootstrap-table`).
 - La sélection survit à la recherche et à la pagination ; la case d'en-tête coche ou décoche les lignes filtrées.
 - Membres actuels triés en premier à l'ouverture ; bascule « Membres seulement ».

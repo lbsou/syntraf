@@ -1324,5 +1324,9 @@
  "Search by name: the header box checks or unchecks every probe the search shows. Hubs are always members.": "Recherchez par nom : la case d'en-tête coche ou décoche toutes les sondes que la recherche affiche. Les hubs sont toujours membres.",
  "{0} member(s): select at least two members to create flows.": "{0} membre(s) : choisissez au moins deux membres pour créer des flux.",
  "{0} of {1} probes selected · +{2} / −{3}": "{0} sondes choisies sur {1} · +{2} / −{3}",
- "No member selected yet.": "Aucun membre choisi pour l'instant."
+ "No member selected yet.": "Aucun membre choisi pour l'instant.",
+ "Choose members…": "Choisir les membres…",
+ "Choose members": "Choisir les membres",
+ "No member yet.": "Aucun membre pour l'instant.",
+ "+ {0} more": "+ {0} autres"
 }

@@ -368,11 +368,13 @@ Duplicate, Enable/Disable, Delete (only when no client uses it).</p>
 <figure><img src="img/topology.png" alt="Topology choice"><figcaption>Choosing a topology: each card gives its flow
 count; the table gives connections, iperf3 processes and outgoing bandwidth per role.</figcaption></figure>
 <ul>
-  <li><strong>Members</strong>: the list of declared clients, current members first. Type part of a name in its
-    search box to narrow it down; the header box then checks or unchecks every client the search shows, the others
-    keep their state. <em>Members only</em> shows the selection; the counter gives the clients added and removed.
-    Hubs are always members (their box is locked). The topology table below follows the selection, and the preview
-    lists the clients the change affects. Membership can still be set per client on the Clients page.</li>
+  <li><strong>Members</strong>: the window shows the counter (clients added and removed) and the first members by
+    name; <em>Choose members…</em> opens the list of declared clients in a window of its own, current members first.
+    Type part of a name in its search box to narrow it down; the header box then checks or unchecks every client the
+    search shows, the others keep their state. <em>Members only</em> shows the selection. <em>OK</em> keeps the
+    choice, <em>Cancel</em> or Esc restores the selection it opened with. Hubs are always members (their box is
+    locked). The topology table follows the selection, and the preview lists the clients the change affects.
+    Membership can still be set per client on the Clients page.</li>
   <li><strong>Topology</strong>: full mesh, hub &amp; spoke, or dual hub (see <a href="#topologies">Topologies</a>).
     A hub that is not yet a member joins the group.</li>
   <li><strong>Profile</strong>: when a group uses a profile, the values the profile sets are greyed and cannot be
