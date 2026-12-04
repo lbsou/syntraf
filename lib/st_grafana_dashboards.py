@@ -96,32 +96,44 @@ BITRATE_STEPS = steps(("red", None), ("orange", 50), ("green", 90))
 # ---------------------------------------------------------------------------
 # Flux attendus
 # ---------------------------------------------------------------------------
-def expected(roles=""):
+# Flux attendus par sorte de mesure (lib/st_flow_catalog.py) : UDP = "0" marque un sens qui ne garde que l'echo,
+# ECHO = "0" une paire sans echo (flux désactivés) ; une série plus ancienne, sans ces étiquettes, compte pour les deux.
+KIND = {"udp": ',UDP!="0"', "echo": ',ECHO!="0"'}
+
+
+def expected(roles="", kind="udp"):
     """Flux attendus, éventuellement filtrés par rôle : ceux de la dernière publication du serveur seulement.
 
     Le serveur publie l'ensemble des flux d'un coup (même horodatage), toutes les 30 s et après chaque changement.
     Une fenêtre seule (90 s) garderait « attendus » pendant 90 s les flux qu'un changement vient de retirer :
     ils apparaîtraient « no data », précisément la fausse alerte à éviter.
     """
-    extra = f",{roles}" if roles else ""
+    extra = (f",{roles}" if roles else "") + KIND[kind]
     metric = f"SYNTRAF_FLOW_EXPECTED{{{SEL}{extra}}}"
     last = f"tlast_over_time({metric}[90s])"
-    return f"(last_over_time({metric}[90s]) and on({KEYS}) ({last} >= scalar(max({last})) - 5))"
+    # Dernière publication : prise sur TOUTES les séries (sans filtre de sorte, de rôle ni de sélection), sinon un filtre
+    # qui ne garde rien de la dernière publication (ECHO = "0" partout) retomberait sur l'ancienne publication.
+    # `and` sur toutes les étiquettes (pas on(KEYS)) : une ancienne série du même flux mais d'autres étiquettes (ECHO /
+    # UDP qui apparaît ou disparaît) ne passe pas, donc pas de doublon après label_keep (HTTP 422). Horodatage EXACT :
+    # tous les points d'une publication portent le même ; deux publications à moins d'une seconde (publication forcée
+    # pendant une autre) ne se mélangent pas.
+    newest = "scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))"
+    return f"(last_over_time({metric}[90s]) and ({last} >= {newest}))"
 
 
-def only_expected(expr, roles=""):
+def only_expected(expr, roles="", kind="udp"):
     """Les séries de expr qui correspondent à un flux attendu."""
-    return f"(({expr}) and on({KEYS}) {expected(roles)})"
+    return f"(({expr}) and on({KEYS}) {expected(roles, kind)})"
 
 
-def current(expr, window, roles=""):
+def current(expr, window, roles="", kind="udp"):
     """État actuel : les flux attendus, et « no data » (-1) pour ceux qui n'ont rien envoyé dans la fenêtre.
 
     La partie « no data » exclut exactement les flux de la partie mesurée (même expression) : les deux ne peuvent
     pas se recouvrir, donc pas de série en double (VictoriaMetrics refuserait la requête, HTTP 422).
     """
-    measured = f'label_keep({only_expected(expr, roles)}, "MESH_GROUP", "CLIENT", "SERVER", "UID")'
-    missing = (f'(label_keep({expected(roles)}, "MESH_GROUP", "CLIENT", "SERVER", "UID") * 0 + {NO_DATA}) '
+    measured = f'label_keep({only_expected(expr, roles, kind)}, "MESH_GROUP", "CLIENT", "SERVER", "UID")'
+    missing = (f'(label_keep({expected(roles, kind)}, "MESH_GROUP", "CLIENT", "SERVER", "UID") * 0 + {NO_DATA}) '
                f"unless on({KEYS}) {measured}")
     return f"({measured} or {missing})"
 
@@ -314,6 +326,8 @@ def series_dashboard():
             bitrate,
             timeseries(4, "Gigue", f"SYNTRAF_RX_JITTER{{{SEL}}}", "ms", 0, 0),
             timeseries(5, "Paquets perdus par intervalle", f"SYNTRAF_RX_PACKET_LOSS{{{SEL}}}", "none", 0, 0, LOSS_COLOR),
+            timeseries(6, "Paquets hors d'ordre par intervalle", f"SYNTRAF_RX_PACKET_OUT_OF_ORDER{{{SEL}}}", "none",
+                       0, 0),
         ]),
         # Une perte s'explique parfois par le poste et non par le réseau : charge de la source et de la destination
         ("Charge des postes source et destination", host_panels("$client|$server")),
@@ -340,11 +354,13 @@ def nat_pairs(row, column):
 
 
 def matrix(pid, title, expr, unit, decimals, thresholds, x, y, description="", row="CLIENT", column="SERVER",
-           corner="De ↓  Vers →", w=12, h=10, nat=None):
+           corner="De ↓  Vers →", w=12, h=10, nat=None, nat_unless=None):
     if nat is None:  # matrices sonde × sonde ; pas les hubs (spokes × hubs) ni les corrélations (flux × flux)
         nat = (row, column) in (("CLIENT", "SERVER"), ("SRC", "DST"))
     if nat:
-        expr = f"(({expr}) or ({nat_pairs(row, column)} unless on({row}, {column}) ({expr})))"
+        # nat_unless : ce qui exclut le repli (par défaut, la valeur elle-même ; RTT TCP : le débit du même test, sinon
+        # la case vide d'un test sans RTT deviendrait « NAT ↔ NAT »)
+        expr = f"(({expr}) or ({nat_pairs(row, column)} unless on({row}, {column}) ({nat_unless or expr})))"
         description = (description + NAT_NOTE).strip()
     return {
         "id": pid, "type": "table", "title": title, "description": description, "datasource": DS,
@@ -520,8 +536,22 @@ def quality_dashboard():
     rtt = f"avg_over_time(SYNTRAF_LATENCY_RTT_MS{{{SEL}}}[1m])"
     order_help = ("Par flux (émetteur en ligne, récepteur en colonne), mesuré par l'écho de latence : 10 paquets "
                   "espacés de 20 ms comme la voix, avec le DSCP du mesh group. Réordonné : arrivé après un paquet "
-                  "envoyé plus tard (RFC 4737). Dupliqué : reçu deux fois. iperf3 ne publie ni l'un ni l'autre "
-                  "pendant un test continu (seulement dans son résumé de fin).")
+                  "envoyé plus tard (RFC 4737). Dupliqué : reçu deux fois. Pour le flux UDP mesuré lui-même, voir la "
+                  "matrice Hors d'ordre UDP.")
+    ooo_help = ("Par flux (émetteur en ligne, récepteur en colonne), sur le flux UDP mesuré par iperf3 : part des "
+                "paquets arrivés après un paquet envoyé plus tard, ou dupliqués (iperf3 compte aussi un paquet reçu "
+                "deux fois), moyenne sur 1 min ; pire des mesh groups de la paire. Publié à chaque intervalle par "
+                "iperf3v 3.22.1-v4 ou plus récent ; case vide : binaire iperf3 plus ancien sur la sonde qui reçoit. "
+                "Les matrices Réordonnés et Dupliqués (écho) séparent les deux, sur 10 échos espacés de 20 ms.")
+    pmtu_help = ("Par sens (émetteur en ligne, récepteur en colonne) : plus grand paquet IP qui traverse le chemin "
+                 "sans être fragmenté, sondé toutes les 10 min par l'écho (bit « ne pas fragmenter », 576 à 1500 "
+                 "octets). Vert : 1500 ; orange : moins (tunnel, PPPoE, VPN sur le chemin) ; rouge : moins de 1280. "
+                 "Une alerte signale une baisse, et une autre les flux fragmentés quand la MTU est plus petite que "
+                 "les paquets du mesh group (PACKET_SIZE + 28). Sens retour d'une paire NAT : mesuré par les "
+                 "réponses, il ne peut pas dépasser l'aller ; quand il l'atteint, la valeur est une borne basse (la "
+                 "vraie MTU peut être plus grande ; la carte en direct l'affiche avec « ≥ », cette matrice ne le peut "
+                 "pas). Pire des mesh groups de la paire. Vide : sonde plus ancienne, ou écho désactivé.")
+    pmtu_sel = 'MESH_GROUP=~"$mesh_group",SRC=~"$client",DST=~"$server"'
     rtt_help = ("Aller-retour entre les deux sondes (TWAMP-Light, 10 échos par intervalle, avec le DSCP du mesh "
                 "group), le même dans les deux sens. Une sonde derrière un NAT mesure toujours elle-même. Sert au MOS "
                 "(latence d'un sens = RTT / 2). Rouge : au-delà de 300 ms (150 ms dans un sens, G.114).")
@@ -547,7 +577,7 @@ def quality_dashboard():
             timeseries(2, "MOS par flux", mos, "none", 0, 0, {"min": 1, "max": 4.5}),
         ]),
         ("Latence", [
-            matrix(6, "RTT · 1 min", current(symmetric(rtt), "1m"), "ms", 1, RTT_STEPS, 0, 0, rtt_help),
+            matrix(6, "RTT · 1 min", current(symmetric(rtt), "1m", kind="echo"), "ms", 1, RTT_STEPS, 0, 0, rtt_help),
             timeseries(7, "RTT par paire", rtt, "ms", 0, 0, {"min": 0}),
             timeseries(8, "Échos perdus", f"avg_over_time(SYNTRAF_LATENCY_LOSS_PCT{{{SEL}}}[1m])", "percent", 0, 0,
                        LOSS_AXIS, w=24),
@@ -564,15 +594,29 @@ def quality_dashboard():
             dscp_matrix(),
         ]),
         ("Ordre des paquets", [
-            matrix(9, "Réordonnés · 1 min", reorder, "percent", 1, REORDER_STEPS, 0, 0, order_help),
+            matrix(12, "Hors d'ordre UDP · 1 min",
+                   "max by (CLIENT, SERVER) "
+                   f"({only_expected(f'avg_over_time(SYNTRAF_RX_PCT_OUT_OF_ORDER{{{SEL}}}[1m])')})", "percent", 1,
+                   REORDER_STEPS, 0, 0, ooo_help),
+            matrix(9, "Réordonnés (écho) · 1 min", reorder, "percent", 1, REORDER_STEPS, 0, 0, order_help),
             matrix(10, "Dupliqués · 15 min", per_flow("DUP", "sum_over_time"), "none", 0, DUP_STEPS, 0, 0, order_help),
+        ]),
+        ("MTU du chemin", [
+            matrix(13, "MTU du chemin · 30 min",
+                   f"min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{{{pmtu_sel}}}[30m]))", "none", 0,
+                   steps(("red", None), ("orange", 1280), ("green", 1500)), 0, 0, pmtu_help, row="SRC", column="DST"),
+            timeseries(14, "MTU du chemin par sens", f"min by (SRC, DST) (SYNTRAF_PMTU_BYTES{{{pmtu_sel}}})", "none",
+                       0, 0, {"min": 0}),
         ]),
     ], refresh="30s", time_from="now-1h")
 
 
 TCP_RATE_STEPS = steps(("red", None), ("orange", 1), ("yellow", 10), ("green", 50))
 TCP_HELP = ("Tests TCP planifiés (page Tests TCP de SYNTRAF), un point par test. Lu dans le sens des données : en "
-            "ligne la sonde qui envoie, en colonne celle qui reçoit. Débit reçu, sans les premières secondes (-O).")
+            "ligne la sonde qui envoie, en colonne celle qui reçoit. Débit reçu, sans les premières secondes (-O). "
+            "Matrices « dernier test » : le dernier test réussi de chaque sens, toutes tâches confondues (variable "
+            "Test du tableau Tests TCP pour une seule tâche) ; si ce test n'a pas fourni de RTT, la case « RTT TCP » "
+            "reste vide.")
 
 
 def tcp_flow(expr):
@@ -586,8 +630,23 @@ def tcp_flow(expr):
 
 
 def tcp_latest(metric, sel):
-    """Dernier résultat de chaque sens de chaque paire (le plus haut si plusieurs tâches les testent)."""
-    return f"max by (SRC, DST) ({tcp_flow(f'last_over_time(SYNTRAF_TCP_{metric}{{{sel},DIRECTION_SEL}}[7d])')})"
+    """Dernier test réussi de chaque sens de chaque paire, toutes tâches et tous groupes confondus (variable « Test »
+    du tableau Tests TCP pour n'en voir qu'une). Une règle de mélange entre tâches laissait toujours une valeur périmée
+    jusqu'à 7 jours : décision de l'utilisateur, le plus récent l'emporte ; à égalité d'horodatage, le plus haut.
+    Le dernier test réussi est repéré par le débit (écrit à chaque réussite) : toutes les matrices montrent le même
+    test, et une métrique que ce test n'a pas fournie (RTT) laisse la case vide plutôt que la valeur d'un test plus
+    ancien."""
+    rate = f"SYNTRAF_TCP_BITRATE_MBPS{{{sel},DIRECTION_SEL}}"
+    series = f"SYNTRAF_TCP_{metric}{{{sel},DIRECTION_SEL}}"
+    when = tcp_flow(f"tlast_over_time({rate}[7d])")
+    latest = f"({when} == on(SRC, DST) group_left max by (SRC, DST) ({when}))"
+    # ex aequo à la même seconde (deux tâches) : le test au plus haut débit, le même pour toutes les métriques
+    bitrate = f"({tcp_flow(f'last_over_time({rate}[7d])')} and {latest})"
+    chosen = f"({bitrate} == on(SRC, DST) group_left max by (SRC, DST) ({bitrate}))"
+    value = tcp_flow(f"last_over_time({series}[7d])")
+    if metric != "BITRATE_MBPS":  # la valeur doit venir du même test que le débit
+        value = f"({value} and ({tcp_flow(f'tlast_over_time({series}[7d])')} == {when}))"
+    return f"max by (SRC, DST) ({value} and {chosen})"
 
 
 def tcp_series(pid, title, metric, unit, sel, log=False, w=12):
@@ -616,13 +675,13 @@ def tcp_dashboard():
                    TCP_HELP, row="SRC", column="DST"),
             matrix(2, "Retransmissions · dernier test", tcp_latest("RETRANSMITS", sel), "none", 0,
                    steps(("green", None), ("yellow", 10), ("orange", 100), ("red", 1000)), 0, 0, TCP_HELP,
-                   row="SRC", column="DST"),
+                   row="SRC", column="DST", nat_unless=tcp_latest("BITRATE_MBPS", sel)),
             matrix(3, "Échecs sur la période", failed, "none", 0, steps(("green", None), ("red", 1)), 0, 0,
                    "Tests qui n'ont pas abouti : pair injoignable, port fermé, authentification refusée, sonde en "
                    "cours de redémarrage…", row="SRC", column="DST"),
             matrix(4, "RTT TCP · dernier test", tcp_latest("RTT_MS", sel), "ms", 1, RTT_STEPS, 0, 0,
                    "RTT moyen vu par TCP pendant le test, charge comprise : à comparer au RTT à vide (tableau Qualité "
-                   "voix et latence).", row="SRC", column="DST"),
+                   "voix et latence).", row="SRC", column="DST", nat_unless=tcp_latest("BITRATE_MBPS", sel)),
         ]),
         ("Évolution", [
             tcp_series(5, "Débit", "BITRATE_MBPS", "Mbits", sel, log=True),

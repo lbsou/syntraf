@@ -165,7 +165,15 @@ def run():
         # renvoi des journaux au serveur dès maintenant : ce qui suit lui parviendra à la connexion
         st_log_forward.install()
         st_children.bind_to_me()
-        st_children.kill_strays(config.get('GLOBAL', {}).get('IPERF3_BINARY_PATH'))
+        from lib import st_iperf3_bundle
+        g = config.get('GLOBAL', {})  # binaire effectif, binaire de l'installation, iperf3v livrés dans les releases
+        st_children.kill_strays([g.get('IPERF3_BINARY_PATH'), g.get('_IPERF3_CONFIGURED')]
+                                + st_iperf3_bundle.release_binaries(DefaultValues.SYNTRAF_INSTALL_DIR))
+        # anciens bundles de la release en service : après l'arrêt des orphelins (rien ne les exécute plus)
+        running_dir = st_iperf3_bundle.running_release_dir(DefaultValues.SYNTRAF_INSTALL_DIR,
+                                                           os.environ.get("SYNTRAF_RELEASE_ID"))
+        if running_dir:
+            st_iperf3_bundle.cleanup(running_dir)
     if bool_config_valid and "SERVER" in config:
         # Renvoi vers un collecteur syslog (SIEM), si configuré ; réglable à chaud depuis la page Logs
         from lib import st_syslog

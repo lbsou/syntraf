@@ -733,3 +733,35 @@ def test_members_set_from_the_group_preview_then_apply_show_on_the_clients_page(
     assert groups == {"NODE_A": ["GROUP1"], "NODE_B": []}
     [group] = [g for g in c.get("/api/v1/mesh-groups").json if g["UID"] == "GROUP1"]
     assert (group["MEMBER_UIDS"], group["MEMBERS"]) == (["NODE_A"], 1)
+
+
+def test_disabled_flows_through_the_api(env):
+    c = env["client"]
+    body = {"A": "NODE_A", "B": "NODE_B", "MESH_GROUPS": ["GROUP1"], "ACTION": "disable",
+            "DIRECTIONS": {"NODE_A>NODE_B": ["iperf3-tcp"]}, "REASON": "TOPOLOGY_EXCLUSION"}
+    r = c.post("/api/v1/config/disabled_flows", json=body)
+    assert r.status_code == 200, r.json
+    assert toml.loads(env["path"].read_text())["MESH_GROUP"][0]["DISABLED_FLOWS"][0]["TESTS"] == ["iperf3-tcp"]
+    r = c.post("/api/v1/config/disabled_flows", json=dict(body, REASON="OTHER"))
+    assert r.status_code == 422 and "COMMENT" in r.json["error"]["fields"]
+    assert "/api/v1/config/disabled_flows" in c.get("/api/v1/openapi.json").json["paths"]
+
+
+def test_the_live_map_page_offers_to_disable_measurements(env):
+    page = env["client"].get("/live_map.html").get_data(as_text=True)
+    assert 'id="modal_disable_flows"' in page and 'id="lm_menu"' in page and "cxttap" in page
+    for code in ("FULL_SEGMENTATION", "PARTIAL_SEGMENTATION", "TOPOLOGY_EXCLUSION", "MAINTENANCE", "OTHER"):
+        assert f'value="{code}"' in page
+    for test in ("echo", "iperf3-udp", "iperf3-tcp"):
+        assert f'value="{test}"' in page
+    assert "/api/v1/config/disabled_flows" in page
+
+
+def test_the_live_map_dialog_follows_the_server_rules(env):
+    page = env["client"].get("/live_map.html").get_data(as_text=True)
+    nat = page[page.index("function natSide(l)"):][:400]
+    assert "nat_declared" in nat and "behind_nat" not in nat      # comme le serveur : NAT déclaré seulement
+    send = page[page.index("async function sendFlows(all)"):][:2500]
+    assert "unshown" in send                                      # un refus sans champ visible : toast
+    off = page[page.index("function offState("):][:500]
+    assert "natSide(l)" in off                                    # vers la sonde NAT, pas d'echo : coupure complète

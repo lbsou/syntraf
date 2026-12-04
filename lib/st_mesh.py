@@ -17,6 +17,7 @@ from lib.st_files import open_private, write_private_atomic
 from lib.st_config_diff import edges_to_restart, reuse_keys
 from lib.st_iperf3_credentials import load_or_create
 from lib import st_db_write, st_enrollment, st_log_forward, st_log_store, st_nat, st_release, st_syslog, st_updater
+from lib import st_iperf3_bundle
 import base64
 import itertools
 
@@ -418,6 +419,7 @@ def client_command_update(_config, ssl_conn, received_data):
         return
     client_log.info(f"UPDATE TO RELEASE {rid} REQUESTED BY THE SERVER")
     path = os.path.join(base, "releases", f"download-{rid}.tar.gz")
+    switched = False
     try:
         if not os.environ.get(st_updater.ENV_CHILD):
             raise st_updater.UpdateError("SYNTRAF is not started through its supervisor (syntraf.py run by the "
@@ -436,8 +438,27 @@ def client_command_update(_config, ssl_conn, received_data):
                 offset += len(data)
                 if payload.get('EOF') or offset > size:
                     break
-        st_updater.stage(base, path, expected_sha256, rid, python=sys.executable, force=bool(info.get('FORCE')))
-        sock_send(ssl_conn, {"RELEASE": rid, "STATE": "STAGED", "MESSAGE": "installed, switching"}, "UPDATE_STATUS")
+        target = st_updater.stage(base, path, expected_sha256, rid, python=sys.executable,
+                                  force=bool(info.get('FORCE')))
+        try:
+            note = client_iperf3v_for_release(_config, ssl_conn, info.get('IPERF3V'), target)
+        except (ProtocolViolation, socket.timeout) as exc:
+            # Le code est installé : il bascule quand même (le rattrapage apportera iperf3v) ; la session, désalignée,
+            # se ferme ensuite
+            switched = True
+            st_updater.request_restart(base)
+            try:
+                sock_send(ssl_conn, {"RELEASE": rid, "STATE": "STAGED", "MESSAGE": (
+                    f"installed, switching; iperf3v download interrupted: {type(exc).__name__}")[:500]}, "UPDATE_STATUS")
+            except OSError:
+                pass
+            raise
+        message = "installed, switching" + (f"; {note}" if note else "")
+        switched = True  # la release est installée : la bascule est demandée même si le compte rendu se perd
+        try:
+            sock_send(ssl_conn, {"RELEASE": rid, "STATE": "STAGED", "MESSAGE": message[:500]}, "UPDATE_STATUS")
+        except OSError as exc:
+            client_log.warning(f"RELEASE {rid} INSTALLED, REPORT NOT SENT ({type(exc).__name__}): SWITCHING ANYWAY")
         client_log.info(f"RELEASE {rid} INSTALLED, ASKING THE SUPERVISOR TO SWITCH")
         st_updater.request_restart(base)
     except (ProtocolViolation, socket.timeout) as exc:
@@ -445,11 +466,12 @@ def client_command_update(_config, ssl_conn, received_data):
         # dans le tube, la lecture suivante le prendrait pour une longueur. La session se ferme (la sonde se
         # reconnecte) ; le fichier partiel est supprimé plus bas.
         client_log.error(f"UPDATE TO RELEASE {rid} INTERRUPTED: THE STREAM IS NO LONGER ALIGNED, CLOSING THE SESSION")
-        try:  # le sens d'émission est encore aligné : le serveur apprend pourquoi la release n'est pas installée
-            sock_send(ssl_conn, {"RELEASE": rid, "STATE": "FAILED",
-                                 "MESSAGE": f"download interrupted: {type(exc).__name__}: {exc}"[:500]}, "UPDATE_STATUS")
-        except OSError:
-            pass
+        if not switched:  # code installé, seul iperf3v manque : compte rendu déjà envoyé (STAGED)
+            try:  # le sens d'émission est encore aligné : le serveur apprend pourquoi la release n'est pas installée
+                sock_send(ssl_conn, {"RELEASE": rid, "STATE": "FAILED",
+                                     "MESSAGE": f"download interrupted: {type(exc).__name__}: {exc}"[:500]}, "UPDATE_STATUS")
+            except OSError:
+                pass
         raise
     except Exception as exc:
         client_log.error(f"UPDATE TO RELEASE {rid} FAILED: {exc}")
@@ -457,6 +479,146 @@ def client_command_update(_config, ssl_conn, received_data):
     finally:
         if os.path.exists(path):
             os.remove(path)
+
+
+# ---------------------------------------------------------------------------- iperf3v livré par la mise à jour
+def client_iperf3_identity(_config):
+    """Plateforme (bundle iperf3v à proposer) et version de l'iperf3 effectif, annoncées à l'authentification.
+    La version n'est relue que si le binaire change (un --version à chaque connexion coûterait)."""
+    binary = (_config.get('GLOBAL') or {}).get('IPERF3_BINARY_PATH')
+    client = _config.setdefault('CLIENT', {})
+    if client.get('_IPERF3_VERSION_OF') != binary or '_IPERF3_VERSION' not in client:
+        client['_IPERF3_VERSION'] = st_iperf3_bundle.binary_version(binary) if binary and binary != "DISABLE" else None
+        client['_IPERF3_VERSION_OF'] = binary
+    return {"PLATFORM": st_iperf3_bundle.platform_name(), "IPERF3_VERSION": client['_IPERF3_VERSION']}
+
+
+def client_note_acceptance(_config, received_data):
+    """Offre de bundle iperf3v jointe à l'acceptation (None : serveur sans bundle ou d'une version antérieure)."""
+    payload = (received_data or {}).get('PAYLOAD')
+    offer = payload.get('IPERF3V') if isinstance(payload, dict) else None
+    _config.setdefault('CLIENT', {})['_IPERF3V_OFFER'] = offer if isinstance(offer, dict) else None
+    # Ce que le serveur sait recevoir ; sans charge ou sans cette liste : serveur plus ancien (il rejetterait SYNTRAF_PMTU)
+    caps = payload.get('CAPABILITIES') if isinstance(payload, dict) else None
+    _config['CLIENT']['_SERVER_CAPABILITIES'] = [c for c in caps if isinstance(c, str)] if isinstance(caps, list) else []
+
+
+def client_release_dir():
+    """Dossier de la release en service, désignée par le superviseur (comme au chargement de la configuration), ou
+    None (code de l'installation, hors superviseur)."""
+    if not os.environ.get(st_updater.ENV_CHILD):
+        return None
+    return st_iperf3_bundle.running_release_dir(DefaultValues.SYNTRAF_INSTALL_DIR, os.environ.get(st_updater.ENV_RELEASE))
+
+
+def _iperf3_managed(_config):
+    g = _config.get('GLOBAL') or {}
+    return st_iperf3_bundle.is_managed(g.get('_IPERF3_CONFIGURED', g.get('IPERF3_BINARY_PATH')),
+                                       DefaultValues.SYNTRAF_INSTALL_DIR)
+
+
+def _valid_iperf3v_offer(_config, offer):
+    """L'offre si elle vise cette plateforme, est bien formée et signée par la clé épinglée du serveur ; sinon None."""
+    platform = st_iperf3_bundle.platform_name()
+    try:
+        version, sha256, size = offer['VERSION'], offer['SHA256'], offer['SIZE']
+        if platform is None or offer.get('PLATFORM') != platform or isinstance(size, bool) or not isinstance(size, int) \
+                or not 0 < size <= st_iperf3_bundle.MAX_BUNDLE_BYTES or not re.fullmatch(r"[0-9a-f]{64}", str(sha256)) \
+                or not re.fullmatch(r"[A-Za-z0-9.+-]{1,40}", str(version)):
+            return None
+        if not st_identity.verify_release(_config['CLIENT'].get('_SERVER_PUBLIC_PEM', ""),
+                                          st_iperf3_bundle.message_name(version, platform), sha256, size,
+                                          offer.get('SIGNATURE')):
+            return None
+    except Exception:  # noqa: BLE001 - offre illisible : ignorée
+        return None
+    return {"PLATFORM": platform, "VERSION": version, "SHA256": sha256, "SIZE": size}
+
+
+def client_iperf3v_fetch(_config, ssl_conn, offer, release_dir):
+    """Télécharge le bundle (par morceaux) et l'installe dans release_dir ; renvoie le chemin du binaire. Le fichier
+    téléchargé est toujours supprimé. Interruption au milieu d'un morceau : ProtocolViolation / socket.timeout
+    remontent (la session se ferme, comme pour la release)."""
+    folder = os.path.join(str(DefaultValues.SYNTRAF_INSTALL_DIR), "releases")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"download-iperf3v-{offer['SHA256'][:12]}-{os.getpid()}.tar.gz")
+    try:
+        offset = 0
+        with open(path, "wb") as f:
+            while True:
+                sock_send(ssl_conn, {"PLATFORM": offer['PLATFORM'], "SHA256": offer['SHA256'], "OFFSET": offset},
+                          "GET_IPERF3V_CHUNK")
+                answer = client_rcv(ssl_conn)
+                if answer is None:  # session fermée : une coupure du flux, pas un bundle refusé
+                    raise ProtocolViolation("the session closed while downloading iperf3v")
+                payload = answer.get('PAYLOAD') or {}
+                if answer.get('COMMAND') != "IPERF3V_CHUNK" or payload.get('ERROR'):
+                    raise st_iperf3_bundle.BundleError(payload.get('ERROR') or "unexpected answer while downloading iperf3v")
+                data = base64.b64decode(payload['DATA'])
+                f.write(data)
+                offset += len(data)
+                if payload.get('EOF') or offset >= offer['SIZE'] or not data:
+                    break
+        return st_iperf3_bundle.install(path, release_dir, offer['SHA256'], offer['VERSION'])
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def client_iperf3v_for_release(_config, ssl_conn, offer, target):
+    """Bundle rangé dans la release qui vient d'être installée (target), avant la bascule : copié depuis la release
+    en service si c'est le même, sinon téléchargé. Renvoie None, ou une note pour le compte rendu si le bundle n'a pas
+    pu être posé (la release bascule quand même, avec le binaire de l'installation)."""
+    offer = offer or _config.get('CLIENT', {}).get('_IPERF3V_OFFER')
+    if not offer or not _iperf3_managed(_config):
+        return None
+    valid = _valid_iperf3v_offer(_config, offer)
+    if valid is None:
+        client_log.warning("iperf3v BUNDLE NOT INSTALLED WITH THE RELEASE: INVALID OR UNSIGNED OFFER")
+        return "iperf3v not delivered: invalid or unsigned bundle offer"
+    try:
+        running_dir = client_release_dir()
+        if running_dir and st_iperf3_bundle.copy_from(running_dir, target, valid['SHA256']):
+            return None
+        client_iperf3v_fetch(_config, ssl_conn, valid, target)
+        client_log.info(f"iperf3v {valid['VERSION']} INSTALLED WITH THE RELEASE")
+        return None
+    except (ProtocolViolation, socket.timeout):
+        raise
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la mise à jour du code
+        client_log.warning(f"iperf3v BUNDLE NOT INSTALLED WITH THE RELEASE: {type(exc).__name__}: {exc}")
+        return f"iperf3v not delivered: {exc}"[:200]
+
+
+def client_iperf3v_catch_up(_config, ssl_conn):
+    """À la connexion : la release en service n'a pas le bundle annoncé par le serveur (première montée depuis une
+    version qui ne le posait pas, échec précédent, nouvel iperf3v) → il est téléchargé dans son dossier, puis le
+    superviseur relance SYNTRAF, qui prend ce binaire. True si une relance est demandée."""
+    release_dir = client_release_dir()
+    if release_dir is None or not _iperf3_managed(_config):
+        return False
+    offer = _config.get('CLIENT', {}).get('_IPERF3V_OFFER')
+    valid = _valid_iperf3v_offer(_config, offer) if offer else None
+    if valid is None:
+        return False
+    cur = st_iperf3_bundle.current(release_dir)
+    if (cur and cur['sha256'] == valid['SHA256']) or st_iperf3_bundle.is_failed(release_dir, valid['SHA256']):
+        return False  # déjà en place, ou déjà en échec ici : pas de retéléchargement à chaque connexion
+    try:
+        client_iperf3v_fetch(_config, ssl_conn, valid, release_dir)
+    except (ProtocolViolation, socket.timeout):
+        client_log.error("iperf3v DOWNLOAD INTERRUPTED: THE STREAM IS NO LONGER ALIGNED, CLOSING THE SESSION")
+        raise
+    except Exception as exc:  # noqa: BLE001 - la sonde garde son iperf3
+        st_iperf3_bundle.mark_failed(release_dir, valid['SHA256'], f"{type(exc).__name__}: {exc}")
+        client_log.warning(f"iperf3v {valid['VERSION']} NOT INSTALLED (not retried for this bundle): "
+                           f"{type(exc).__name__}: {exc}")
+        return False
+    client_log.info(f"iperf3v {valid['VERSION']} INSTALLED, ASKING THE SUPERVISOR TO RESTART SYNTRAF")
+    st_updater.request_restart(str(DefaultValues.SYNTRAF_INSTALL_DIR))
+    return True
 
 
 def client_token(_config):
@@ -583,6 +745,11 @@ def client_key_proof(_config):
         return st_identity.auth_proof(f.read(), _config['CLIENT']['CLIENT_UID'], fp)
 
 
+# Capacités annoncées au serveur : LIVE_CONFIG, configuration reçue en direct (NEWCONFIG) sans reconnexion ;
+# FLOW_SWITCHES, connecteur sans iperf3 (IPERF3 = false) ou sans echo (ECHO = false) — lib/st_disabled_flows.py
+CLIENT_CAPABILITIES = ("LIVE_CONFIG", "FLOW_SWITCHES")
+
+
 def client_send_auth(_config, client_utime, ssl_conn):
     try:
         # Sending TOKEN and UID for authentication, timestamp and version
@@ -596,7 +763,8 @@ def client_send_auth(_config, client_utime, ssl_conn):
                              'LOCAL_ADDRESSES': st_nat.local_ipv4_addresses(), 'PROOF': client_key_proof(_config),
                              # avec leur sous-réseau : le serveur choisit l'adresse de chaque paire (lib/st_addresses.py)
                              'LOCAL_INTERFACES': st_addresses.local_interfaces(),
-                             'CAPABILITIES': ['LIVE_CONFIG']}  # configuration reçue en direct (NEWCONFIG), sans reconnexion
+                             'CAPABILITIES': list(CLIENT_CAPABILITIES)}
+        payload_greetings.update(client_iperf3_identity(_config))  # plateforme et iperf3 : bundle iperf3v à proposer
 
         sock_send(ssl_conn, payload_greetings, "AUTH")
         received_data = client_rcv(ssl_conn)
@@ -613,6 +781,7 @@ def client_send_auth(_config, client_utime, ssl_conn):
                 return False
             else:
                 client_log.info(f"AUTHENTICATION SUCCESSFULL")
+                client_note_acceptance(_config, received_data)
                 return True
 
     except Exception as exc:
@@ -950,7 +1119,7 @@ def _flow_edges(generated):
     return {k: generated.get(k) or {} for k in ("LISTENERS", "CONNECTORS")}
 
 
-def server_push_address_change(_config, generated, dict_of_clients, commands, uid):
+def server_push_address_change(_config, generated, dict_of_clients, commands, uid, why="NEW ADDRESSES"):
     """Une sonde a annoncé d'autres adresses : flux régénérés ; seuls les pairs dont un flux change d'adresse
     reçoivent leur configuration (en direct, ou par reconnexion pour une sonde ancienne). Renvoie leurs UID."""
     import copy as _copy
@@ -969,8 +1138,22 @@ def server_push_address_change(_config, generated, dict_of_clients, commands, ui
             enqueue(commands, peer, {"ACTION": "RECONNECT_CLIENT"})
         pushed.append(peer)
     if pushed:
-        server_log.info(f"CONTEXT: {uid} - NEW ADDRESSES: CONFIGURATION SENT TO {sorted(pushed)}")
+        server_log.info(f"CONTEXT: {uid} - {why}: CONFIGURATION SENT TO {sorted(pushed)}")
     return sorted(pushed)
+
+
+def note_capabilities(_config, generated, dict_of_clients, commands, uid, capabilities):
+    """Une sonde vient d'annoncer ses capacités : si elle gagne ou perd FLOW_SWITCHES (lib/st_disabled_flows.py), les
+    flux sont régénérés et les pairs dont la configuration change la reçoivent ; elle-même la reçoit à sa connexion.
+    Renvoie les UID des pairs servis."""
+    from lib import st_disabled_flows
+    able = st_disabled_flows.CAPABILITY in (capabilities or ())
+    if able == (uid in st_disabled_flows.CAPABLE):
+        return []
+    (st_disabled_flows.CAPABLE.add if able else st_disabled_flows.CAPABLE.discard)(uid)
+    if not st_disabled_flows.capability_matters(_config, uid):
+        return []  # aucune règle qu'elle seule sait appliquer : la génération ne change pas, rien à régénérer ni pousser
+    return server_push_address_change(_config, generated, dict_of_clients, commands, uid, why="FLOW SWITCHES")
 
 
 # Server side: clients declared without IP (set when the server starts), and the delayed forgetting of their IP
@@ -1005,6 +1188,7 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
 
         client_receive_configuration(_config, ssl_conn, threads_n_processes, config_file_path, cli_parameters)
         client_confirm_release()
+        client_iperf3v_catch_up(_config, ssl_conn)
         client_send_system_infos(ssl_conn)
 
         current_obj_process_n_thread = None
@@ -1200,6 +1384,7 @@ def authenticate_server_client(_config, data, obj_client, sckt, enrollment=None,
     obj_client.public_key = payload.get('PUBLIC_KEY')
     obj_client.release_id = payload.get('SYNTRAF_RELEASE')
     obj_client.update_failed = payload.get('UPDATE_FAILED')
+    note_probe_iperf3(obj_client, payload)
     obj_client.nat_detected = st_nat.nat_detected(ip_addr, payload.get('LOCAL_ADDRESSES'))
     decision = st_enrollment.authorize(_config, payload, ip_addr,
                                        enrollment if isinstance(enrollment, st_enrollment.Enrollment) else None)
@@ -1344,7 +1529,7 @@ def server_auth(received_data, obj_client, _config, address, dict_of_commands_fo
         obj_client.status_explanation = "AUTHENTICATION SUCCESSFUL"
         obj_client.status_since = datetime.now()
 
-        sock_send(sckt, None, obj_client.status_explanation)
+        server_send_acceptance(sckt, _config, getattr(obj_client, "platform", None))
 
     else:
         obj_client.status = rejection_explanation
@@ -1403,13 +1588,21 @@ def server_auth(received_data, obj_client, _config, address, dict_of_commands_fo
     validate_clock_skew(_config, received_data, obj_client)
     server_log.debug(f"CONTEXT: {obj_client.client_uid} - VALIDATION OF CLOCK SKEW COMPLETED")
 
+    # Capacités annoncées : une sonde qui sait couper l'iperf3 ou l'echo d'un connecteur reçoit les flux désactivés
+    # sous leur forme complète (avant l'envoi de sa configuration)
+    obj_client.capabilities = {str(c) for c in (received_data['PAYLOAD'].get('CAPABILITIES') or [])
+                               if isinstance(c, str)}
+    try:
+        note_capabilities(_config, _dict_by_node_generated_config, dict_of_clients or {},
+                          dict_of_commands_for_network_clients, obj_client.client_uid, obj_client.capabilities)
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la connexion de la sonde
+        server_log.error(f"CONTEXT: {obj_client.client_uid} - FLOW SWITCHES NOT APPLIED: {type(exc).__name__}:{exc}")
+
     # Send the config to the client
     server_log.debug(f"CONTEXT: {obj_client.client_uid} - SENDING CONFIG TO THE CLIENT")
     bool_we_have_config_for_this_client = send_config(_dict_by_node_generated_config, obj_client.client_uid, sckt, _config)
 
     obj_client.syntraf_version = received_data['PAYLOAD']['SYNTRAF_CLIENT_VERSION']
-    obj_client.capabilities = {str(c) for c in (received_data['PAYLOAD'].get('CAPABILITIES') or [])
-                               if isinstance(c, str)}
 
     # No config for this client!
     if not bool_we_have_config_for_this_client:
@@ -1458,6 +1651,89 @@ def server_save_stats_metric(obj_client, received_data):
 
 
 RELEASE_CHUNK_BYTES = 256 * 1024
+
+
+def adopt_session_fields(known, obj):
+    """La fiche du client (dict_of_clients) prend ce que sa session vient d'apprendre à l'authentification."""
+    known.status = obj.status
+    known.bool_dynamic_client = obj.bool_dynamic_client
+    known.status_since = obj.status_since
+    known.status_explanation = obj.status_explanation
+    known.clock_skew_in_seconds = obj.clock_skew_in_seconds
+    known.syntraf_version = obj.syntraf_version
+    # clé présentée à l'authentification : nécessaire pour l'épingler (Secure)
+    known.public_key = obj.public_key
+    known.public_key_sha256 = obj.public_key_sha256
+    if known.release_id != obj.release_id:
+        known.update_status = None  # compte rendu d'une autre release : périmé
+    known.release_id = obj.release_id
+    known.update_failed = obj.update_failed
+    known.nat_detected = getattr(obj, "nat_detected", None)
+    known.capabilities = getattr(obj, "capabilities", set())
+    # bundle iperf3v à proposer (UPDATE) et version affichée sur la page Mises à jour
+    known.platform = getattr(obj, "platform", None)
+    known.iperf3_version = getattr(obj, "iperf3_version", None)
+
+
+def note_probe_iperf3(obj_client, payload):
+    """Plateforme (bundle iperf3v à lui proposer) et version de l'iperf3 effectif annoncées par la sonde ; None pour
+    une sonde qui ne les annonce pas (version plus ancienne) ou une valeur inconnue."""
+    platform = payload.get('PLATFORM')
+    obj_client.platform = platform if isinstance(platform, str) and platform in st_iperf3_bundle.PLATFORMS else None
+    version = payload.get('IPERF3_VERSION')
+    obj_client.iperf3_version = guard.clean(version)[:40] if isinstance(version, str) and version else None
+
+
+def server_iperf3v_offer(_config, platform):
+    """Bundle iperf3v de cette plateforme ({PLATFORM, VERSION, SHA256, SIZE, SIGNATURE}, signé par la clé du serveur
+    comme une release), ou None (plateforme inconnue, aucun bundle)."""
+    if not isinstance(platform, str) or platform not in st_iperf3_bundle.PLATFORMS:
+        return None
+    try:
+        _, index = st_iperf3_bundle.server_index(DefaultValues.SYNTRAF_ROOT_DIR, DefaultValues.SYNTRAF_INSTALL_DIR)
+        entry = (index or {}).get("bundles", {}).get(platform)
+        if not entry:
+            return None
+        _, key = server_identity(_config)
+        name = st_iperf3_bundle.message_name(index["version"], platform)
+        return {"PLATFORM": platform, "VERSION": index["version"], "SHA256": entry["sha256"], "SIZE": entry["size"],
+                "SIGNATURE": st_identity.sign_release(key, name, entry["sha256"], entry["size"])}
+    except Exception as exc:  # noqa: BLE001 - sans offre, la sonde garde son iperf3 : jamais bloquant
+        server_log.error(f"iperf3v BUNDLE NOT OFFERED ({platform}): {type(exc).__name__}: {exc}")
+        return None
+
+
+def server_send_acceptance(sckt, _config, platform):
+    """Acceptation de la sonde : les capacités du serveur (CAPABILITIES : "PMTU" = il accepte les points SYNTRAF_PMTU,
+    sinon la sonde ne sonde pas la MTU) et l'offre de son bundle iperf3v s'il y en a un. Une sonde plus ancienne ne lit
+    que la commande ; une acceptation sans charge vient d'un serveur plus ancien."""
+    offer = server_iperf3v_offer(_config, platform)
+    payload = {"CAPABILITIES": ["PMTU"]}
+    if offer:
+        payload["IPERF3V"] = offer
+    sock_send(sckt, payload, "AUTHENTICATION SUCCESSFUL")
+
+
+def server_send_iperf3v_chunk(sckt, payload):
+    """Morceau d'un bundle iperf3v du serveur, désigné par sa plateforme et son empreinte."""
+    try:
+        platform, sha256, offset = payload.get('PLATFORM'), payload.get('SHA256'), payload.get('OFFSET', 0)
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            sock_send(sckt, {"ERROR": "invalid offset"}, "IPERF3V_CHUNK")
+            return
+        directory, index = st_iperf3_bundle.server_index(DefaultValues.SYNTRAF_ROOT_DIR, DefaultValues.SYNTRAF_INSTALL_DIR)
+        entry = (index or {}).get("bundles", {}).get(platform) if isinstance(platform, str) else None
+        if not entry or entry["sha256"] != sha256:
+            sock_send(sckt, {"ERROR": "this server does not distribute this iperf3v bundle"}, "IPERF3V_CHUNK")
+            return
+        with open(os.path.join(directory, entry["file"]), "rb") as f:
+            f.seek(offset)
+            data = f.read(RELEASE_CHUNK_BYTES)
+        sock_send(sckt, {"DATA": base64.b64encode(data).decode("ascii"), "EOF": offset + len(data) >= entry["size"]},
+                  "IPERF3V_CHUNK")
+    except Exception as exc:  # noqa: BLE001
+        server_log.error(f"server_send_iperf3v_chunk:{type(exc).__name__}:{exc}")
+        sock_send(sckt, {"ERROR": "the server could not read the iperf3v bundle"}, "IPERF3V_CHUNK")
 
 
 def server_send_release_chunk(sckt, payload):
@@ -1543,6 +1819,8 @@ def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, s
         elif action['ACTION'] == "UPDATE":
             update = {k: action[k] for k in ("RELEASE", "SHA256", "SIZE", "FORCE") if k in action}
             update["SIGNATURE"] = server_sign_release(None, update)
+            if action.get("IPERF3V"):  # bundle iperf3v de la plateforme de la sonde, déjà signé (ignoré si ancienne)
+                update["IPERF3V"] = action["IPERF3V"]
             sock_send(sckt, update, "UPDATE")
             sent_an_action = True
         elif action['ACTION'] == "SET_TOKEN":
@@ -1751,21 +2029,7 @@ class Handler(StreamRequestHandler):
                                                                  client_uid=new_uid, bool_dynamic_client=False)
                         known = dict_of_clients[new_uid]
                         known.client_uid = new_uid
-                        known.status = obj.status
-                        known.bool_dynamic_client = obj.bool_dynamic_client
-                        known.status_since = obj.status_since
-                        known.status_explanation = obj.status_explanation
-                        known.clock_skew_in_seconds = obj.clock_skew_in_seconds
-                        known.syntraf_version = obj.syntraf_version
-                        # clé présentée à l'authentification : nécessaire pour l'épingler (Secure)
-                        known.public_key = obj.public_key
-                        known.public_key_sha256 = obj.public_key_sha256
-                        if known.release_id != obj.release_id:
-                            known.update_status = None  # compte rendu d'une autre release : périmé
-                        known.release_id = obj.release_id
-                        known.update_failed = obj.update_failed
-                        known.nat_detected = getattr(obj, "nat_detected", None)
-                        known.capabilities = getattr(obj, "capabilities", set())
+                        adopt_session_fields(known, obj)
                         known.ip_address = address[0]
                         known.tcp_port = address[1]
                         # la fiche appartient désormais à cette session : une session plus ancienne qui finirait
@@ -1804,6 +2068,9 @@ class Handler(StreamRequestHandler):
 
                     elif received_data['COMMAND'] == "GET_RELEASE_CHUNK":
                         server_send_release_chunk(sckt, received_data.get('PAYLOAD') or {})
+
+                    elif received_data['COMMAND'] == "GET_IPERF3V_CHUNK":
+                        server_send_iperf3v_chunk(sckt, received_data.get('PAYLOAD') or {})
 
                     elif received_data['COMMAND'] == "UPDATE_STATUS":
                         server_save_update_status(obj, received_data.get('PAYLOAD') or {})

@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 log = logging.getLogger("syntraf." + __name__)
 
 HTTP_TIMEOUT_S = 10
-INTEGER_FIELDS = {"RX_PACKET_TOTAL", "RX_PACKET_LOSS"}
+INTEGER_FIELDS = {"RX_PACKET_TOTAL", "RX_PACKET_LOSS", "RX_PACKET_OUT_OF_ORDER"}
 UNREACHABLE_HTTP_CODES = (502, 503, 504)  # mandataire devant une base arrêtée, base en lecture seule (disque plein)
 WRITE_FAILURES_BEFORE_OFFLINE = 3  # refus HTTP d'écriture consécutifs (autres que ci-dessus) avant OFFLINE
 

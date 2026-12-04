@@ -12,8 +12,14 @@ elle ne se confirme pas. Ensuite, la page Mises à jour diffuse cette version au
 Derrière un proxy : réglage GLOBAL.UPDATE_PROXY (http://[utilisateur:mot de passe@]proxy:port) ; sans lui, les
 variables d'environnement HTTPS_PROXY / HTTP_PROXY / NO_PROXY du service s'appliquent.
 
-Ne sont pas mis à jour par ce chemin : Python, iperf3v, VictoriaMetrics, Grafana (le package d'installation les
-remplace : relancer install.sh d'une version plus récente).
+Bundles iperf3v (un par plateforme, distribués ensuite aux sondes : lib/st_iperf3_bundle.py) : si la release porte
+  syntraf-iperf3v-<v>.json (+ .sig)  {syntraf_version, iperf3v_version, bundles: {plateforme: {file, sha256, size}}},
+signé par la clé du projet, ils sont téléchargés, vérifiés et rangés dans iperf3v/ de la release installée. Un
+manifeste à part : celui de la release garde exactement ses champs (MANIFEST_FIELDS), qu'un serveur 0.45.x exige.
+Un bundle absent, non signé ou altéré n'empêche jamais la mise à jour du code (le serveur garde ceux de son paquet).
+
+Ne sont pas mis à jour par ce chemin : Python, VictoriaMetrics, Grafana (le package d'installation les remplace :
+relancer install.sh d'une version plus récente).
 """
 import base64
 import hashlib
@@ -40,6 +46,8 @@ PUBLIC_KEYS = [
     "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAZVFCQfMjLCQ2752aS2mSLeGPAHnUcdM3f5ta6rfCcMM=\n-----END PUBLIC KEY-----\n",
 ]
 MANIFEST_FIELDS = ("version", "id", "file", "sha256", "size", "profile")
+BUNDLE_FIELDS = ("syntraf_version", "iperf3v_version", "bundles")
+SAFE_BUNDLE = re.compile(r"^iperf3v-[0-9A-Za-z.+_-]+\.tar\.gz$")
 SAFE_FILE = re.compile(r"^syntraf-[0-9A-Za-z.+_-]+\.tar\.gz$")
 
 
@@ -65,8 +73,36 @@ def sign(manifest, private_key):
     return base64.b64encode(private_key.sign(manifest)).decode()
 
 
+def bundles_manifest_bytes(info):
+    """Forme canonique du manifeste des bundles iperf3v (signée à part)."""
+    return json.dumps({k: info[k] for k in BUNDLE_FIELDS}, sort_keys=True, separators=(",", ":")).encode()
+
+
+def verify_bundles(manifest, signature, keys=None):
+    """Manifeste des bundles (dict) s'il est signé par une clé du projet et bien formé, sinon UpdateError."""
+    from lib import st_iperf3_bundle
+    info = _signed(manifest, signature, keys)
+    bundles = info.get("bundles") if isinstance(info, dict) else None
+    if set(info) != set(BUNDLE_FIELDS) or not isinstance(bundles, dict):
+        raise UpdateError("the signed iperf3v manifest is malformed")
+    for plat, e in bundles.items():
+        if plat not in st_iperf3_bundle.PLATFORMS or not isinstance(e, dict) or not SAFE_BUNDLE.match(str(e.get("file"))) \
+                or not re.fullmatch(r"[0-9a-f]{64}", str(e.get("sha256"))) or not isinstance(e.get("size"), int) \
+                or not 0 < e["size"] <= st_iperf3_bundle.MAX_BUNDLE_BYTES:
+            raise UpdateError("the signed iperf3v manifest is malformed")
+    return info
+
+
 def verify(manifest, signature, keys=None):
     """Le manifeste (dict) s'il est signé par une clé du projet, sinon UpdateError."""
+    info = _signed(manifest, signature, keys)
+    if set(info) != set(MANIFEST_FIELDS) or not SAFE_FILE.match(str(info["file"])):
+        raise UpdateError("the signed manifest is malformed")
+    return info
+
+
+def _signed(manifest, signature, keys=None):
+    """Contenu JSON de manifest s'il est signé par une clé du projet, sinon UpdateError."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import serialization
     try:
@@ -78,8 +114,11 @@ def verify(manifest, signature, keys=None):
             serialization.load_pem_public_key(pem.encode()).verify(sig, manifest)
         except InvalidSignature:
             continue
-        info = json.loads(manifest)
-        if set(info) != set(MANIFEST_FIELDS) or not SAFE_FILE.match(str(info["file"])):
+        try:
+            info = json.loads(manifest)
+        except ValueError:
+            raise UpdateError("the signed manifest is not JSON")
+        if not isinstance(info, dict):
             raise UpdateError("the signed manifest is malformed")
         return info
     raise UpdateError("the release is not signed by the SYNTRAF project key: refused")
@@ -206,9 +245,52 @@ def apply(get, current, base, python, repository=REPOSITORY, keys=None, stage=No
             os.remove(path)
         except OSError:
             pass
+    store_bundles(get, assets, version, os.path.join(base, "releases", info["id"]), keys)
     request_restart(base)
     log.warning(f"SERVER UPDATE FROM GITHUB: RELEASE {info['id']} INSTALLED, SWITCHING")
     return {"version": version, "release": info["id"]}
+
+
+def store_bundles(get, assets, version, release_dir, keys=None):
+    """Bundles iperf3v de la release GitHub, vérifiés, rangés dans <release_dir>/iperf3v/ (avec index.json).
+    Renvoie le nombre de bundles rangés ; ne lève jamais (la mise à jour du code continue sans eux)."""
+    import shutil
+    name = f"syntraf-iperf3v-{version}.json"
+    if name not in assets:
+        return 0
+    folder = os.path.join(release_dir, "iperf3v")
+    tmp = f"{folder}.tmp-{os.getpid()}"
+    try:
+        if f"{name}.sig" not in assets:
+            raise UpdateError("the iperf3v manifest is not signed")
+        info = verify_bundles(get(assets[name]), get(assets[f"{name}.sig"]), keys)
+        if info["syntraf_version"] != version:
+            raise UpdateError(f"the iperf3v manifest is for version {info['syntraf_version']}, not {version}")
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        stored = {}
+        for plat, e in sorted(info["bundles"].items()):
+            if e["file"] not in assets:
+                raise UpdateError(f"the iperf3v bundle {e['file']} is missing from the GitHub release")
+            data = get(assets[e["file"]])
+            if len(data) != e["size"] or hashlib.sha256(data).hexdigest() != e["sha256"]:
+                raise UpdateError(f"the iperf3v bundle {e['file']} does not match its signed digest")
+            with open(os.path.join(tmp, e["file"]), "wb") as f:
+                f.write(data)
+            stored[plat] = e
+        with open(os.path.join(tmp, "index.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": info["iperf3v_version"], "bundles": stored}, f, indent=1, sort_keys=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(release_dir, exist_ok=True)
+        os.replace(tmp, folder)
+        log.info(f"SERVER UPDATE FROM GITHUB: iperf3v {info['iperf3v_version']} BUNDLES STORED ({', '.join(stored)})")
+        return len(stored)
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant : le serveur garde les bundles de son paquet
+        log.warning(f"SERVER UPDATE FROM GITHUB: iperf3v BUNDLES NOT STORED ({type(exc).__name__}: {exc}); "
+                    f"the server keeps the ones of its installation")
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 class Checker:

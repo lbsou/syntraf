@@ -260,7 +260,10 @@ class Scheduler:
             return [{"test": j["test"].get("UID"), "initiator": j["initiator"], "responder": j["responder"],
                      "direction": j["direction"]} for j in self.queue]
 
-    def tick(self, now, tests, pairs_fn):
+    def tick(self, now, tests, pairs_fn, allowed=None):
+        """allowed(test, initiateur, répondeur, direction) -> bool : écarte un sens (flux désactivés). pairs_fn renvoie
+        (initiateur, répondeur, adresse) ou (initiateur, répondeur, adresse, inversée) : une paire inversée (l'autre
+        sonde ouvre la connexion) garde le sens des données de la tâche, upload et download sont donc échangés."""
         with self.lock:
             for t in tests:
                 uid = t.get("UID")
@@ -273,10 +276,15 @@ class Scheduler:
                     self.now_requests.discard(uid)
                     if now >= self.next_due[uid]:
                         self.next_due[uid] = now + every
-                    directions = ["upload", "download"] if (t.get("DIRECTION") or "both") == "both" \
-                        else [t.get("DIRECTION")]
-                    for initiator, responder, address in pairs_fn(t):
+                    # même normalisation que field_errors (espaces retirés : « download  » écrit à la main y est accepté)
+                    direction = str(t.get("DIRECTION") or "both").strip()
+                    directions = ["upload", "download"] if direction == "both" else [direction]
+                    for initiator, responder, address, *flip in pairs_fn(t):
                         for d in directions:
+                            if flip and flip[0]:
+                                d = {"upload": "download", "download": "upload"}.get(d, d)
+                            if allowed is not None and not allowed(t, initiator, responder, d):
+                                continue
                             self.queue.append({"test": dict(t), "initiator": initiator, "responder": responder,
                                                "address": address, "direction": d})
             known = {t.get("UID") for t in tests}

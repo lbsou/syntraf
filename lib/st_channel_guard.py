@@ -20,7 +20,8 @@ AUTH_DEADLINE_S = 30
 MAX_CONNECTIONS = 1000
 MAX_CONNECTIONS_PER_IP = 50
 # + chemins (st_paths) et tests d'accessibilité (st_reach, rangés à part, jamais dans la base)
-CLIENT_MEASUREMENTS = frozenset({"SYNTRAF", "SYNTRAF_LATENCY", "SYNTRAF_TCP", "SYNTRAF_PATH", "SYNTRAF_REACH"})
+CLIENT_MEASUREMENTS = frozenset({"SYNTRAF", "SYNTRAF_LATENCY", "SYNTRAF_TCP", "SYNTRAF_PATH", "SYNTRAF_REACH",
+                                 "SYNTRAF_PMTU"})
 CLEAN_MAX = 120
 
 
@@ -60,7 +61,7 @@ def auth_payload_error(message, admitted=False):
 
 # Commandes dont la charge est un objet (None toléré là où le serveur lisait déjà « PAYLOAD or {} »)
 OBJECT_PAYLOADS = frozenset({"SAVE_STATS_METRIC", "SYSTEM_INFOS", "SAVE_THREAD_STATUS", "SAVE_LOGS", "UPDATE_STATUS",
-                             "GET_RELEASE_CHUNK"})
+                             "GET_RELEASE_CHUNK", "GET_IPERF3V_CHUNK"})
 OPTIONAL_PAYLOADS = frozenset({"SAVE_LOGS", "UPDATE_STATUS", "GET_RELEASE_CHUNK"})
 STATS_FIELDS = ("timestamp", "if_pct_usage_rx", "if_pct_usage_tx", "mem_pct_free", "cpu_pct_usage")
 
@@ -84,13 +85,21 @@ def message_error(message):
 
 
 def authorized_points(points, uid):
-    """(points gardés, nombre rejetés) : seuls les points SYNTRAF dont l'étiquette SERVER est uid."""
+    """(points gardés, nombre rejetés) : seuls les points SYNTRAF dont l'étiquette SERVER est uid ; un point
+    SYNTRAF_PMTU est en plus celui d'un sens de SA paire (SRC et DST sont SERVER et CLIENT, l'un vers l'autre)."""
     if not isinstance(points, list):
         return [], 1
     kept = [p for p in points if isinstance(p, dict) and isinstance(p.get("measurement"), str)
             and p["measurement"] in CLIENT_MEASUREMENTS
-            and isinstance(p.get("tags"), dict) and p["tags"].get("SERVER") == uid]
+            and isinstance(p.get("tags"), dict) and p["tags"].get("SERVER") == uid
+            and (p["measurement"] != "SYNTRAF_PMTU" or _own_direction(p["tags"]))]
     return kept, len(points) - len(kept)
+
+
+def _own_direction(tags):
+    src, dst, server, client = (tags.get(k) for k in ("SRC", "DST", "SERVER", "CLIENT"))
+    return (all(isinstance(v, str) for v in (src, dst, server, client)) and src != dst
+            and {src, dst} == {server, client})
 
 
 def clean(text, limit=CLEAN_MAX):

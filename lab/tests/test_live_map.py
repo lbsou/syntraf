@@ -302,3 +302,102 @@ def test_a_nan_load_is_not_shown_on_the_map():
         def query(self, expr, time=None):
             return [{"metric": {"client": "A"}, "value": [time, "NaN"]}] if "cpu_percent[" in expr else []
     assert lm.read_host(NanVm(), 1000) == {}
+
+
+RULE = {"tests": ["echo", "iperf3-udp", "iperf3-tcp"], "reason": "FULL_SEGMENTATION", "comment": "FW-12", "by": "admin",
+        "at": "2026-12-03T14:05:00Z", "pending": []}
+
+
+def test_a_fully_disabled_pair_keeps_its_link_with_the_reason():
+    flows = [f for f in FLOWS if {f["CLIENT"], f["SERVER"]} != {"A", "B"}]
+    disabled = {("G", "A", "B"): RULE, ("G", "B", "A"): RULE}
+    links = [l for l in lm.build(flows, CLIENTS, METRICS, mesh_group="G", disabled=disabled)["links"]
+             if {l["a"], l["b"]} == {"A", "B"}]
+    assert len(links) == 1
+    dirs = {(d["from"], d["to"]): d for d in links[0]["directions"]}
+    assert set(dirs) == {("A", "B"), ("B", "A")}
+    assert dirs[("A", "B")]["disabled"]["reason"] == "FULL_SEGMENTATION"
+    assert dirs[("A", "B")]["loss_pct"] is None
+
+
+def test_a_partly_disabled_direction_keeps_its_quality():
+    rule = dict(RULE, tests=["iperf3-tcp"])
+    ab = [l for l in build(mesh_group="G", disabled={("G", "A", "B"): rule})["links"] if {l["a"], l["b"]} == {"A", "B"}][0]
+    dirs = {(d["from"], d["to"]): d for d in ab["directions"]}
+    assert dirs[("A", "B")]["disabled"]["tests"] == ["iperf3-tcp"] and dirs[("A", "B")]["loss_pct"] == 0.0
+    assert dirs[("B", "A")]["disabled"] is None
+
+
+def test_rules_of_another_group_are_not_drawn():
+    links = build(mesh_group="H", disabled={("G", "A", "B"): RULE})["links"]
+    assert all(l["mesh_group"] == "H" for l in links)
+
+
+OOO = dict(METRICS, ooo={("A", "B", "G"): 0.2, ("B", "A", "G"): 3.0})
+
+
+def ab_link(metrics, **kw):
+    return [l for l in lm.build(FLOWS, CLIENTS, metrics, mesh_group="G", **kw)["links"] if {l["a"], l["b"]} == {"A", "B"}][0]
+
+
+def test_each_direction_carries_its_out_of_order_share_and_grade():
+    dirs = {(d["from"], d["to"]): d for d in ab_link(OOO)["directions"]}
+    assert dirs[("A", "B")]["ooo_pct"] == 0.2 and dirs[("A", "B")]["grade"]["ooo"] == "green"
+    assert dirs[("B", "A")]["ooo_pct"] == 3.0 and dirs[("B", "A")]["grade"]["ooo"] == "orange"
+
+
+def test_the_link_shows_the_worse_out_of_order_direction():
+    link = ab_link(OOO)
+    assert link["ooo_pct"] == 3.0 and link["grade"]["ooo"] == "orange"
+
+
+def test_no_out_of_order_value_is_none_not_zero():
+    link = ab_link(METRICS)
+    assert link["ooo_pct"] is None and all(d["ooo_pct"] is None for d in link["directions"])
+
+
+def test_a_direction_with_udp_disabled_hides_out_of_order():
+    rule = dict(RULE, tests=["iperf3-udp"])
+    dirs = {(d["from"], d["to"]): d for d in ab_link(OOO, disabled={("G", "B", "A"): rule})["directions"]}
+    assert dirs[("B", "A")]["ooo_pct"] is None and dirs[("A", "B")]["ooo_pct"] == 0.2
+
+
+def test_out_of_order_grades():
+    assert [lm.grade("ooo", v) for v in (0.1, 0.5, 2.0, 5.0, None)] == ["green", "yellow", "orange", "red", "nodata"]
+
+
+def test_the_live_queries_and_the_timeline_know_out_of_order():
+    assert "SYNTRAF_RX_PCT_OUT_OF_ORDER" in lm.QUERIES["ooo"]
+    assert "SYNTRAF_RX_PCT_OUT_OF_ORDER" in lm.TIMELINE["ooo"]
+
+
+PMTU = dict(METRICS, pmtu={("A", "B", "G"): 1500.0, ("B", "A", "G"): 1400.0}, pmtu_capped={("B", "A", "G"): 1400.0})
+
+
+def test_each_direction_of_the_map_carries_its_path_mtu():
+    dirs = {(d["from"], d["to"]): d for d in ab_link(PMTU)["directions"]}
+    assert dirs[("A", "B")]["pmtu_bytes"] == 1500 and dirs[("A", "B")]["pmtu_capped"] is False
+    assert ab_link(METRICS)["directions"][0]["pmtu_bytes"] is None
+
+
+def test_a_capped_reverse_mtu_is_marked():
+    dirs = {(d["from"], d["to"]): d for d in ab_link(PMTU)["directions"]}
+    assert dirs[("B", "A")]["pmtu_bytes"] == 1400 and dirs[("B", "A")]["pmtu_capped"] is True
+
+
+def test_a_direction_with_echo_disabled_hides_its_path_mtu():
+    rule = dict(RULE, tests=["echo"])
+    dirs = {(d["from"], d["to"]): d for d in ab_link(PMTU, disabled={("G", "A", "B"): rule})["directions"]}
+    assert dirs[("A", "B")]["pmtu_bytes"] is None and dirs[("B", "A")]["pmtu_bytes"] == 1400
+
+
+def test_the_path_mtu_is_read_by_direction():
+    assert "SYNTRAF_PMTU_BYTES" in lm.QUERIES["pmtu"] and '"SRC"' in lm.QUERIES["pmtu"]
+    assert "SYNTRAF_PMTU_CAPPED" in lm.QUERIES["pmtu_capped"]
+
+
+def test_capped_is_a_field_so_a_change_of_state_leaves_no_stale_series():
+    # une série par sens : le « plafonné » se lit dans son propre champ, jamais dans une étiquette du point
+    assert 'CAPPED="' not in lm.QUERIES["pmtu"] + lm.QUERIES["pmtu_capped"]
+    assert "SYNTRAF_PMTU_BYTES" not in lm.QUERIES["pmtu_capped"]
+    assert lm.QUERIES["pmtu_capped"].count("== 1") == 1

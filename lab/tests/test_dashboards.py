@@ -264,3 +264,84 @@ def test_the_load_of_the_probe_hosts_is_charted_for_all_probes_and_for_the_chose
     overview = [t["expr"] for p in bd.series_dashboard()["panels"] for t in p.get("targets", [])
                 if "syntraf_client_cpu_percent" in t["expr"]]
     assert overview == ['syntraf_client_cpu_percent{client=~"$client"} or syntraf_client_cpu_percent{client=~"$server"}']
+
+
+def test_udp_views_ignore_echo_only_flows_and_the_rtt_view_ignores_pairs_without_echo():
+    from lib import st_grafana_dashboards as gd
+    assert 'UDP!="0"' in gd.expected() and 'ECHO!="0"' not in gd.expected()
+    assert 'ECHO!="0"' in gd.expected(kind="echo") and 'UDP!="0"' not in gd.expected(kind="echo")
+    assert 'UDP!="0"' in gd.current("x", "30s")
+
+
+def test_the_rtt_matrix_expects_only_pairs_with_echo():
+    from lib import st_grafana_dashboards as gd
+    rtt = [p for p in gd.quality_dashboard()["panels"] if p.get("title") == "RTT · 1 min"]
+    assert len(rtt) == 1 and all('ECHO!="0"' in t["expr"] for t in rtt[0]["targets"])
+    loss = [p for p in gd.quality_dashboard()["panels"] if p.get("title") == "MOS · 1 min"]
+    assert all('UDP!="0"' in t["expr"] for t in loss[0]["targets"])
+
+
+def quality_panel(title):
+    return next(p for p in bd.quality_dashboard()["panels"] if p.get("title") == title)
+
+
+def test_the_order_row_has_the_udp_out_of_order_matrix():
+    from lib import st_grafana_dashboards as g
+    p = quality_panel("Hors d'ordre UDP · 1 min")
+    expr = p["targets"][0]["expr"]
+    assert "SYNTRAF_RX_PCT_OUT_OF_ORDER" in expr and "SYNTRAF_FLOW_EXPECTED" in expr
+    # case vide (pas « no data » rouge) pour une sonde dont iperf3 ne donne pas la mesure
+    assert f"* 0 + {g.NO_DATA}" not in expr
+    assert p["fieldConfig"]["defaults"]["unit"] == "percent"
+    assert p["fieldConfig"]["defaults"]["thresholds"] == g.REORDER_STEPS
+
+
+def test_the_echo_reorder_matrix_says_it_comes_from_the_echo():
+    assert "SYNTRAF_LATENCY_REORDER" in quality_panel("Réordonnés (écho) · 1 min")["targets"][0]["expr"]
+
+
+def test_the_flow_dashboard_plots_out_of_order_packets():
+    p = next(p for p in bd.series_dashboard()["panels"] if p.get("title") == "Paquets hors d'ordre par intervalle")
+    assert "SYNTRAF_RX_PACKET_OUT_OF_ORDER" in p["targets"][0]["expr"]
+
+
+def test_the_order_help_tells_where_the_out_of_order_count_comes_from():
+    help_ = quality_panel("Hors d'ordre UDP · 1 min")["description"]
+    assert "iperf3v" in help_ and "3.22.1-v4" in help_ and "vide" in help_.lower()
+    assert "ne publie ni l'un ni l'autre" not in quality_panel("Réordonnés (écho) · 1 min")["description"]
+
+
+def test_the_udp_out_of_order_matrix_keeps_one_value_per_cell_across_groups():
+    # B177 : une paire présente dans deux mesh groups (filtre « All ») donnait deux séries pour la même case ; la
+    # matrice n'en affichait qu'une, un 2 % pouvait disparaître derrière un 0 %
+    expr = quality_panel("Hors d'ordre UDP · 1 min")["targets"][0]["expr"]
+    assert "max by (CLIENT, SERVER) (((avg_over_time(SYNTRAF_RX_PCT_OUT_OF_ORDER" in expr
+
+
+def test_the_out_of_order_help_says_duplicates_count_too():
+    # B179 : iperf3 compte un paquet dupliqué comme hors d'ordre (numéro déjà reçu) ; l'écho, lui, les sépare
+    help_ = quality_panel("Hors d'ordre UDP · 1 min")["description"]
+    assert "dupliqu" in help_.lower() and "mesure la même chose" not in help_
+
+
+def test_the_quality_dashboard_has_the_path_mtu_matrix_by_direction():
+    p = quality_panel("MTU du chemin · 30 min")
+    expr = p["targets"][0]["expr"]
+    assert "SYNTRAF_PMTU_BYTES" in expr and "min by (SRC, DST)" in expr and "[30m]" in expr
+    grouping = [x for x in p["transformations"] if x["id"] == "groupingToMatrix"][0]["options"]
+    assert (grouping["rowField"], grouping["columnField"]) == ("SRC", "DST")
+    # la pire MTU des mesh groups de la paire ; Grafana ne lit pas le champ CAPPED : l'aide ne promet pas « ≥ »
+    assert "fragment" in p["description"].lower() and "pire" in p["description"].lower() and "borne basse" in p["description"]
+    assert "valeur « ≥ »" not in p["description"] and "CAPPED" not in expr
+
+
+def test_the_path_mtu_panels_show_the_worst_mesh_group_not_the_best():
+    for title in ("MTU du chemin · 30 min", "MTU du chemin par sens"):
+        expr = quality_panel(title)["targets"][0]["expr"]
+        assert "min by (SRC, DST) (" in expr and "max by (SRC, DST) (last_over_time(SYNTRAF_PMTU" not in expr, title
+        assert "max by (SRC, DST) (SYNTRAF_PMTU" not in expr, title
+
+
+def test_the_quality_dashboard_plots_the_path_mtu_of_each_direction():
+    p = quality_panel("MTU du chemin par sens")
+    assert "SYNTRAF_PMTU_BYTES" in p["targets"][0]["expr"] and 'SRC=~"$client"' in p["targets"][0]["expr"]

@@ -19,6 +19,7 @@ import datetime as dt
 import logging
 import socket
 import struct
+import sys
 import threading
 import time
 
@@ -90,11 +91,17 @@ def parse_sender(pkt):
 
 
 def reflect(pkt, received, sent, seq, ttl=255, received_tos=None):
+    from lib import st_pmtu
     s = parse_sender(pkt)
     body = _REPLY.pack(seq & 0xFFFFFFFF, to_ntp(sent), ERROR_ESTIMATE, 0, to_ntp(received), s["seq"],
                        to_ntp(s["ts"]), s["error"], 0, ttl & 0xFF)
     if received_tos is not None and len(pkt) >= _REPLY.size + _DSCP_FIELD.size:  # seulement s'il tient
         body += _DSCP_FIELD.pack(int(received_tos) & 0xFF, DSCP_MARK)
+    if st_pmtu.wants_full_reply(pkt) and len(pkt) > st_pmtu.REPLY_MARK_AT + 1:
+        # MTU du sens retour (lib/st_pmtu.py) : réponse de la taille exacte de la requête, jamais plus
+        full = bytearray(body.ljust(len(pkt), b"\0"))
+        st_pmtu.mark_full_reply(full)
+        return bytes(full)
     return body.ljust(min(len(pkt), PACKET_SIZE), b"\0")  # jamais plus grande que la requête (voir acceptable())
 
 
@@ -178,6 +185,8 @@ def targets(config):
     out, seen = [], set()
     me = config.get("CLIENT", {}).get("CLIENT_UID", "")
     for e in (config.get("CONNECTORS") or {}).values():
+        if e.get("ECHO") is False:  # echo désactivé vers ce pair (lib/st_disabled_flows.py)
+            continue
         address = str(e.get("DESTINATION_ADDRESS") or "")
         if not address or address == "0.0.0.0":
             continue
@@ -189,7 +198,9 @@ def targets(config):
                         f"or INTERVAL {e.get('INTERVAL')!r}")
             continue
         t = {"peer": e.get("UID_SERVER"), "me": e.get("UID_CLIENT") or me, "address": address, "dscp": dscp,
-             "mesh_group": e.get("MESH_GROUP"), "interval": interval}
+             "mesh_group": e.get("MESH_GROUP"), "interval": interval,
+             # paire NAT (connecteur BIDIR) : personne n'interroge cette sonde, le retour se mesure par les réponses
+             "bidir": bool(e.get("BIDIR"))}
         key = (t["peer"], t["address"], t["dscp"], t["mesh_group"])
         if key not in seen:
             seen.add(key)
@@ -257,6 +268,134 @@ def measure_once(target, port, count=COUNT, timeout=TIMEOUT_S):
         forward = [r["received_dscp"] for r in replies if r["received_dscp"] is not None]
         fields.update(dscp_stats(target["dscp"], forward, reverse))
     return fields
+
+
+class _Stopped(Exception):
+    """Arrêt demandé pendant un sondage de MTU."""
+
+
+def measure_pmtu(target, port, stop=None):
+    """MTU du chemin vers ce pair : (aller, retour, retour plafonné). Aller : requêtes non marquées (réponse petite).
+    Retour, paires NAT seulement : d'abord une petite requête marquée (le réflecteur sait-il répondre pleine taille ?),
+    puis des requêtes marquées, au plus la taille de l'aller. None : non mesuré. stop (Event) : un arrêt demandé
+    interrompt le sondage entre deux essais (rien n'est mesuré)."""
+    from lib import st_pmtu
+    s = st_pmtu.df_socket(target["dscp"])
+    if s is None:
+        return None, None, False
+    try:
+        s.connect((target["address"], int(port)))
+    except OSError:
+        s.close()
+        return None, None, False
+    seq = [int(time.monotonic() * 1000) & 0x7FFF0000 | 0x8000]  # numéros à part de ceux de l'écho
+
+    def try_size(n, full=False, need_mark=True):
+        """"ok" | "big" | "lost" (une réponse à ce numéro, pleine taille et marquée si demandé)."""
+        import select
+        if stop is not None and stop.is_set():
+            raise _Stopped()
+        for _ in range(16):  # ce qui attend déjà sur la socket (réponse tardive, ICMP d'un essai passé) n'est pas à ce paquet
+            if not select.select([s], [], [], 0)[0]:
+                break
+            try:
+                s.recv(2048)
+            except OSError:
+                pass
+        seq[0] = (seq[0] + 1) & 0xFFFFFFFF
+        number = seq[0]
+        try:
+            s.send(st_pmtu.probe_packet(number, n, target["dscp"], full))
+        except OSError as exc:
+            # Linux : une erreur ICMP en attente ressort aussi sur l'envoi suivant (rien n'est envoyé) : seule une
+            # erreur qui vise cette taille vaut « trop gros », sinon l'essai est perdu et refait (audit n° 3)
+            return "big" if st_pmtu.is_too_big(exc) and too_big_applies(s, n) else "lost"
+        until = time.monotonic() + st_pmtu.REPLY_TIMEOUT_S
+        while True:
+            left = until - time.monotonic()
+            if left <= 0:
+                return "lost"
+            ready, _, _ = select.select([s], [], [], left)
+            if not ready:
+                return "lost"
+            try:
+                data = s.recv(2048)
+            except OSError as exc:
+                if st_pmtu.is_too_big(exc) and too_big_applies(s, n):  # ICMP « trop gros » (Linux : EMSGSIZE)
+                    return "big"
+                continue  # autre ICMP remonté sur la socket (port injoignable) : on attend la fin du délai
+            if len(data) < _REPLY.size or parse_reply(data)["sender_seq"] != number:
+                continue  # réponse tardive d'un essai précédent
+            if not full:
+                return "ok"
+            if not need_mark or (len(data) == n - st_pmtu.HEADERS and st_pmtu.full_reply_mark(data)):
+                return "ok"
+            return "old"
+
+    def spaced(n, full=False):
+        outcome = try_size(n, full)
+        if stop is not None:
+            stop.wait(st_pmtu.SEND_SPACING_S)
+        else:
+            time.sleep(st_pmtu.SEND_SPACING_S)
+        return "lost" if outcome == "old" else outcome
+
+    try:
+        out = st_pmtu.search(lambda n: spaced(n))
+        inn, capped = None, False
+        if target.get("bidir") and out is not None:
+            capable = None
+            for _ in range(st_pmtu.TRIES):
+                outcome = try_size(st_pmtu.MIN_IP, full=True)
+                if outcome in ("ok", "old"):
+                    capable = outcome == "ok"
+                    break
+            if capable:
+                inn = st_pmtu.search(lambda n: spaced(n, full=True), high=out)
+                capped = inn is not None and inn >= out
+        return out, inn, capped
+    except _Stopped:
+        return None, None, False
+    finally:
+        s.close()
+
+
+IP_MTU = 14  # Linux : MTU apprise du chemin par la socket connectée (absente du module socket)
+
+
+def too_big_applies(sock, ip_size, linux=None):
+    """Un ICMP « trop gros » (EMSGSIZE à la réception) vise-t-il ce paquet ? Un ICMP en retard d'un essai plus gros peut
+    tomber pendant l'essai suivant, plus petit : sous Linux, la MTU que le noyau vient d'apprendre (IP_MTU) le dit ;
+    sans cette information, on le croit (comme avant). Ailleurs, l'option 14 a un autre sens (Windows : IP_DONTFRAGMENT)
+    et n'est pas lue."""
+    if not (sys.platform.startswith("linux") if linux is None else linux):
+        return True
+    try:
+        learned = sock.getsockopt(socket.IPPROTO_IP, IP_MTU)
+    except (OSError, AttributeError, ValueError):
+        return True
+    return not (isinstance(learned, int) and 0 < learned and ip_size <= learned)
+
+
+def _larger(a, b):
+    return b if a is None else a if b is None else max(a, b)
+
+
+def confirmed_pmtu(target, port, previous, stop=None):
+    """Un sondage, et un second tout de suite si un sens est plus bas que ce qui était publié (previous = (aller,
+    retour) publiés) : une rafale de pertes fait sous-estimer la MTU. Le plus grand des deux résultats l'emporte."""
+    out, inn, capped = measure_pmtu(target, port, stop)
+
+    def lower(new, old):
+        return new is not None and old is not None and new < old
+    if (lower(out, previous[0]) or lower(inn, previous[1])) and not (stop is not None and stop.is_set()):
+        out2, inn2, capped2 = measure_pmtu(target, port, stop)
+        out = _larger(out, out2)
+        # le retour garde l'indicateur du balayage qui l'a donné : une borne basse reste une borne basse, même si
+        # l'aller retenu vient de l'autre balayage (audit n° 2)
+        if inn2 is not None and (inn is None or inn2 > inn or (inn2 == inn and not capped2)):
+            inn, capped = inn2, capped2
+    return out, inn, capped
 
 
 def _collect(s, sent_at, rtts, until, replies=None, reverse=None):
@@ -367,10 +506,19 @@ class Reflector:
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind((host, int(port)))
         self.port = self.sock.getsockname()[1]
+        # DF sur les réponses : une réponse pleine taille (MTU du sens retour, lib/st_pmtu.py) n'est jamais fragmentée
+        from lib import st_pmtu
+        for level, option, value in st_pmtu.df_options() or []:
+            try:
+                self.sock.setsockopt(level, option, value)
+            except OSError:
+                break
         self.sock.settimeout(0.5)
         self._stop = threading.Event()
         self._seq = 0
+        # le sondage de MTU (paquets plus longs que l'écho) a son propre seau : il ne fait jamais refuser un écho
         self._limiter = RateLimiter()
+        self._probe_limiter = RateLimiter()
         # Seulement ces adresses ; personne tant que la liste n'est pas posée ; None : toute source (tests seulement)
         self._allowed = None if allowed is None else frozenset(allowed)
         self._recv_tos = hasattr(socket, "IP_RECVTOS") and hasattr(self.sock, "recvmsg")
@@ -414,7 +562,7 @@ class Reflector:
                 continue  # Windows : ICMP « port injoignable » remonté en erreur sur la socket
             received = time.time()
             allowed = self._allowed
-            if not acceptable(data) or (allowed is not None and addr[0] not in allowed and not test_admitted(data))                     or not self._limiter.allow(addr[0]):
+            if not acceptable(data) or (allowed is not None and addr[0] not in allowed and not test_admitted(data))                     or not (self._probe_limiter if len(data) > PACKET_SIZE else self._limiter).allow(addr[0]):
                 continue
             out_tos = reply_tos(parse_sender(data), tos)
             if out_tos is not None and out_tos != tos_now:
@@ -428,6 +576,12 @@ class Reflector:
                 self.sock.sendto(reflect(data, received, time.time(), self._seq, received_tos=tos), addr)
             except OSError:
                 pass
+
+
+# Le serveur de cette sonde annonce-t-il qu'il accepte les points SYNTRAF_PMTU (acceptation de la sonde, lib/st_mesh.py) ?
+# Un serveur plus ancien les rejetterait : sans cette annonce, la sonde ne sonde pas la MTU.
+PMTU_SERVER_ACCEPTS = threading.Event()
+PMTU_RECHECK_S = 60
 
 
 class Manager:
@@ -446,6 +600,8 @@ class Manager:
             port = int(g.get("LATENCY_PORT") or DEFAULT_PORT)
         except (TypeError, ValueError):
             port = DEFAULT_PORT
+        capabilities = config.get("CLIENT", {}).get("_SERVER_CAPABILITIES") or ()
+        (PMTU_SERVER_ACCEPTS.set if "PMTU" in capabilities else PMTU_SERVER_ACCEPTS.clear)()
         with self.lock:
             if not enabled:
                 self._stop_all()
@@ -461,7 +617,7 @@ class Manager:
                     log.warning(f"LATENCY REFLECTOR CANNOT LISTEN ON UDP {port}: {exc}")
             if self.reflector is not None:
                 self.reflector.set_allowed(allowed_peers(config))
-            wanted = {(t["peer"], t["address"], t["dscp"], t["mesh_group"], t["interval"], port): t
+            wanted = {(t["peer"], t["address"], t["dscp"], t["mesh_group"], t["interval"], t["bidir"], port): t
                       for t in targets(config)}
             for key in [k for k in self.loops if k not in wanted]:
                 self.loops.pop(key).set()
@@ -471,6 +627,9 @@ class Manager:
                     self.loops[key] = stop
                     threading.Thread(target=self._loop, args=(t, port, stop, queue, enqueue),
                                      name=f"LATENCY:{t['peer']}", daemon=True).start()
+                    # MTU du chemin : sa propre boucle (un sondage peut durer plusieurs secondes), même arrêt
+                    threading.Thread(target=self._pmtu_loop, args=(t, port, stop, queue, enqueue),
+                                     name=f"PMTU:{t['peer']}", daemon=True).start()
 
     def _stop_all(self):
         for stop in self.loops.values():
@@ -490,6 +649,31 @@ class Manager:
             except Exception as exc:  # noqa: BLE001 - une mesure ratée ne doit pas arrêter la boucle
                 log.debug(f"LATENCY TO {target['peer']}: {type(exc).__name__}:{exc}")
             stop.wait(max(float(target["interval"]) - (time.time() - start), 0.05))
+
+    @staticmethod
+    def _pmtu_loop(target, port, stop, queue, enqueue):
+        import random
+        from lib import st_pmtu
+        if stop.wait(random.uniform(0, st_pmtu.PROBE_INTERVAL_S)):  # décalé : les sondes ne sondent pas ensemble
+            return
+        # (aller, retour) déjà publiés : un résultat plus bas est d'abord confirmé ; au premier balayage (démarrage,
+        # boucle recréée), toute valeur sous le plafond l'est aussi
+        published = (st_pmtu.MAX_IP, st_pmtu.MAX_IP)
+        while not stop.is_set():
+            start = time.time()
+            if not PMTU_SERVER_ACCEPTS.is_set():  # serveur plus ancien (ou pas encore authentifié) : ni sondage ni point
+                stop.wait(PMTU_RECHECK_S)
+                continue
+            try:
+                out, inn, capped = confirmed_pmtu(target, port, published, stop)
+                if stop.is_set():  # arrêt pendant le sondage : rien n'est mis en file
+                    return
+                for p in st_pmtu.points(target, out, inn, capped, int(start)):
+                    enqueue(queue, p)
+                published = (out if out is not None else published[0], inn if inn is not None else published[1])
+            except Exception as exc:  # noqa: BLE001 - un sondage raté ne doit pas arrêter la boucle
+                log.debug(f"PATH MTU TO {target['peer']}: {type(exc).__name__}:{exc}")
+            stop.wait(max(st_pmtu.PROBE_INTERVAL_S - (time.time() - start), 1.0))
 
 
 MANAGER = Manager()

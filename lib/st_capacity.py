@@ -53,7 +53,8 @@ def measure(generated):
     """Flux (connecteurs), listeners, processus iperf3 et débit sortant par client ; total et points par seconde."""
     clients, total, points = {}, 0, 0.0
     for uid, cfg in (generated or {}).items():
-        connectors = (cfg or {}).get("CONNECTORS") or {}
+        # un connecteur d'echo seul (UDP désactivé, lib/st_disabled_flows.py) ne lance pas d'iperf3
+        connectors = {k: c for k, c in ((cfg or {}).get("CONNECTORS") or {}).items() if c.get("IPERF3") is not False}
         listeners = (cfg or {}).get("LISTENERS") or {}
         clients[uid] = {"connectors": len(connectors), "listeners": len(listeners),
                         "processes": len(connectors) + len(listeners),

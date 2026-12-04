@@ -375,3 +375,20 @@ def test_a_server_with_an_approved_probe_but_no_mesh_group_starts(tmp_path, monk
     path.write_text(toml.dumps(cfg))
     ok, config, generated, _ = validate_config(SimpleNamespace(config_file=str(path), log_dir=str(tmp_path)))
     assert ok is True and config["MESH_GROUP"] == [] and [c["UID"] for c in config["SERVER_CLIENT"]] == ["tcn00qubc03351"]
+
+
+def test_update_rows_show_the_iperf3_version(state):
+    state["dict_of_clients"]["PILOT_1"].iperf3_version = "3.22.1-v4"
+    rows = {r["uid"]: r for r in ops.updates_overview(state)["clients"]}
+    assert rows["PILOT_1"]["iperf3"] == "3.22.1-v4"
+    assert rows["WAVE_1"]["iperf3"] is None and rows["LOOSE"]["iperf3"] is None  # sonde ancienne, hors ligne
+
+
+def test_the_release_card_lists_the_iperf3v_bundles(state, monkeypatch):
+    from lib import st_iperf3_bundle
+    index = {"version": "3.22.1-v4", "bundles": {"windows-x86_64": {}, "linux-x86_64": {}}}
+    monkeypatch.setattr(st_iperf3_bundle, "server_index", lambda root, install: ("/x/iperf3v", index))
+    assert ops.updates_overview(state)["iperf3v"] == {"version": "3.22.1-v4",
+                                                       "platforms": ["linux-x86_64", "windows-x86_64"]}
+    monkeypatch.setattr(st_iperf3_bundle, "server_index", lambda root, install: (None, None))
+    assert ops.updates_overview(state)["iperf3v"] is None

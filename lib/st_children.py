@@ -47,17 +47,25 @@ def is_orphan(p):
         return False
 
 
+def _targets(binary):
+    """Binaires de cette installation (un chemin, ou plusieurs : celui de l'installation et celui livré avec la
+    release, lib/st_iperf3_bundle.py), normalisés."""
+    items = [binary] if isinstance(binary, (str, os.PathLike)) else list(binary or [])
+    return {_norm(b) for b in items if b and str(b) != "DISABLE"}
+
+
 def strays(binary):
-    """Processus orphelins (psutil) qui exécutent exactement ce binaire."""
-    if not binary:
+    """Processus orphelins (psutil) qui exécutent exactement ce binaire (ou l'un de ces binaires)."""
+    targets = _targets(binary)
+    if not targets:
         return []
     import psutil
-    target, me = _norm(binary), os.getpid()
+    me = os.getpid()
     out = []
     for p in psutil.process_iter(["pid", "exe"]):
         try:
             exe = p.info.get("exe")
-            if exe and p.pid != me and _norm(exe) == target and is_orphan(p):
+            if exe and p.pid != me and _norm(exe) in targets and is_orphan(p):
                 out.append(p)
         except (psutil.Error, OSError, ValueError):
             continue
@@ -126,7 +134,7 @@ def port_holders(port):
 def free_port(port, binary, timeout=5.0):
     """Un écouteur ne peut pas ouvrir son port : qui le tient ? Un iperf3 de cette installation (orphelin) est arrêté ;
     un autre programme est nommé dans le journal (une fois). Renvoie (pid arrêtés, [(pid, exécutable) étrangers])."""
-    target = _norm(binary) if binary else None
+    targets = _targets(binary)
     killed, others, mine = [], [], []
     holders = _holders(port)
     if not holders and (port, None) not in _REPORTED:
@@ -137,7 +145,7 @@ def free_port(port, binary, timeout=5.0):
         if p.pid == os.getpid():
             continue
         exe = _exe(p)
-        if target and exe and _norm(exe) == target and is_orphan(p):
+        if exe and _norm(exe) in targets and is_orphan(p):
             log.warning(f"PORT {port} HELD BY AN IPERF3 LEFT BY A PREVIOUS RUN (PID {p.pid}): STOPPING IT")
             try:
                 p.kill()

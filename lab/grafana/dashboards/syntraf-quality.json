@@ -362,7 +362,7 @@
             "type": "prometheus",
             "uid": "syntraf-vm"
           },
-          "expr": "sort_by_label(label_del((((label_keep(((avg_over_time(SYNTRAF_RX_MOS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5)), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((avg_over_time(SYNTRAF_RX_MOS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) ((label_keep(((avg_over_time(SYNTRAF_RX_MOS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5)), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((avg_over_time(SYNTRAF_RX_MOS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
+          "expr": "sort_by_label(label_del((((label_keep(((avg_over_time(SYNTRAF_RX_MOS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s]))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((avg_over_time(SYNTRAF_RX_MOS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) ((label_keep(((avg_over_time(SYNTRAF_RX_MOS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s]))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((avg_over_time(SYNTRAF_RX_MOS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
           "instant": true,
           "range": false
         }
@@ -593,7 +593,7 @@
             "type": "prometheus",
             "uid": "syntraf-vm"
           },
-          "expr": "sort_by_label(label_del((((label_keep(((max by (MESH_GROUP, CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) or label_del(label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"), \"PEER\"))) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5)), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((max by (MESH_GROUP, CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) or label_del(label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"), \"PEER\"))) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) ((label_keep(((max by (MESH_GROUP, CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) or label_del(label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"), \"PEER\"))) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5)), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((max by (MESH_GROUP, CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) or label_del(label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"), \"PEER\"))) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
+          "expr": "sort_by_label(label_del((((label_keep(((max by (MESH_GROUP, CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) or label_del(label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"), \"PEER\"))) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s]))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((max by (MESH_GROUP, CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) or label_del(label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"), \"PEER\"))) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) ((label_keep(((max by (MESH_GROUP, CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) or label_del(label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"), \"PEER\"))) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s]))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((max by (MESH_GROUP, CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) or label_del(label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_RTT_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"), \"PEER\"))) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",ECHO!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
           "instant": true,
           "range": false
         }
@@ -1707,14 +1707,177 @@
     {
       "id": 11,
       "type": "table",
-      "title": "Réordonnés · 1 min",
-      "description": "Par flux (émetteur en ligne, récepteur en colonne), mesuré par l'écho de latence : 10 paquets espacés de 20 ms comme la voix, avec le DSCP du mesh group. Réordonné : arrivé après un paquet envoyé plus tard (RFC 4737). Dupliqué : reçu deux fois. iperf3 ne publie ni l'un ni l'autre pendant un test continu (seulement dans son résumé de fin). « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "title": "Hors d'ordre UDP · 1 min",
+      "description": "Par flux (émetteur en ligne, récepteur en colonne), sur le flux UDP mesuré par iperf3 : part des paquets arrivés après un paquet envoyé plus tard, ou dupliqués (iperf3 compte aussi un paquet reçu deux fois), moyenne sur 1 min ; pire des mesh groups de la paire. Publié à chaque intervalle par iperf3v 3.22.1-v4 ou plus récent ; case vide : binaire iperf3 plus ancien sur la sonde qui reçoit. Les matrices Réordonnés et Dupliqués (écho) séparent les deux, sur 10 échos espacés de 20 ms. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
       "datasource": {
         "type": "prometheus",
         "uid": "syntraf-vm"
       },
       "gridPos": {
         "x": 0,
+        "y": 69,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "sort_by_label(label_del(((max by (CLIENT, SERVER) (((avg_over_time(SYNTRAF_RX_PCT_OUT_OF_ORDER{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) (max by (CLIENT, SERVER) (((avg_over_time(SYNTRAF_RX_PCT_OUT_OF_ORDER{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "SERVER",
+            "rowField": "CLIENT",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.5
+              },
+              {
+                "color": "orange",
+                "value": 2
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "no data",
+                  "color": "red",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "—",
+                  "color": "transparent",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "-2": {
+                  "text": "NAT ↔ NAT",
+                  "color": "transparent",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "custom": {
+            "align": "center",
+            "minWidth": 70,
+            "cellOptions": {
+              "type": "color-background",
+              "mode": "basic"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CLIENT\\SERVER"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "De ↓  Vers →"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "unit",
+                "value": "string"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "De ↓  Vers →",
+            "desc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Réordonnés (écho) · 1 min",
+      "description": "Par flux (émetteur en ligne, récepteur en colonne), mesuré par l'écho de latence : 10 paquets espacés de 20 ms comme la voix, avec le DSCP du mesh group. Réordonné : arrivé après un paquet envoyé plus tard (RFC 4737). Dupliqué : reçu deux fois. Pour le flux UDP mesuré lui-même, voir la matrice Hors d'ordre UDP. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 12,
         "y": 69,
         "w": 12,
         "h": 10
@@ -1868,17 +2031,17 @@
       }
     },
     {
-      "id": 12,
+      "id": 13,
       "type": "table",
       "title": "Dupliqués · 15 min",
-      "description": "Par flux (émetteur en ligne, récepteur en colonne), mesuré par l'écho de latence : 10 paquets espacés de 20 ms comme la voix, avec le DSCP du mesh group. Réordonné : arrivé après un paquet envoyé plus tard (RFC 4737). Dupliqué : reçu deux fois. iperf3 ne publie ni l'un ni l'autre pendant un test continu (seulement dans son résumé de fin). « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "description": "Par flux (émetteur en ligne, récepteur en colonne), mesuré par l'écho de latence : 10 paquets espacés de 20 ms comme la voix, avec le DSCP du mesh group. Réordonné : arrivé après un paquet envoyé plus tard (RFC 4737). Dupliqué : reçu deux fois. Pour le flux UDP mesuré lui-même, voir la matrice Hors d'ordre UDP. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
       "datasource": {
         "type": "prometheus",
         "uid": "syntraf-vm"
       },
       "gridPos": {
-        "x": 12,
-        "y": 69,
+        "x": 0,
+        "y": 79,
         "w": 12,
         "h": 10
       },
@@ -2028,6 +2191,232 @@
             "desc": false
           }
         ]
+      }
+    },
+    {
+      "id": 205,
+      "type": "row",
+      "title": "MTU du chemin",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 89,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 14,
+      "type": "table",
+      "title": "MTU du chemin · 30 min",
+      "description": "Par sens (émetteur en ligne, récepteur en colonne) : plus grand paquet IP qui traverse le chemin sans être fragmenté, sondé toutes les 10 min par l'écho (bit « ne pas fragmenter », 576 à 1500 octets). Vert : 1500 ; orange : moins (tunnel, PPPoE, VPN sur le chemin) ; rouge : moins de 1280. Une alerte signale une baisse, et une autre les flux fragmentés quand la MTU est plus petite que les paquets du mesh group (PACKET_SIZE + 28). Sens retour d'une paire NAT : mesuré par les réponses, il ne peut pas dépasser l'aller ; quand il l'atteint, la valeur est une borne basse (la vraie MTU peut être plus grande ; la carte en direct l'affiche avec « ≥ », cette matrice ne le peut pas). Pire des mesh groups de la paire. Vide : sonde plus ancienne, ou écho désactivé. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 90,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "sort_by_label(label_del(((min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[30m]))) or ((max by (SRC, DST) (label_replace(label_replace(max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\"}[90s])), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) * 0 + -2) unless on(SRC, DST) (min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[30m]))))), \"__name__\"), \"DST\", \"SRC\")",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "DST",
+            "rowField": "SRC",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1280
+              },
+              {
+                "color": "green",
+                "value": 1500
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "no data",
+                  "color": "red",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "—",
+                  "color": "transparent",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "-2": {
+                  "text": "NAT ↔ NAT",
+                  "color": "transparent",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "custom": {
+            "align": "center",
+            "minWidth": 70,
+            "cellOptions": {
+              "type": "color-background",
+              "mode": "basic"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SRC\\DST"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "De ↓  Vers →"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "unit",
+                "value": "string"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "De ↓  Vers →",
+            "desc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "MTU du chemin par sens",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 90,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "min by (SRC, DST) (SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"})",
+          "legendFormat": "{{CLIENT}} → {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       }
     }
   ]

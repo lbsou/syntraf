@@ -18,6 +18,16 @@ QUERIES = {
     "jitter": f"avg by (CLIENT, SERVER, MESH_GROUP) (avg_over_time(SYNTRAF_RX_JITTER[{WINDOW}]))",
     "mos": f"avg by (CLIENT, SERVER, MESH_GROUP) (avg_over_time(SYNTRAF_RX_MOS[{WINDOW}]))",
     "rtt": f"avg by (CLIENT, SERVER) (avg_over_time(SYNTRAF_LATENCY_RTT_MS[{WINDOW}]))",
+    # iperf3v >= 3.22.1-v4 seulement : sans valeur (binaire plus ancien), le sens reste « no data », jamais 0 %
+    "ooo": f"avg by (CLIENT, SERVER, MESH_GROUP) (avg_over_time(SYNTRAF_RX_PCT_OUT_OF_ORDER[{WINDOW}]))",
+    # MTU du chemin (lib/st_pmtu.py) : un sondage toutes les 10 min ; étiquettes du sens SRC → DST remises en
+    # CLIENT → SERVER comme les autres mesures de la carte
+    "pmtu": 'label_replace(label_replace(max by (SRC, DST, MESH_GROUP) (last_over_time(SYNTRAF_PMTU_BYTES[30m])), '
+            '"CLIENT", "$1", "SRC", "(.*)"), "SERVER", "$1", "DST", "(.*)")',
+    # CAPPED est un champ (une série par sens) : borne basse si toutes les séries du sens le sont
+    "pmtu_capped": 'label_replace(label_replace(min by (SRC, DST, MESH_GROUP) '
+                   '(last_over_time(SYNTRAF_PMTU_CAPPED[30m])) == 1, '
+                   '"CLIENT", "$1", "SRC", "(.*)"), "SERVER", "$1", "DST", "(.*)")',
 }
 # (seuils croissants vert → jaune → orange → rouge) ; MOS : plus haut est meilleur
 GRADES = {
@@ -25,6 +35,7 @@ GRADES = {
     "jitter": (10, 30, 50),
     "rtt": (100, 200, 300),
     "mos": (4.0, 3.6, 3.1),
+    "ooo": (0.5, 2, 5),  # mêmes seuils que la matrice Grafana Réordonnés
 }
 
 
@@ -124,12 +135,14 @@ TIMELINE = {  # pire valeur de tous les flux, par pas
     "jitter": "max(avg_over_time(SYNTRAF_RX_JITTER{sel}[{w}s]))",
     "mos": "min(avg_over_time(SYNTRAF_RX_MOS{sel}[{w}s]))",
     "rtt": "max(avg_over_time(SYNTRAF_LATENCY_RTT_MS[{w}s]))",  # sans mesh group dans ses étiquettes
+    "ooo": "max(avg_over_time(SYNTRAF_RX_PCT_OUT_OF_ORDER{sel}[{w}s]))",
     "alerts": "count(max_over_time(SYNTRAF_BASELINE_ALERT{sel}[{w}s]) > 0)",
 }
 
 
 def timeline(vm, start, end, step, mesh_group=None):
-    """Frise de start à end : pour chaque pas, le pire état (perte, gigue, MOS, RTT) et le nombre d'alertes ouvertes."""
+    """Frise de start à end : pour chaque pas, le pire état (perte, gigue, MOS, RTT, hors d'ordre) et le nombre
+    d'alertes ouvertes."""
     start, end, step = int(start), int(end), max(int(step), 1)
     ts = list(range(start, end + 1, step))
     sel = f'{{MESH_GROUP="{_label(mesh_group)}"}}' if mesh_group else ""
@@ -179,23 +192,36 @@ def flow_paths(generated, networks, vpn_nets=(), vpn_clients=(), full_tunnel=Fal
     return out
 
 
-def build(flows, clients, metrics, mesh_group=None, alerts=None, paths=None):
+def build(flows, clients, metrics, mesh_group=None, alerts=None, paths=None, disabled=None):
     """flows : flux attendus ({MESH_GROUP, CLIENT (émetteur), SERVER (récepteur)}) ; clients : état des sondes ;
-    paths : chemin de chaque sens (flow_paths)."""
+    paths : chemin de chaque sens (flow_paths) ; disabled : mesures désactivées par sens
+    (lib/st_disabled_flows.map_state) — un sens coupé sans flux attendu reste dessiné, sans mesure."""
+    disabled = {k: v for k, v in (disabled or {}).items() if mesh_group in (None, "", k[0])}
     flows = [f for f in flows if mesh_group in (None, "", f.get("MESH_GROUP"))]
+    known = {(f.get("MESH_GROUP"), f["CLIENT"], f["SERVER"]) for f in flows}
+    flows = flows + [{"MESH_GROUP": g, "CLIENT": s, "SERVER": d} for g, s, d in sorted(disabled) if (g, s, d) not in known]
     pairs = {}
     for f in flows:
         a, b, g = f["CLIENT"], f["SERVER"], f.get("MESH_GROUP")
         key = (min(a, b), max(a, b), g)
         link = pairs.setdefault(key, {"a": key[0], "b": key[1], "mesh_group": g, "directions": []})
         if not any(d["from"] == a and d["to"] == b for d in link["directions"]):
-            d = {"from": a, "to": b,
-                 "loss_pct": metrics.get("loss", {}).get((a, b, g)),
-                 "jitter_ms": metrics.get("jitter", {}).get((a, b, g)),
-                 "mos": metrics.get("mos", {}).get((a, b, g))}
+            off = disabled.get((g, a, b))
+            # UDP coupé (et appliqué) : les dernières valeurs encore dans la fenêtre sont périmées
+            m = {} if off and "iperf3-udp" in off["tests"] and "iperf3-udp" not in off["pending"] else metrics
+            # MTU du chemin : mesurée par l'écho, masquée quand l'écho du sens est coupé
+            e = {} if off and "echo" in off["tests"] and "echo" not in off["pending"] else metrics
+            pmtu = e.get("pmtu", {}).get((a, b, g))
+            d = {"from": a, "to": b, "disabled": off,
+                 "loss_pct": m.get("loss", {}).get((a, b, g)),
+                 "jitter_ms": m.get("jitter", {}).get((a, b, g)),
+                 "mos": m.get("mos", {}).get((a, b, g)),
+                 "ooo_pct": m.get("ooo", {}).get((a, b, g)),
+                 "pmtu_bytes": int(pmtu) if pmtu is not None else None,
+                 "pmtu_capped": pmtu is not None and (a, b, g) in e.get("pmtu_capped", {})}
             # Qualité de CE sens (la carte dessine une flèche par sens) ; le RTT est celui de la paire
             d["grade"] = {"loss": grade("loss", d["loss_pct"]), "jitter": grade("jitter", d["jitter_ms"]),
-                          "mos": grade("mos", d["mos"])}
+                          "mos": grade("mos", d["mos"]), "ooo": grade("ooo", d["ooo_pct"])}
             path = (paths or {}).get((a, b, g)) or {}
             d["via"], d["address"] = path.get("via", "unknown"), path.get("address")
             link["directions"].append(d)
@@ -205,18 +231,21 @@ def build(flows, clients, metrics, mesh_group=None, alerts=None, paths=None):
         rtt = metrics.get("rtt", {}).get((link["a"], link["b"]), metrics.get("rtt", {}).get((link["b"], link["a"])))
         link.update(loss_pct=_worst([x["loss_pct"] for x in d], "loss"),
                     jitter_ms=_worst([x["jitter_ms"] for x in d], "jitter"),
-                    mos=_worst([x["mos"] for x in d], "mos"), rtt_ms=rtt)
+                    mos=_worst([x["mos"] for x in d], "mos"), ooo_pct=_worst([x["ooo_pct"] for x in d], "ooo"),
+                    rtt_ms=rtt)
         link["grade"] = {"loss": grade("loss", link["loss_pct"]), "jitter": grade("jitter", link["jitter_ms"]),
-                         "mos": grade("mos", link["mos"]), "rtt": grade("rtt", rtt)}
+                         "mos": grade("mos", link["mos"]), "rtt": grade("rtt", rtt),
+                         "ooo": grade("ooo", link["ooo_pct"])}
         link["alerts"] = [f"{x.get('CLIENT')} → {x.get('SERVER')} {x.get('METRIC')}" for x in (alerts or [])
                           if x.get("MESH_GROUP") == link["mesh_group"] and {x.get("CLIENT"), x.get("SERVER")} == {link["a"], link["b"]}]
         links.append(link)
     used = {x for l in links for x in (l["a"], l["b"])}
     nodes = [{"id": c["uid"], "status": c.get("status", "UNKNOWN"), "behind_nat": bool(c.get("behind_nat")),
+              "nat_declared": bool(c.get("nat_declared")),
               "mesh_groups": c.get("mesh_groups", []), "host": c.get("host")}
              for c in clients if mesh_group in (None, "") or c["uid"] in used]
     known = {n["id"] for n in nodes}
-    nodes += [{"id": u, "status": "UNKNOWN", "behind_nat": False, "mesh_groups": [], "host": None}
+    nodes += [{"id": u, "status": "UNKNOWN", "behind_nat": False, "nat_declared": False, "mesh_groups": [], "host": None}
               for u in sorted(used - known)]
     return {"nodes": nodes, "links": sorted(links, key=lambda l: (l["mesh_group"] or "", l["a"], l["b"])),
             "grades": {k: list(v) for k, v in GRADES.items()}}

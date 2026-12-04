@@ -84,3 +84,11 @@ def test_busiest_client_is_reported():
     hub["H"]["CONNECTORS"].update({"H->B": {"BANDWIDTH": "100K", "INTERVAL": "1"}})
     a = cap.assess(cap.measure({}), cap.measure(hub), cap.limits({}))
     assert a["busiest"] == "H" and a["after"]["clients"]["H"]["connectors"] == 2
+
+
+def test_an_echo_only_connector_is_not_an_iperf3_flow():
+    generated = {"A": {"CONNECTORS": {"k1": {"BANDWIDTH": "100K", "INTERVAL": "1"},
+                                      "k2": {"BANDWIDTH": "100K", "INTERVAL": "1", "IPERF3": False}}, "LISTENERS": {}}}
+    m = cap.measure(generated)
+    assert m["total_flows"] == 1 and m["clients"]["A"]["connectors"] == 1 and m["clients"]["A"]["processes"] == 1
+    assert m["clients"]["A"]["kbps_out"] == 100 and m["points_per_s"] == 1.0

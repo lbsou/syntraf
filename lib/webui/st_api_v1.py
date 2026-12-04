@@ -127,6 +127,11 @@ def duplicate_mesh_group(uid):
     return jsonify(result), (200 if result["dry_run"] else 201)
 
 
+@st_api_v1.post("/config/disabled_flows")
+def set_disabled_flows():
+    return jsonify(ops.set_disabled_flows(_state(), _body(), _actor(), _dry_run()))
+
+
 # ------------------------------------------------------------------------------- clients et bases (configuration)
 
 def _created(result):
@@ -871,6 +876,10 @@ OPENAPI = {
                                           "put": _op("Update a profile (applied live to its mesh groups)",
                                                      False, True, ("uid",)),
                                           "delete": _op("Delete an unused profile", False, True, ("uid",))},
+        "/api/v1/config/disabled_flows": {"post": _op(
+            "Disable or re-enable measurements between two probes, direction by direction ({A, B, MESH_GROUPS, "
+            "ACTION: disable|enable, DIRECTIONS: {\"A>B\": [echo, iperf3-udp, iperf3-tcp]}, REASON, COMMENT})",
+            True, True)},
         "/api/v1/config/tcp_tests": {"get": _op("Scheduled short TCP tests"),
                                      "post": _op("Schedule a TCP test (UID, MESH_GROUP, EVERY, DURATION, DIRECTION, "
                                                  "PARALLEL, WINDOW, MSS, CONGESTION, BANDWIDTH, DSCP, OMIT, MODE "

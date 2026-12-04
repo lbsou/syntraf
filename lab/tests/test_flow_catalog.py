@@ -155,3 +155,48 @@ def test_pairs_of_probes_both_behind_a_nat_are_published_so_dashboards_can_say_w
     assert [(p["MESH_GROUP"], p["CLIENT"], p["SERVER"]) for p in pairs] == [("G", "LTE", "SAT"), ("G", "SAT", "LTE")]
     points = fc.nat_pair_points(pairs)
     assert points[0]["measurement"] == "SYNTRAF_FLOW" and points[0]["fields"] == {"NAT_PAIR": 1}
+
+
+def connector(sender, receiver, group="G2", dscp="0", **extra):
+    return dict(listener(sender, receiver, group, dscp), **extra)
+
+
+def test_a_pair_without_any_echo_is_tagged():
+    generated = {
+        "A": {"LISTENERS": {"l1": listener("B", "A", "G2")}, "CONNECTORS": {"c1": connector("A", "B", ECHO=False)}},
+        "B": {"LISTENERS": {"l2": listener("A", "B", "G2")}, "CONNECTORS": {"c2": connector("B", "A", ECHO=False)}},
+        "C": {"LISTENERS": {"l3": listener("A", "C", "G2")}, "CONNECTORS": {"c3": connector("C", "A")}},
+    }
+    flows = {(f["CLIENT"], f["SERVER"]): f for f in fc.expected_flows(CONFIG, generated)}
+    assert flows[("A", "B")]["ECHO"] == "0" and flows[("B", "A")]["ECHO"] == "0"
+    assert "ECHO" not in flows[("A", "C")]
+
+
+def test_an_echo_only_pair_is_published_as_echo_only_flows():
+    generated = {"A": {"LISTENERS": {}, "CONNECTORS": {"c1": connector("A", "B", dscp="46", IPERF3=False)}},
+                 "B": {"LISTENERS": {}, "CONNECTORS": {}}}
+    flows = fc.expected_flows(CONFIG, generated)
+    assert flows == []
+    echo = fc.echo_only_flows(CONFIG, generated, flows)
+    assert [(f["CLIENT"], f["SERVER"], f["UDP"], f["UID"]) for f in echo] == [("A", "B", "0", "A__TO__B__ON__DSCP46")]
+    assert all(f["MESH_GROUP"] == "G2" and f["CLIENT_ROLE"] == "member" for f in echo)
+    with_nat = dict(CONFIG, SERVER_CLIENT=[{"UID": "A", "BEHIND_NAT": True}])   # son connecteur porte les deux sens
+    assert sorted((f["CLIENT"], f["SERVER"]) for f in fc.echo_only_flows(with_nat, generated, flows)) == [
+        ("A", "B"), ("B", "A")]
+
+
+def test_a_direction_with_udp_keeps_no_echo_only_twin():
+    generated = {"A": {"LISTENERS": {"l1": listener("B", "A", "G2")}, "CONNECTORS": {"c1": connector("A", "B", IPERF3=False)}},
+                 "B": {"LISTENERS": {}, "CONNECTORS": {"c2": connector("B", "A")}}}
+    flows = fc.expected_flows(CONFIG, generated)
+    assert [(f["CLIENT"], f["SERVER"]) for f in flows] == [("B", "A")]
+    assert [(f["CLIENT"], f["SERVER"]) for f in fc.echo_only_flows(CONFIG, generated, flows)] == [("A", "B")]
+
+
+def test_publication_includes_the_echo_only_flows(monkeypatch):
+    written = []
+    monkeypatch.setattr(fc, "_write", lambda points, conn_db, what: written.extend(points) or True)
+    generated = {"A": {"LISTENERS": {}, "CONNECTORS": {"c1": connector("A", "B", IPERF3=False)}}}
+    fc.publish_expected(CONFIG, generated, {})
+    assert {(p["tags"]["CLIENT"], p["tags"].get("UDP")) for p in written if p["fields"] == {"EXPECTED": 1}} == {
+        ("A", "0")}

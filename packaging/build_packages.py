@@ -13,9 +13,11 @@ Le package serveur embarque aussi VictoriaMetrics et Grafana, déjà reliés : S
 qui lit aussi /metrics ; Grafana est provisionné avec la source de données et les tableaux de bord de SYNTRAF
 (lib/st_grafana_dashboards.py). Mêmes versions que le lab (lab/config/lab.env).
 
-iperf3v : Linux, un binaire statique (musl) construit ici dans un conteneur Alpine depuis le tag IPERF3V_TAG, valable
-sur Debian, RHEL et Alpine ; Windows, la release publiée ; macOS, aucun binaire publié : l'installation utilise
-l'iperf3 du système s'il existe. La construction a besoin d'Internet et de Docker (Linux) ; pas l'installation.
+iperf3v : les archives de la release IPERF3V_TAG du fork, vérifiées contre son SHA256SUMS. Linux : binaire statique
+(musl), valable sur Debian, RHEL et Alpine ; Windows : l'exe et ses DLL ; le paquet macOS utilise l'iperf3 du système.
+Le paquet du serveur porte aussi les bundles des trois plateformes (app/iperf3v/), qu'il livre à ses sondes, et la
+release GitHub les joint avec leur manifeste signé (syntraf-iperf3v-<v>.json). La construction a besoin d'Internet
+et de Docker (wheels musl) ; pas l'installation.
 """
 import argparse
 import hashlib
@@ -41,7 +43,7 @@ HERE = Path(__file__).resolve().parent
 CACHE = HERE / "cache"
 DIST = ROOT / "dist"
 PY_VERSION, PY_BUILD = "3.14.10", "20261124"
-IPERF3V_TAG = "v3.22.1-v2"  # v3.22.1-v3 (binaire macOS) : quand sa release sera publiée
+IPERF3V_TAG = "v3.22.1-v4"  # v4 : hors d'ordre à chaque intervalle UDP (le paquet macOS garde l'iperf3 du système)
 VM_VERSION, GRAFANA_VERSION = "v1.157.0", "13.3.2"
 
 TARGETS = {
@@ -115,22 +117,81 @@ def wheels(target, role):
     return out
 
 
-def iperf3v_linux_static():
-    """iperf3v statique (musl) : un seul binaire pour toutes les distributions Linux. Construit dans Alpine."""
-    out = CACHE / f"iperf3v-{IPERF3V_TAG}-linux-static"
-    if out.exists():
-        return out
-    script = ("set -e; apk add -q build-base git openssl-dev openssl-libs-static linux-headers; "
-              f"git clone -q --depth 1 --branch {IPERF3V_TAG} https://github.com/lbsou/iperf3v.git /b; cd /b; "
-              "./configure -q --disable-shared --enable-static-bin >/dev/null; make -s -j$(nproc) >/dev/null; "
-              "strip src/iperf3; ./src/iperf3 --version | head -1; cp src/iperf3 /out/iperf3v")
-    tmp = CACHE / "iperf3v-build"
-    tmp.mkdir(parents=True, exist_ok=True)
-    print("  iperf3v statique (conteneur Alpine)")
-    subprocess.run(["docker", "run", "--rm", "-v", f"{tmp}:/out", "alpine:3", "sh", "-c", script], check=True,
-                   env=dict(os.environ, MSYS_NO_PATHCONV="1"))
-    (tmp / "iperf3v").replace(out)
-    return out
+# Bundles iperf3v (un par plateforme) : livrés aux sondes par la mise à jour à distance (lib/st_iperf3_bundle.py).
+# Tirés des archives de la release du fork, vérifiées contre son SHA256SUMS ; Linux aussi (statique musl construit
+# par la CI du fork : plus de compilation locale). Contenu à plat : le binaire, et ses DLL sous Windows.
+BUNDLE_PLATFORMS = {"linux-x86_64": "tar.gz", "windows-x86_64": "zip", "macos-arm64": "tar.gz"}
+
+
+def _bundle_members(platform, asset):
+    """[(nom, octets)] utiles de l'archive du fork : le binaire (et les DLL sous Windows), à plat."""
+    if platform == "windows-x86_64":
+        with zipfile.ZipFile(asset) as z:
+            return sorted((Path(n).name, z.read(n)) for n in z.namelist()
+                          if not n.endswith("/") and n.lower().endswith((".exe", ".dll")))
+    with tarfile.open(asset) as z:
+        binary = next(m for m in z.getmembers() if m.isfile() and m.name.endswith("/bin/iperf3v"))
+        return [("iperf3v", z.extractfile(binary).read())]
+
+
+def _write_bundle(path, files):
+    """Archive reproductible (entrées triées, dates à 0, gzip sans date) : même empreinte à chaque construction."""
+    import gzip
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz, \
+            tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name, data in sorted(files):
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = len(data), 0, 0o755, 0, 0, "", ""
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def iperf3v_bundles():
+    """(version iperf3v, {plateforme: chemin du bundle}) depuis la release IPERF3V_TAG du fork."""
+    version = IPERF3V_TAG[1:]
+    out = {}
+    for platform, ext in BUNDLE_PLATFORMS.items():
+        asset = iperf3v_asset(f"iperf3v-{version}-{platform}.{ext}")
+        out[platform] = _write_bundle(CACHE / "bundles" / f"iperf3v-{version}-{platform}.tar.gz",
+                                      _bundle_members(platform, asset))
+    return version, out
+
+
+def bundle_index(version, bundles):
+    return {"version": version, "bundles": {p: {"file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                                                "size": path.stat().st_size} for p, path in sorted(bundles.items())}}
+
+
+def bundle_payload():
+    """[(chemin dans le paquet, octets)] : les bundles et leur index, rangés avec le code du serveur (app/iperf3v/)."""
+    import json
+    version, bundles = iperf3v_bundles()
+    entries = [(f"payload/app/iperf3v/{path.name}", path.read_bytes()) for path in bundles.values()]
+    index = json.dumps(bundle_index(version, bundles), indent=1, sort_keys=True).encode()
+    return entries + [("payload/app/iperf3v/index.json", index)]
+
+
+def iperf3v_linux_binary():
+    """Binaire iperf3v Linux (statique) du paquet : celui du bundle linux-x86_64, le même que la sonde recevrait."""
+    _, bundles = iperf3v_bundles()
+    with tarfile.open(bundles["linux-x86_64"]) as t:
+        return t.extractfile("iperf3v").read()
+
+
+def publish_bundles(version, private_key):
+    """Bundles joints à la release GitHub, avec leur manifeste signé à part (syntraf-iperf3v-<v>.json + .sig)."""
+    import shutil as _shutil
+    from lib import st_github_update
+    iperf_version, bundles = iperf3v_bundles()
+    for path in bundles.values():
+        _shutil.copyfile(path, DIST / path.name)
+    index = bundle_index(iperf_version, bundles)
+    manifest = st_github_update.bundles_manifest_bytes({"syntraf_version": version, "iperf3v_version": iperf_version,
+                                                        "bundles": index["bundles"]})
+    (DIST / f"syntraf-iperf3v-{version}.json").write_bytes(manifest)
+    (DIST / f"syntraf-iperf3v-{version}.json.sig").write_text(st_github_update.sign(manifest, private_key) + "\n",
+                                                               encoding="ascii")
 
 
 def iperf3v_asset(name):
@@ -381,8 +442,10 @@ def build(target, role, version):
         a.add_file(f"payload/stack/grafana.{ext}", grafana(target))
         for name, data in dashboards():
             a.add_bytes(f"payload/grafana-dashboards/{name}", data)
+        for name, data in bundle_payload():  # bundles iperf3v que le serveur distribue à ses sondes
+            a.add_bytes(name, data)
     if t["iperf"] == "linux-static":
-        a.add_file("payload/bin/iperf3v", iperf3v_linux_static(), 0o755)
+        a.add_bytes("payload/bin/iperf3v", iperf3v_linux_binary(), 0o755)
     elif t["iperf"] == "windows":
         with zipfile.ZipFile(iperf3v_windows()) as z:
             for n in z.namelist():
@@ -417,6 +480,8 @@ def server_release(version):
         sig = st_github_update.sign(manifest, release_key.load_private())
         (DIST / f"syntraf-release-{version}.json.sig").write_text(sig + "\n", encoding="ascii")
         print(f"{name} : signée")
+        publish_bundles(version, release_key.load_private())
+        print(f"bundles iperf3v {IPERF3V_TAG[1:]} : signés (syntraf-iperf3v-{version}.json)")
     else:
         print(f"ATTENTION : {name} NON SIGNÉE (pas de clé {release_key.key_path()}) : les serveurs ne la proposeront pas")
 

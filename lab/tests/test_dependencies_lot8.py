@@ -212,7 +212,7 @@ def test_the_live_map_pays_one_timeout_not_one_per_query_when_the_database_hangs
     st_live_map.read_host(admin, 1_800_000_000)
     st_live_map.read_alerts(admin, 1_800_000_000)
     elapsed = time.monotonic() - t0
-    assert metrics == {"loss": {}, "jitter": {}, "mos": {}, "rtt": {}}  # dégradée, sans couleurs
+    assert metrics == {k: {} for k in st_live_map.QUERIES}  # dégradée, sans couleurs
     assert elapsed < 1.2, f"{elapsed:.1f} s : 14 requêtes en série, chacune attend son délai (0,3 s)"
 
 

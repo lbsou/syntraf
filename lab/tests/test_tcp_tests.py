@@ -228,3 +228,10 @@ def test_after_a_server_restart_the_latest_results_come_from_the_database():
     assert (r["server"], r["client"], r["direction"], r["test"]) == ("NAT1", "A", "upload", "T1")
     assert r["BITRATE_MBPS"] == 2.05 and r["FAILED"] == 0 and r["time"].startswith("2026-11-23")
     assert "WINDOW_BYTES" not in r  # valeur d'un autre test
+
+
+def test_the_scheduler_skips_a_direction_that_is_not_allowed():
+    s = tt.Scheduler(start_delay_s=0)
+    s.run_now("T1")
+    jobs = s.tick(1000.0, TESTS, lambda t: [("A", "B", "10.0.0.2")], allowed=lambda t, i, r, d: d == "download")
+    assert [j["direction"] for j in jobs + list(s.queue)] == ["download"]

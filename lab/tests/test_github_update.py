@@ -147,3 +147,63 @@ def test_the_checker_uses_the_proxy_of_the_settings(monkeypatch):
     assert seen == ["http://u:secret@proxy.example:3128"]
     assert "secret" not in st["error"] and "proxy.example:3128" in st["error"]
     assert st["proxy"] == "http://u:***@proxy.example:3128"
+
+
+# ---------------------------------------------------------------- bundles iperf3v joints à la release
+
+BUNDLE = b"iperf3v linux bundle bytes"
+
+
+def with_bundles(get, version="0.45.20", signed=True, bundle=BUNDLE, key=KEY, syntraf_version=None):
+    """Ajoute à un faux GitHub les bundles et leur manifeste signé (syntraf-iperf3v-<version>.json)."""
+    import json as _json
+    base = f"https://github.com/lbsou/syntraf/releases/download/v{version}/"
+    name = "iperf3v-3.22.1-v4-linux-x86_64.tar.gz"
+    manifest = gu.bundles_manifest_bytes({"syntraf_version": syntraf_version or version, "iperf3v_version": "3.22.1-v4",
+                                          "bundles": {"linux-x86_64": {"file": name, "size": len(BUNDLE),
+                                                                       "sha256": hashlib.sha256(BUNDLE).hexdigest()}}})
+    extra = {base + name: bundle, base + f"syntraf-iperf3v-{version}.json": manifest}
+    if signed:
+        extra[base + f"syntraf-iperf3v-{version}.json.sig"] = gu.sign(manifest, key).encode()
+    api = _json.loads(get(API))
+    api["assets"] += [{"name": u.rsplit("/", 1)[1], "browser_download_url": u} for u in extra]
+    extra[API] = _json.dumps(api).encode()
+
+    def http_get(url):
+        return extra[url] if url in extra else get(url)
+    return http_get
+
+
+def apply_with(tmp_path, get):
+    out = gu.apply(get, "0.45.13", str(tmp_path), "/opt/python3", keys=[PUB],
+                   stage=lambda base, path, sha, rid, py: None, request_restart=lambda base: None)
+    return out, tmp_path / "releases" / "0.45.20+abc123" / "iperf3v"
+
+
+def test_a_github_update_stores_the_bundles_beside_the_staged_release(tmp_path):
+    out, folder = apply_with(tmp_path, with_bundles(release()))
+    assert out["release"] == "0.45.20+abc123"
+    index = json.loads((folder / "index.json").read_text())
+    assert index["version"] == "3.22.1-v4" and (folder / index["bundles"]["linux-x86_64"]["file"]).read_bytes() == BUNDLE
+
+
+def test_a_bad_bundle_does_not_stop_the_server_update(tmp_path):
+    out, folder = apply_with(tmp_path, with_bundles(release(), bundle=b"tampered"))
+    assert out["release"] == "0.45.20+abc123" and not (folder / "index.json").exists()
+
+
+def test_unsigned_or_foreign_bundles_are_ignored(tmp_path):
+    other = ed25519.Ed25519PrivateKey.generate()
+    for get in (with_bundles(release(), signed=False), with_bundles(release(), key=other),
+                with_bundles(release(), syntraf_version="0.45.19")):
+        out, folder = apply_with(tmp_path, get)
+        assert out["release"] == "0.45.20+abc123" and not (folder / "index.json").exists()
+
+
+def test_a_release_without_bundles_changes_nothing(tmp_path):
+    out, folder = apply_with(tmp_path, release())
+    assert out["release"] == "0.45.20+abc123" and not folder.exists()
+
+
+def test_the_release_manifest_keeps_its_fields_for_older_servers():
+    assert gu.MANIFEST_FIELDS == ("version", "id", "file", "sha256", "size", "profile")

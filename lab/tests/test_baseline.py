@@ -267,3 +267,160 @@ def test_listeners_hear_each_opened_alert_once_and_a_failing_listener_changes_no
     finally:
         bl.OPEN_LISTENERS.clear()
     assert heard == [("A", "B", "loss", NOW + 120)] and len(book.open()) == 1
+
+
+# ------------------------------------------------------------------------------------------ MTU du chemin
+
+class PmtuVm:
+    """MTU de A → B (groupe G) : 1500 pendant 7 jours ; la valeur des 30 dernières minutes est `now_bytes` ;
+    paquets du groupe : `packet_size` octets de charge UDP."""
+
+    def __init__(self, now_bytes, packet_size=218, capped=False):
+        self.now_bytes, self.packet_size, self.capped = now_bytes, packet_size, capped
+        self.queries = []
+
+    def query_range(self, q, start, end, step):
+        self.queries.append(q)
+        if "SYNTRAF_PMTU_BYTES" not in q or self.capped:
+            return []
+        return [{"metric": {"MESH_GROUP": "G", "SRC": "A", "DST": "B"},
+                 "values": [[t, "1500"] for t in range(int(start), int(end), step)]}]
+
+    def query(self, q):
+        self.queries.append(q)
+        if "SYNTRAF_GROUP_PACKET_SIZE" in q:
+            return [{"metric": {"MESH_GROUP": "G"}, "value": [0, str(self.packet_size)]}]
+        if "SYNTRAF_PMTU_BYTES" not in q or self.now_bytes is None or (self.capped and "SYNTRAF_PMTU_CAPPED" in q):
+            return []
+        return [{"metric": {"MESH_GROUP": "G", "SRC": "A", "DST": "B"}, "value": [0, str(self.now_bytes)]}]
+
+
+def run(vm, book, n=3, **kw):
+    for i in range(n):
+        bl.evaluate(vm, now=NOW + 60 * i, book=book, specs=[bl.METRICS["mtu"]], **kw)
+
+
+def test_the_guard_keeps_pmtu_points_of_the_probe_itself():
+    from lib import st_channel_guard as guard
+    mine = {"measurement": "SYNTRAF_PMTU", "tags": {"SERVER": "A", "CLIENT": "B", "SRC": "A", "DST": "B"},
+            "fields": {"BYTES": 1500}}
+    other = dict(mine, tags=dict(mine["tags"], SERVER="B"))
+    assert guard.authorized_points([mine, other], "A") == ([mine], 1)
+
+
+def test_a_drop_of_the_path_mtu_opens_an_alert_on_the_right_flow():
+    book = bl.AlertBook()
+    run(PmtuVm(1420), book)
+    alerts = book.open()
+    assert len(alerts) == 1 and alerts[0]["METRIC"] == "mtu"
+    assert (alerts[0]["CLIENT"], alerts[0]["SERVER"]) == ("A", "B")  # émetteur → récepteur
+    assert "1420" in alerts[0]["explanation"] and "1500" in alerts[0]["explanation"]
+
+
+def test_the_same_mtu_or_a_tiny_change_never_alerts():
+    for value in (1500, 1496):
+        book = bl.AlertBook()
+        run(PmtuVm(value), book)
+        assert book.open() == []
+
+
+def test_a_capped_value_never_alerts():
+    book = bl.AlertBook()
+    run(PmtuVm(1000, capped=True), book)
+    assert book.open() == []
+
+
+def test_the_path_mtu_is_judged_on_the_last_value_of_30_minutes():
+    vm = PmtuVm(1420)
+    run(vm, bl.AlertBook(), n=1)
+    assert any("last_over_time(SYNTRAF_PMTU_BYTES" in q and "[30m]" in q for q in vm.queries)
+
+
+def test_fragmentation_opens_while_the_mtu_is_below_the_packets():
+    book = bl.AlertBook()
+    run(PmtuVm(1400, packet_size=1400), book)
+    frag = [a for a in book.open() if a["METRIC"] == "mtu_fragmentation"]
+    assert len(frag) == 1 and (frag[0]["CLIENT"], frag[0]["SERVER"]) == ("A", "B")
+    assert "fragmented" in frag[0]["explanation"] and "1400" in frag[0]["explanation"]
+    vm = PmtuVm(1500, packet_size=1400)
+    for i in range(3, 6):
+        bl.evaluate(vm, now=NOW + 60 * i, book=book, specs=[bl.METRICS["mtu"]])
+    assert not [a for a in book.open() if a["METRIC"] == "mtu_fragmentation"]
+
+
+def test_no_fragmentation_alert_when_the_packets_exceed_1500():
+    book = bl.AlertBook()
+    run(PmtuVm(1500, packet_size=1480), book)
+    assert not [a for a in book.open() if a["METRIC"] == "mtu_fragmentation"]
+
+
+def test_a_maintenance_window_pauses_the_mtu_alerts_of_its_flow():
+    from lib import st_maintenance as mt
+    windows = [{"UID": "WORK_ON_B", "TARGET_TYPE": "node", "TARGET": "B", "MODE": "once",
+                "START": "2026-11-23T10:00", "END": "2026-11-23T12:00"}]
+    book = bl.AlertBook(open_after=1)
+    status = bl.evaluate(PmtuVm(1400, packet_size=1400), now=NOW, book=book, specs=[bl.METRICS["mtu"]],
+                         maintenance=mt.Maintenance(windows, NOW))
+    assert book.open() == [] and status["in_maintenance"] >= 1
+
+
+def test_the_mtu_alert_texts_are_translated():
+    import json
+    fr = json.loads((Path(__file__).resolve().parents[2] / "lib/webui/static/i18n/fr.json").read_text(encoding="utf-8"))
+    assert "Path MTU" in fr
+
+
+class ResizedGroupVm(PmtuVm):
+    """Trouvé au lab : la taille de paquet est aussi une étiquette de SYNTRAF_GROUP_PACKET_SIZE ; après un changement
+    (1400 → 218), l'ancienne série reste visible une heure à côté de la nouvelle."""
+
+    def query(self, q):
+        self.queries.append(q)
+        if "SYNTRAF_GROUP_PACKET_SIZE" in q:
+            old = {"MESH_GROUP": "G", "PACKET_SIZE": "1400 B"}
+            new = {"MESH_GROUP": "G", "PACKET_SIZE": "218 B"}
+            if q.startswith("max by (MESH_GROUP)"):  # agrégée comme VictoriaMetrics : la plus grande des deux
+                return [{"metric": {"MESH_GROUP": "G"}, "value": [0, "1400"]}]
+            if "tlast_over_time" in q:
+                return [{"metric": old, "value": [0, str(NOW - 1200)]}, {"metric": new, "value": [0, str(NOW - 20)]}]
+            named = {"__name__": "SYNTRAF_GROUP_PACKET_SIZE"}  # last_over_time garde le nom (VictoriaMetrics)
+            return [{"metric": dict(old, **named), "value": [0, "1400"]}, {"metric": dict(new, **named), "value": [0, "218"]}]
+        return super().query(q)
+
+
+def test_the_fragmentation_rule_uses_the_packet_size_in_force_not_an_older_one():
+    assert bl.group_packet_sizes(ResizedGroupVm(1400)) == {"G": 218.0}
+    book = bl.AlertBook()
+    run(ResizedGroupVm(1400), book)
+    assert not [a for a in book.open() if a["METRIC"] == "mtu_fragmentation"]
+
+
+class CappedHistoryVm(PmtuVm):
+    """Retour d'une paire NAT : 1500 plafonné (borne basse) pendant des jours, puis 1300 mesuré franchement."""
+
+    def query_range(self, q, start, end, step):
+        self.queries.append(q)
+        if "CAPPED" in q:  # un historique qui exclut les bornes basses est vide
+            return []
+        return super().query_range(q, start, end, step)
+
+
+def test_a_drop_of_a_reverse_direction_that_was_capped_opens_the_alert():
+    book = bl.AlertBook()
+    run(CappedHistoryVm(1300), book)
+    alerts = [a for a in book.open() if a["METRIC"] == "mtu"]
+    assert len(alerts) == 1 and "1300" in alerts[0]["explanation"] and "1500" in alerts[0]["explanation"]
+
+
+def test_the_judged_value_still_excludes_the_lower_bounds():
+    vm = CappedHistoryVm(1000, capped=True)
+    run(vm, bl.AlertBook())
+    assert any("SYNTRAF_PMTU_CAPPED" in q for q in vm.queries if "[30m]" in q)  # la valeur actuelle les écarte
+    assert not any("CAPPED" in q for q in vm.queries if "max_over_time" in q)  # l'historique les garde
+
+
+def test_the_ppoe_drop_alerts_and_a_few_bytes_do_not():
+    for value, alerts in ((1492, 1), (1497, 0), (1496, 0)):
+        book = bl.AlertBook()
+        run(PmtuVm(value), book)
+        assert len([a for a in book.open() if a["METRIC"] == "mtu"]) == alerts, value

@@ -3,6 +3,7 @@ from lib.st_process_and_thread import st_obj_process_n_thread
 from lib.st_iperf import *
 from lib.st_influxdb import *
 import json
+import math
 import time
 import re
 from datetime import datetime, timezone as _tz
@@ -100,8 +101,8 @@ def clamp_loss(loss, packet_loss):
 
 
 def json_interval(event, iperf3_obj, now=None):
-    """Mesures du sens reçu : {utime, timestamp, bitrate_kbps, jitter, loss, packet_loss, packet_total}, ou None
-    (émetteur seul).
+    """Mesures du sens reçu : {utime, timestamp, bitrate_kbps, jitter, loss, packet_loss, packet_total,
+    out_of_order}, ou None (émetteur seul). out_of_order : None si iperf3 ne le donne pas (iperf3v < 3.22.1-v4).
 
     Heure : début de session + end de l'intervalle, la cadence d'iperf3. Mais iperf3 annonce end = 1, 2, 3… s alors
     que ses intervalles arrivent de plus en plus tard : sur une longue session, « début + end » prenait des minutes de
@@ -123,6 +124,10 @@ def json_interval(event, iperf3_obj, now=None):
     packets = int(rx.get("packets") or 0)
     # paquets hors ordre : iperf3 annonce une perte négative quand un paquet compté perdu arrive en retard
     lost = max(0, int(rx.get("lost_packets") or 0))
+    ooo = rx.get("out_of_order")
+    # valeur inexploitable (NaN, infini, texte) : rien pour le hors d'ordre, le reste de l'intervalle est gardé
+    ooo = max(0, int(ooo)) if isinstance(ooo, (int, float)) and not isinstance(ooo, bool) and math.isfinite(ooo) \
+        else None
     loss, jitter = min(100.0, max(0.0, float(rx.get("lost_percent") or 0))), float(rx.get("jitter_ms") or 0)
     if packets == 0:  # plus rien reçu dans l'intervalle (comme la ligne texte « 0/0 (0%) »)
         loss, jitter = 100.0, 0.0
@@ -130,7 +135,7 @@ def json_interval(event, iperf3_obj, now=None):
         iperf3_obj.measured_at = time.monotonic()
     return {"utime": utime, "timestamp": datetime.fromtimestamp(utime, _tz.utc),
             "bitrate_kbps": float(rx.get("bits_per_second") or 0) / 1000, "jitter": jitter, "loss": loss,
-            "packet_loss": lost, "packet_total": packets}
+            "packet_loss": lost, "packet_total": packets, "out_of_order": ooo}
 
 
 def json_error(event, iperf3_obj):
@@ -419,7 +424,8 @@ def _parse_json(event, _config, edge_key, edge_type, dict_data_to_send_to_server
             for point in SILENCE.record(st_outage.flow_uid(ctx), m["utime"], read_interval_s(_config, section[:-1], edge_key), ctx):
                 st_outage.enqueue(dict_data_to_send_to_server, point, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE)
             save_to_server([flow[0], flow[1], m["timestamp"], m["utime"], m["bitrate_kbps"], m["jitter"], m["loss"]],
-                           _config, section, edge_key, m["packet_loss"], m["packet_total"], dict_data_to_send_to_server)
+                           _config, section, edge_key, m["packet_loss"], m["packet_total"], dict_data_to_send_to_server,
+                           out_of_order=m["out_of_order"])
     except Exception as exc:
         log.error(f"_parse_json:{type(exc).__name__}:{exc}", exc_info=True)
         return False

@@ -84,9 +84,10 @@ v1.1 - Tell someone aka HERALD
 
 v1.2 - See further aka LENS
  [ ] IPv6 flows, side by side with IPv4
- [ ] Out-of-order packets (reported by iperf3, not stored yet)
+ [X] Out-of-order packets (iperf3v 3.22.1-v4 reports them at every interval; Grafana and live map)
+ [X] Remote updates deliver iperf3v too (bundle per platform, in the folder of each release, catch-up at connection)
  [ ] One-way latency (the probe clock offset is already measured)
- [ ] Path MTU discovery, alert when it drops
+ [X] Path MTU discovery, alert when it drops (echo with DF, both directions; drop and fragmentation alerts)
  [ ] Application probes: DNS resolution, HTTP(S) (TTFB, TLS), TCP connect to targets outside the mesh
 
 v1.3 - Show the boss aka LEDGER

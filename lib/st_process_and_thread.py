@@ -430,6 +430,9 @@ def register_iperf3_client(config, connector_key, connector_value, threads_n_pro
     """Crée l'objet du flux et l'ajoute à la liste : instantané, fait sous EDGES_LOCK par la surveillance (la
     décision et l'enregistrement sont atomiques face à NEWCONFIG). Renvoie l'objet, ou None s'il n'y a rien à lancer."""
     try:
+        # Connecteur d'echo seul (UDP désactivé dans ce sens, lib/st_disabled_flows.py) : pas d'iperf3
+        if connector_value.get('IPERF3') is False:
+            return None
         # If this is a dynamic IP client, do not start a connector until we have the IP address of the listener
         if config['CONNECTORS'][connector_key]['DESTINATION_ADDRESS'] != "0.0.0.0":
             iperf3_client_obj_process_n_thread = st_obj_process_n_thread(subproc=None, name=connector_key,
@@ -780,7 +783,11 @@ def terminate_listener_and_childs(threads_n_processes, listener_key, thr_temp, c
     if "in use" in (breath or "").lower() and getattr(thr_temp, "port", None):
         try:
             from lib import st_children
-            st_children.free_port(int(thr_temp.port), config.get('GLOBAL', {}).get('IPERF3_BINARY_PATH'))
+            from lib import st_iperf3_bundle
+            from lib.st_global import DefaultValues as _defaults
+            g = config.get('GLOBAL', {})
+            st_children.free_port(int(thr_temp.port), [g.get('IPERF3_BINARY_PATH'), g.get('_IPERF3_CONFIGURED')]
+                                  + st_iperf3_bundle.release_binaries(_defaults.SYNTRAF_INSTALL_DIR))
         except Exception as exc:  # noqa: BLE001 - le diagnostic ne doit pas empêcher la relance
             log.debug(f"free_port:{type(exc).__name__}:{exc}")
 

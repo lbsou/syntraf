@@ -1,5 +1,6 @@
 """Latence aller-retour (lib/st_twamp.py) : paquets TWAMP-Light (RFC 5357, mode non authentifié), réflecteur,
 mesure depuis la sonde qui initie (celle derrière un NAT), points pour la base, et prise en compte dans le MOS."""
+import socket
 import sys
 import time
 from pathlib import Path
@@ -53,7 +54,7 @@ CONFIG = {"CLIENT": {"CLIENT_UID": "STARLINK"},
 def test_targets_are_the_peers_of_the_connectors():
     targets = tw.targets(CONFIG)
     assert targets == [{"peer": "LAB_C1", "me": "STARLINK", "address": "172.30.0.31", "dscp": 46,
-                        "mesh_group": "VOICE", "interval": 1.0}]  # adresse inconnue (0.0.0.0) : rien à mesurer
+                        "mesh_group": "VOICE", "interval": 1.0, "bidir": True}]  # adresse inconnue (0.0.0.0) : rien à mesurer
 
 
 def test_points_are_tagged_like_a_flow_measured_here():
@@ -308,3 +309,186 @@ def test_a_real_echo_reports_the_dscp_of_both_directions():
         assert f["DSCP_OK_PCT_REV"] == 100.0 and f["DSCP_RECV_REV"] == 46
     finally:
         reflector.stop()
+
+
+# ------------------------------------------------------------------------------------------ MTU du chemin (st_pmtu)
+
+from lib import st_pmtu  # noqa: E402
+
+PMTU_TARGET = {"peer": "NODE_B", "me": "NODE_A", "address": "127.0.0.1", "dscp": 0, "mesh_group": "G", "interval": 1}
+
+
+def test_a_marked_request_gets_a_reply_of_its_own_size_never_more():
+    for size in (st_pmtu.MIN_IP, 1400, st_pmtu.MAX_IP):
+        pkt = st_pmtu.probe_packet(5, size, 46, full_reply=True)
+        reply = tw.reflect(pkt, received=1.0, sent=1.1, seq=1, received_tos=46 << 2)
+        assert len(reply) == len(pkt) and st_pmtu.full_reply_mark(reply)
+        assert tw.parse_reply(reply)["sender_seq"] == 5
+
+
+def test_an_unmarked_request_still_gets_a_small_reply():
+    pkt = st_pmtu.probe_packet(5, 1400, 46, full_reply=False)
+    reply = tw.reflect(pkt, received=1.0, sent=1.1, seq=1)
+    assert len(reply) == tw.PACKET_SIZE and not st_pmtu.full_reply_mark(reply)
+
+
+def test_a_marked_request_above_max_packet_is_ignored():
+    big = st_pmtu.probe_packet(5, 1500, 0, full_reply=True).ljust(tw.MAX_PACKET + 1, b"\0")
+    assert not tw.acceptable(big)
+
+
+def test_targets_know_the_nat_pairs():
+    cfg = {"CLIENT": {"CLIENT_UID": "NODE_A"}, "CONNECTORS": {
+        "c1": {"UID_SERVER": "NODE_B", "UID_CLIENT": "NODE_A", "DESTINATION_ADDRESS": "10.0.0.2", "DSCP": 0,
+               "MESH_GROUP": "G", "INTERVAL": 1, "BIDIR": True},
+        "c2": {"UID_SERVER": "NODE_C", "UID_CLIENT": "NODE_A", "DESTINATION_ADDRESS": "10.0.0.3", "DSCP": 0,
+               "MESH_GROUP": "G", "INTERVAL": 1}}}
+    assert {t["peer"]: t["bidir"] for t in tw.targets(cfg)} == {"NODE_B": True, "NODE_C": False}
+
+
+def test_measure_pmtu_on_the_loopback():
+    reflector = tw.Reflector(0, host="127.0.0.1", allowed=None).start()
+    try:
+        assert tw.measure_pmtu(dict(PMTU_TARGET, bidir=False), reflector.port) == (1500, None, False)
+        assert tw.measure_pmtu(dict(PMTU_TARGET, bidir=True), reflector.port) == (1500, 1500, True)
+    finally:
+        reflector.stop()
+
+
+def test_an_old_reflector_gives_the_forward_direction_only(monkeypatch):
+    real = tw.reflect
+
+    def old_reflect(pkt, received, sent, seq, ttl=255, received_tos=None):  # réflecteur 0.45.x : toujours petit
+        body = real(pkt, received, sent, seq, ttl, received_tos)
+        return body[:tw.PACKET_SIZE]
+    monkeypatch.setattr(tw, "reflect", old_reflect)
+    reflector = tw.Reflector(0, host="127.0.0.1", allowed=None).start()
+    try:
+        assert tw.measure_pmtu(dict(PMTU_TARGET, bidir=True), reflector.port) == (1500, None, False)
+    finally:
+        reflector.stop()
+
+
+def test_the_path_mtu_follows_a_reflector_that_drops_big_packets(monkeypatch):
+    # un chemin à 1400 : les paquets plus gros n'arrivent pas (DF, jetés en route)
+    real = tw.acceptable
+    monkeypatch.setattr(tw, "acceptable", lambda data: real(data) and len(data) + st_pmtu.HEADERS <= 1400)
+    reflector = tw.Reflector(0, host="127.0.0.1", allowed=None).start()
+    monkeypatch.setattr(st_pmtu, "REPLY_TIMEOUT_S", 0.05)
+    try:
+        assert tw.measure_pmtu(dict(PMTU_TARGET, bidir=False), reflector.port)[0] == 1400
+    finally:
+        reflector.stop()
+
+
+def test_pmtu_probes_do_not_touch_the_echo_measure():
+    reflector = tw.Reflector(0, host="127.0.0.1", allowed=None).start()
+    try:
+        fields = tw.measure_once(dict(PMTU_TARGET), reflector.port, count=5)
+        assert fields["LOSS_PCT"] == 0.0 and "BYTES" not in fields
+    finally:
+        reflector.stop()
+
+
+def test_the_manager_starts_and_stops_a_pmtu_loop_per_target(monkeypatch):
+    import threading
+    started = []
+    monkeypatch.setattr(tw.Manager, "_pmtu_loop", staticmethod(lambda t, port, stop, q, enq: started.append(t["peer"])))
+    monkeypatch.setattr(tw.Manager, "_loop", staticmethod(lambda t, port, stop, q, enq: None))
+    monkeypatch.setattr(tw, "Reflector", lambda port, allowed=None: type("R", (), {
+        "port": port, "start": lambda self: self, "stop": lambda self: None, "set_allowed": lambda self, a: None})())
+    cfg = {"GLOBAL": {"LATENCY_PORT": 18620}, "CLIENT": {"CLIENT_UID": "NODE_A"}, "CONNECTORS": {
+        "c1": {"UID_SERVER": "NODE_B", "UID_CLIENT": "NODE_A", "DESTINATION_ADDRESS": "127.0.0.1", "DSCP": 0,
+               "MESH_GROUP": "G", "INTERVAL": 1}}}
+    m = tw.Manager()
+    m.sync(cfg, {}, lambda q, p: None)
+    deadline = time.time() + 2
+    while not started and time.time() < deadline:
+        time.sleep(0.01)
+    assert started == ["NODE_B"]
+    m.sync(dict(cfg, CONNECTORS={}), {}, lambda q, p: None)
+    assert not m.loops
+
+
+def test_probe_packets_have_their_own_rate_bucket(monkeypatch):
+    """Un sondage soutenu (paquets plus longs que l'écho) ne fait jamais refuser un écho, mais reste borné."""
+    class Bucket:  # seau sans horloge : 5 paquets par source, définitivement
+        def __init__(self, *a, **k):
+            self.seen = {}
+
+        def allow(self, source, now=None):
+            self.seen[source] = self.seen.get(source, 0) + 1
+            return self.seen[source] <= 5
+    monkeypatch.setattr(tw, "RateLimiter", Bucket)
+    reflector = tw.Reflector(0, host="127.0.0.1", allowed=None).start()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.3)
+
+        def ask(size):
+            s.sendto(st_pmtu.probe_packet(1, size, 0, False), ("127.0.0.1", reflector.port))
+            try:
+                s.recvfrom(2048)
+                return True
+            except socket.timeout:
+                return False
+        answered = [ask(1000) for _ in range(12)]
+        assert answered.count(True) == 5  # le sondage reste borné
+        s.sendto(tw.sender_packet(2, time.time(), 0), ("127.0.0.1", reflector.port))
+        assert s.recvfrom(2048)  # l'écho passe
+        s.close()
+    finally:
+        reflector.stop()
+
+
+# ------------------------------------------------------------------------------------------ audit n° 2 (MTU)
+
+@pytest.mark.parametrize("first, second, expected", [
+    ((1400, 1400, True), (1500, None, False), (1500, 1400, True)),
+    ((1400, 1400, True), (1500, 1300, False), (1500, 1400, True)),
+    ((1500, 1300, False), (1400, 1400, True), (1500, 1400, True)),
+    ((1400, 1300, False), (1500, 1500, True), (1500, 1500, True)),
+    ((1400, 1400, True), (1500, 1400, False), (1500, 1400, False)),  # égalité : la vraie mesure l'emporte (audit n° 3)
+])
+def test_the_merged_sweeps_keep_the_capped_flag_of_the_one_that_gave_the_reverse(monkeypatch, first, second, expected):
+    # audit n° 2 (P3) : « plafonné » recalculé sur les valeurs fusionnées publiait une borne basse comme une mesure
+    results = iter([first, second])
+    monkeypatch.setattr(tw, "measure_pmtu", lambda target, port, stop=None: next(results))
+    assert tw.confirmed_pmtu(dict(PMTU_TARGET, bidir=True), 1, (1500, 1500)) == expected
+
+
+class FakeSocket:
+    def __init__(self, route_mtu):
+        self.route_mtu = route_mtu
+
+    def getsockopt(self, level, option):
+        if isinstance(self.route_mtu, Exception):
+            raise self.route_mtu
+        assert (level, option) == (0, 14)  # IPPROTO_IP, IP_MTU
+        return self.route_mtu
+
+
+def test_a_late_too_big_is_not_taken_for_a_smaller_probe():
+    # audit n° 2 (P4) : un ICMP « trop gros » arrivé pendant l'essai suivant (plus petit) ne le condamne pas
+    assert not tw.too_big_applies(FakeSocket(1400), 1300, linux=True)
+    assert tw.too_big_applies(FakeSocket(1400), 1450, linux=True)
+    assert tw.too_big_applies(FakeSocket(OSError("no IP_MTU")), 1300, linux=True)  # sans l'information : comme avant
+    # ailleurs, l'option 14 n'est pas IP_MTU (Windows : IP_DONTFRAGMENT, qui vaut 1) : jamais lue (audit n° 3)
+    assert tw.too_big_applies(FakeSocket(1), 1300, linux=False)
+
+
+def test_the_first_sweep_after_a_start_is_confirmed_when_low(monkeypatch):
+    # audit n° 2 (P4) : le premier balayage (redémarrage, boucle recréée) n'était jamais confirmé
+    import threading
+    from lib import st_pmtu
+    seen, stop = [], threading.Event()
+
+    def confirmed(target, port, previous, stop_event=None):
+        seen.append(previous)
+        stop.set()
+        return None, None, False
+    monkeypatch.setattr(tw, "confirmed_pmtu", confirmed)
+    monkeypatch.setattr(st_pmtu, "PROBE_INTERVAL_S", 0.01)
+    monkeypatch.setattr(tw.PMTU_SERVER_ACCEPTS, "is_set", lambda: True)
+    tw.Manager._pmtu_loop(dict(PMTU_TARGET, bidir=True), 1, stop, {}, lambda q, p: None)
+    assert seen == [(st_pmtu.MAX_IP, st_pmtu.MAX_IP)]

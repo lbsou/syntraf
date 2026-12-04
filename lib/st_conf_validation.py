@@ -681,6 +681,7 @@ def config_validation_global(_config):
         # to validate : https://github.com/esnet/iperf/issues/812 (--cntl-ka)
         # https://github.com/dotnet/runtime/issues/24041
         # validation du binaire iperf3 (DISABLE : serveur sans iperf3 ; le reste de GLOBAL est validé quand même)
+        apply_effective_iperf3(_config)
         if 'IPERF3_BINARY_PATH' in _config['GLOBAL']:
             if _config['GLOBAL']['IPERF3_BINARY_PATH'] == "DISABLE":
                 pass
@@ -796,6 +797,39 @@ def is_dir_create_on_fail(str_path, str_key, silent: bool):
         log.error(f"AN ERROR OCCURRED WHILE CREATING DIRECTORY '{str_path}'")
         return False
     return True
+
+
+def apply_effective_iperf3(_config):
+    """Sonde : si IPERF3_BINARY_PATH est le binaire posé par l'installateur et qu'un bundle iperf3v est installé dans
+    la release en service, c'est lui qui sert (le fichier de configuration n'est jamais réécrit ; la valeur d'origine
+    reste dans _IPERF3_CONFIGURED). S'il ne passe pas les contrôles de la configuration (options d'iperf3), la sonde
+    garde le binaire de l'installation et le bundle est noté en échec : jamais une sonde arrêtée par un bundle."""
+    from lib import st_iperf3_bundle
+    if 'CLIENT' not in _config:
+        return
+    g = _config.setdefault('GLOBAL', {})
+    configured = g.get('_IPERF3_CONFIGURED', g.get('IPERF3_BINARY_PATH'))
+    if not configured:
+        return
+    g['_IPERF3_CONFIGURED'] = configured
+    # st_updater.ENV_RELEASE, posé par le superviseur
+    release_dir = st_iperf3_bundle.running_release_dir(DefaultValues.SYNTRAF_INSTALL_DIR,
+                                                       os.environ.get("SYNTRAF_RELEASE_ID"))
+    effective = st_iperf3_bundle.effective_binary(configured, DefaultValues.SYNTRAF_INSTALL_DIR, release_dir)
+    if effective != configured:
+        auth = g.get('IPERF3_AUTH', DefaultValues.DEFAULT_IPERF3_AUTH)
+        try:  # un binaire qui ne s'exécute pas (autre architecture) lève OSError : c'est un refus, pas un arrêt
+            accepted = is_iperf3_support_timestamp(_config, effective) and                 (not auth or is_iperf3_support_ssl(_config, effective))
+        except (OSError, ValueError):
+            accepted = False
+        if not accepted:
+            cur = st_iperf3_bundle.current(release_dir) or {}
+            st_iperf3_bundle.mark_failed(release_dir, cur.get("sha256"), "refused by the configuration checks")
+            log.warning(f"iperf3v DELIVERED WITH THE RELEASE ({effective}) FAILS THE CHECKS: KEEPING {configured}")
+            effective = configured
+        elif effective != g.get('IPERF3_BINARY_PATH'):
+            log.info(f"IPERF3 BINARY: {effective} (iperf3v DELIVERED WITH THE RELEASE, INSTEAD OF {configured})")
+    g['IPERF3_BINARY_PATH'] = effective
 
 
 #################################################################################
@@ -1284,6 +1318,11 @@ def rate_parameters_conflict(group, config):
 def validate_group(_config, group_type):
     for group in _config[group_type]:
 
+        # Flux désactivés écrits à la main : entrées invalides écartées avec un avertissement
+        if group_type == "MESH_GROUP":
+            from lib import st_disabled_flows
+            st_disabled_flows.clean(group, log)
+
         # Validate the disabled parameter
         if "DISABLED" in group:
             if not isinstance(group['DISABLED'], bool):
@@ -1522,13 +1561,17 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
     # Ports : seuls les flux qui auront un écouteur réclament leur port précédent ; ceux des flux disparus ne sont que
     # évités (une sonde dont les pairs changent ne doit pas manquer de ports à cause des anciens), et une sonde derrière
     # un NAT n'écoute rien : elle ne consomme aucun port de sa plage.
+    # Flux désactivés (lib/st_disabled_flows.py) : un sens coupé n'a ni écouteur ni port ; connecteur sans iperf3 ou
+    # sans echo pour une sonde qui le sait (FLOW_SWITCHES)
+    from lib import st_disabled_flows
+    plans = {(mesh_group['UID'], client['UID'], client2['UID']): st_disabled_flows.plan_pair(mesh_group, client, client2)
+             for mesh_group, client, client2 in selected}
     live_flows = set()
     for mesh_group, client, client2 in selected:
-        if bool(client.get('BEHIND_NAT')) and bool(client2.get('BEHIND_NAT')):
-            continue
-        if not client.get('BEHIND_NAT'):
+        listeners = plans[(mesh_group['UID'], client['UID'], client2['UID'])]["listeners"]
+        if listeners[(client2['UID'], client['UID'])]:
             live_flows.add((mesh_group['UID'], client['UID'], client2['UID']))
-        if not client2.get('BEHIND_NAT'):
+        if listeners[(client['UID'], client2['UID'])]:
             live_flows.add((mesh_group['UID'], client2['UID'], client['UID']))
     reserved_ports, avoided_ports = {}, {}
     for key, port in previous_ports.items():
@@ -1555,19 +1598,26 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
             log.warning(f"CLIENT {client['UID']} AND {client2['UID']} ARE BOTH BEHIND A NAT: NO MEASUREMENT BETWEEN THEM")
             continue
 
+        plan = plans[(mesh_group['UID'], client['UID'], client2['UID'])]
+        listen_on_client = plan["listeners"][(client2['UID'], client['UID'])]     # reçoit client2 → client
+        listen_on_client2 = plan["listeners"][(client['UID'], client2['UID'])]
+        to_client2 = plan["connectors"][(client['UID'], client2['UID'])]         # connecteur de client vers client2
+        to_client = plan["connectors"][(client2['UID'], client['UID'])]
+
         # obtain a free port for the listeners (only a client that can receive a connection listens)
-        listener_client1_port = listener_client2_port = None
-        if not client_behind_nat:
+        # (0 : connecteur d'echo seul, sans iperf3 ni écouteur en face)
+        listener_client1_port = listener_client2_port = 0
+        if listen_on_client:
             listener_client1_port = take_port(
                 port_ranges, client['UID'], previous_ports.get((mesh_group['UID'], client['UID'], client2['UID'])),
                 reserved_ports, taken_ports, avoided_ports)
-        if not client2_behind_nat:
+        if listen_on_client2:
             listener_client2_port = take_port(
                 port_ranges, client2['UID'], previous_ports.get((mesh_group['UID'], client2['UID'], client['UID'])),
                 reserved_ports, taken_ports, avoided_ports)
 
         # if this client can receive a connection, open a listener
-        if not client_behind_nat:
+        if listen_on_client:
             # add the listeners and connectors of the current pair
             obj_listener_client_listener = st_obj_mesh(syntraf_instance_type="LISTENER",
                                                        UID_CLIENT=client2['UID'],
@@ -1580,7 +1630,7 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                                                        CLIENT_PARAM_PACKET_SIZE=mesh_group['PACKET_SIZE'])
 
         # if the other client can receive a connection, create a connector
-        if not client2_behind_nat:
+        if to_client2:
             obj_connector_client_connector = st_obj_mesh(syntraf_instance_type="CONNECTOR",
                                                          UID_CLIENT=client['UID'],
                                                          UID_SERVER=client2['UID'],
@@ -1592,10 +1642,11 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                                                          MESH_GROUP=mesh_group['UID'],
                                                          PACKET_SIZE=mesh_group['PACKET_SIZE'],
                                                          PACKET_PACING=mesh_group['PACKET_PACING'],
-                                                         BIDIR=client_behind_nat)
+                                                         BIDIR=to_client2["BIDIR"], IPERF3=to_client2["IPERF3"],
+                                                         ECHO=to_client2["ECHO"])
 
         # if this client can receive a connection, open a listener
-        if not client2_behind_nat:
+        if listen_on_client2:
             obj_listener_client2_listener = st_obj_mesh(syntraf_instance_type="LISTENER",
                                                         UID_CLIENT=client['UID'],
                                                         UID_SERVER=client2['UID'],
@@ -1607,7 +1658,7 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                                                         CLIENT_PARAM_PACKET_SIZE=mesh_group['PACKET_SIZE'])
 
         # if the other client can receive a connection, create a connector
-        if not client_behind_nat:
+        if to_client:
             obj_connector_client2_connector = st_obj_mesh(syntraf_instance_type="CONNECTOR",
                                                           UID_CLIENT=client2['UID'],
                                                           UID_SERVER=client['UID'],
@@ -1619,7 +1670,8 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                                                           MESH_GROUP=mesh_group['UID'],
                                                           PACKET_SIZE=mesh_group['PACKET_SIZE'],
                                                           PACKET_PACING=mesh_group['PACKET_PACING'],
-                                                          BIDIR=client2_behind_nat)
+                                                          BIDIR=to_client["BIDIR"], IPERF3=to_client["IPERF3"],
+                                                          ECHO=to_client["ECHO"])
 
         # Creating array inside dictionary before appending the objects
         for uid in (client['UID'], client2['UID']):
@@ -1642,7 +1694,8 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
             sum_bandwidth = 0
             if m_client['UID'] in dict_obj_connectors:
                 for l in dict_obj_connectors[m_client['UID']]:
-                    sum_bandwidth += validate_bandwidth(l.bandwidth)
+                    if l.iperf3:  # un connecteur d'echo seul n'envoie pas de flux iperf3
+                        sum_bandwidth += validate_bandwidth(l.bandwidth)
                 max_bandwidth = validate_bandwidth(m_client['MAX_BANDWIDTH'])
                 if sum_bandwidth > max_bandwidth:
                     log.error(f"MAX_BANDWIDTH '{max_bandwidth}' FOR CLIENT '{m_client['UID']}' EXCEEDED. ONE WAY SUM IS '{sum_bandwidth}'.")
@@ -1655,23 +1708,18 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
     # was disabled from the webui) must not keep its previous edges.
     # Une sonde retirée de la configuration ne garde pas la sienne (elle comptait encore dans la capacité).
     declared = {client['UID'] for client in _config.get('SERVER_CLIENT', [])}
+    # Construit à part, puis publié sonde par sonde d'une seule affectation : un autre fil (send_config d'une autre
+    # session, interface) qui lit generated[uid] voit l'ancienne configuration complète ou la nouvelle complète, jamais
+    # un mélange ni un dict vide transitoire. L'objet dict partagé garde son identité (d'autres fils le tiennent).
+    fresh = {uid: {'LISTENERS': {}, 'CONNECTORS': {}} for uid in declared}
+    for k, v in dict_obj_listeners.items():
+        fresh.setdefault(k, {})['LISTENERS'] = {obj.theindexname(): obj.asdict() for obj in v}
+    for k, v in dict_obj_connectors.items():
+        fresh.setdefault(k, {})['CONNECTORS'] = {obj.theindexname(): obj.asdict() for obj in v}
     for uid in [u for u in _dict_by_node_generated_config if u not in declared]:
         del _dict_by_node_generated_config[uid]
-    for client in _config.get('SERVER_CLIENT', []):
-        _dict_by_node_generated_config[client['UID']] = {'LISTENERS': {}, 'CONNECTORS': {}}
-
-    for k, v in dict_obj_listeners.items():
-        _dict_by_node_generated_config[k] = {}
-        _dict_by_node_generated_config[k]['LISTENERS'] = {}
-        for obj in v:
-            _dict_by_node_generated_config[k]['LISTENERS'][obj.theindexname()] = obj.asdict()
-
-    for k, v in dict_obj_connectors.items():
-        if k not in _dict_by_node_generated_config:
-            _dict_by_node_generated_config[k] = {}
-        _dict_by_node_generated_config[k]['CONNECTORS'] = {}
-        for obj in v:
-            _dict_by_node_generated_config[k]['CONNECTORS'][obj.theindexname()] = obj.asdict()
+    for uid, node_config in fresh.items():
+        _dict_by_node_generated_config[uid] = node_config
 
     return _dict_by_node_generated_config, _dict_by_group_of_generated_tuple_for_map
 

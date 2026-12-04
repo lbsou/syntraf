@@ -18,6 +18,7 @@ const el = id => document.getElementById(id);
 const when = t => t ? new Date(t * 1000).toLocaleString() : "";
 const minutes = (a, b) => Math.max(1, Math.round(((b || Date.now() / 1000) - a) / 60));
 const METRICS = {loss: "Loss", jitter: "Jitter", rtt: "Round trip", mos: "Voice score (MOS)", tcp: "TCP bitrate",
+                 mtu: "Path MTU", mtu_fragmentation: "Fragmented flows (path MTU)",
                  probe_disconnected: "Probe disconnected", probe_backlog: "Measurements waiting on a probe",
                  database_down: "Database unreachable", database_backlog: "Database behind",
                  thread_dead: "Server thread stopped", server_queue: "Server queue",

@@ -163,7 +163,7 @@ This function generate a json that we can pass to a influxdb write_api to write 
 """
 
 
-def generate_json(values, _config, edge_type, edge_dict_key, packet_loss, packet_total):
+def generate_json(values, _config, edge_type, edge_dict_key, packet_loss, packet_total, out_of_order=None):
 
     json_body = {
         "measurement": "SYNTRAF",
@@ -185,6 +185,13 @@ def generate_json(values, _config, edge_type, edge_dict_key, packet_loss, packet
             "RX_PACKET_LOSS": int(packet_loss)
         }
     }
+    # Hors d'ordre (iperf3v >= 3.22.1-v4 ; iperf3 y compte aussi les paquets dupliqués) : rien quand iperf3 ne le
+    # donne pas ou qu'aucun paquet n'est arrivé, jamais
+    # un 0 % inventé. packet_total est le plus haut numéro reçu (paquets attendus) : des retardataires d'un intervalle
+    # précédent peuvent dépasser ce compte, d'où la borne.
+    if out_of_order is not None and int(packet_total) > 0:
+        json_body["fields"]["RX_PACKET_OUT_OF_ORDER"] = int(out_of_order)
+        json_body["fields"]["RX_PCT_OUT_OF_ORDER"] = round(min(100.0, 100.0 * int(out_of_order) / int(packet_total)), 3)
 
     return json_body
 
@@ -211,8 +218,9 @@ def generate_json_covariance(pair_a, pair_b, mesh_group, timestamp, covar):
     return json_body
 
 
-def save_to_server(values, config, edge_type, edge_dict_key, packet_loss, packet_total, dict_data_to_send_to_server):
-    json_body = generate_json(values, config, edge_type, edge_dict_key, packet_loss, packet_total)
+def save_to_server(values, config, edge_type, edge_dict_key, packet_loss, packet_total, dict_data_to_send_to_server,
+                   out_of_order=None):
+    json_body = generate_json(values, config, edge_type, edge_dict_key, packet_loss, packet_total, out_of_order)
 
     try:
         # La file du client reste bornée (DEFAULT_CLIENT_METRICS_QUEUE_SIZE), les plus anciennes mesures d'abord ;

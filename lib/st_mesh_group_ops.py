@@ -195,6 +195,39 @@ def set_disabled(state, uid, disabled, actor, dry_run=False):
     return dict(_commit(state, cfg, actor, action, summary, dry_run), uid=uid)
 
 
+def set_disabled_flows(state, values, actor, dry_run=False):
+    """Désactive ou réactive des mesures entre deux sondes, sens par sens, dans un ou plusieurs mesh groups
+    (lib/st_disabled_flows.py : différence, jamais remplacement)."""
+    from lib import st_disabled_flows as df
+    cfg = read_disk(state)
+    before = copy.deepcopy(cfg)
+    try:
+        groups = df.apply_change(cfg, values if isinstance(values, dict) else {}, actor)
+    except df.RuleError as exc:
+        raise OpError(422, exc.message, exc.fields)
+    # Rien à écrire (ex. réactiver là où rien n'est coupé) : ni version ni entrée d'audit — sauf si la configuration en
+    # service diverge du disque (édition à la main) : _commit la réaligne, comme avant
+    # (la configuration en service a passé clean() : la comparer au disque nettoyé de même, sinon une entrée invalide
+    # sur le disque ferait écrire une version à chaque appel)
+    cleaned = copy.deepcopy(cfg)
+    with _quiet():
+        for g in cleaned.get("MESH_GROUP", []):
+            df.clean(g, _VALIDATION_LOGGER)
+    rules = lambda c: {g.get("UID"): g.get(df.KEY) for g in c.get("MESH_GROUP", [])}  # noqa: E731
+    if cfg == before and rules(state["config"]) == rules(cleaned):
+        return {"impact": None, "message": "Nothing to change", "diff": "", "affected_clients": [],
+                "reconnected_clients": [], "reconfigured_clients": [], "recreated_databases": [],
+                "restart_required": [], "dry_run": dry_run, "mesh_groups": groups}
+    a, b, where = values["A"], values["B"], ", ".join(groups)
+    if values["ACTION"] == "disable":
+        action = "DISABLE_FLOWS"
+        summary = f"Measurements disabled between {a} and {b} in {where}: {df.REASON_LABELS[values['REASON']]}"
+    else:
+        action = "ENABLE_FLOWS"
+        summary = f"Measurements re-enabled between {a} and {b} in {where}"
+    return dict(_commit(state, cfg, actor, action, summary, dry_run), mesh_groups=groups)
+
+
 def delete(state, uid, actor, dry_run=False):
     cfg = read_disk(state)
     g = _require(cfg, uid)
@@ -915,7 +948,8 @@ def updates_overview(state):
         else:
             stage, detail = "OUTDATED", ""
         rows.append({"uid": c["UID"], "group": c.get("DEPLOYMENT_GROUP", ""), "connected": connected,
-                     "release": running, "stage": stage, "detail": detail})
+                     "release": running, "stage": stage, "detail": detail,
+                     "iperf3": getattr(obj, "iperf3_version", None) if obj is not None else None})
     groups = {}
     for r in rows:
         g = groups.setdefault(r["group"], {"group": r["group"], "clients": 0, "up_to_date": 0})
@@ -923,7 +957,12 @@ def updates_overview(state):
         g["up_to_date"] += r["stage"] == "UP_TO_DATE"
     # par nom, les clients sans groupe à la fin
     ordered = sorted(groups.values(), key=lambda g: (g["group"] == "", g["group"].lower()))
+    from lib import st_iperf3_bundle
+    from lib.st_global import DefaultValues
+    _, index = st_iperf3_bundle.server_index(DefaultValues.SYNTRAF_ROOT_DIR, DefaultValues.SYNTRAF_INSTALL_DIR)
+    iperf3v = {"version": index["version"], "platforms": sorted(index["bundles"])} if index else None
     return {"release": {k: release[k] for k in ("id", "version", "sha256", "size", "has_wheelhouse")}, "clients": rows,
+            "iperf3v": iperf3v,
             "groups": ordered}
 
 
@@ -951,11 +990,15 @@ def request_updates(state, uids, actor, force=False, groups=()):
         elif row["stage"] == "ROLLED_BACK" and not force:
             skipped[uid] = "rolled back from this release; force to try again"
         else:
-            st_cc_commands.enqueue(
-                state["dict_of_commands_for_network_clients"], uid,
-                {"ACTION": "UPDATE", "RELEASE": release["id"], "SHA256": release["sha256"], "SIZE": release["size"],
-                 "FORCE": bool(force)})
             obj = state["dict_of_clients"].get(uid)
+            action = {"ACTION": "UPDATE", "RELEASE": release["id"], "SHA256": release["sha256"], "SIZE": release["size"],
+                      "FORCE": bool(force)}
+            import lib.st_process_and_thread  # noqa: F401 - charge st_mesh dans l'ordre du serveur (import circulaire)
+            from lib import st_mesh
+            offer = st_mesh.server_iperf3v_offer(None, getattr(obj, "platform", None))
+            if offer:  # bundle iperf3v de sa plateforme : rangé avec la release avant la bascule
+                action["IPERF3V"] = offer
+            st_cc_commands.enqueue(state["dict_of_commands_for_network_clients"], uid, action)
             if obj is not None:
                 obj.update_status = None
             queued.append(uid)
@@ -1159,6 +1202,8 @@ def delete_client(state, uid, actor, dry_run=False):
     if left:
         raise OpError(409, f"'{uid}' is a hub of {', '.join(left)}: choose another hub for it first")
     cfg["SERVER_CLIENT"].remove(c)
+    from lib import st_disabled_flows
+    st_disabled_flows.purge(cfg, uid)  # ses règles de flux désactivés partent avec elle (sinon des règles fantômes)
     result = dict(_commit(state, cfg, actor, "DELETE_CLIENT", f"Client '{uid}' deleted", dry_run), uid=uid)
     obj = state["dict_of_clients"].get(uid)
     if not dry_run and obj is not None and getattr(obj, "status", "") != "CONNECTED":
@@ -1210,6 +1255,8 @@ def rename_client(state, uid, values, actor, dry_run=False):
     for g in cfg.get("MESH_GROUP", []):
         if g.get("HUBS"):
             g["HUBS"] = [new if h == uid else h for h in g["HUBS"]]
+    from lib import st_disabled_flows
+    st_disabled_flows.rename(cfg, uid, new)  # ses flux désactivés le suivent
     for other in clients:
         overrides = other.get("OVERRIDE_DST_NODE_IP")
         if isinstance(overrides, dict) and uid in overrides:
@@ -2107,10 +2154,12 @@ def live_topology(state, mesh_group=None, at=None):
         obj = state["dict_of_clients"].get(c["UID"])
         clients.append({"uid": c["UID"], "status": getattr(obj, "status", "NEVER_SEEN") if obj else "NEVER_SEEN",
                         "behind_nat": bool(c.get("BEHIND_NAT")) or bool(getattr(obj, "nat_detected", False)),
+                        # déclaré : c'est lui qui décide des flux générés (et des règles NAT des flux désactivés)
+                        "nat_declared": bool(c.get("BEHIND_NAT")),
                         "mesh_groups": c.get("MESH_GROUP_UID_LIST", []),
                         "host": st_host_stats.latest(obj)})  # charge du poste : CPU, mémoire, carte réseau
     vm = next((d for d in cfg.get("DATABASE", []) if str(d.get("DB_ENGINE", "")).lower() == "victoriametrics"), None)
-    metrics = {"loss": {}, "jitter": {}, "mos": {}, "rtt": {}}
+    metrics = {k: {} for k in st_live_map.QUERIES}
     alerts = []
     if at is not None:
         at = _replay_instant(at)
@@ -2140,7 +2189,17 @@ def live_topology(state, mesh_group=None, at=None):
     full = st_addresses.full_tunnel(cfg)
     on_vpn = st_addresses.vpn_clients(cfg.get("SERVER_CLIENT", []), vpn)
     paths = st_live_map.flow_paths(state.get("_dict_by_node_generated_config") or {}, networks, vpn, on_vpn, full)
-    result = st_live_map.build(flows, clients, metrics, mesh_group=mesh_group, alerts=alerts, paths=paths)
+    from lib import st_disabled_flows, st_topology
+    generated = state.get("_dict_by_node_generated_config") or {}
+    disabled = st_disabled_flows.map_state(cfg, generated, flows)
+    result = st_live_map.build(flows, clients, metrics, mesh_group=mesh_group, alerts=alerts, paths=paths,
+                               disabled=disabled)
+    # Groupes où chaque paire est retenue : la fenêtre de désactivation propose de les traiter ensemble
+    common = {}
+    for g, a, b in st_topology.selected_pairs(cfg):
+        common.setdefault((a, b), []).append(g)
+    for link in result["links"]:
+        link["common_groups"] = sorted(common.get((min(link["a"], link["b"]), max(link["a"], link["b"])), []))
     result["internal_networks"] = [str(n) for n in networks]
     result["vpn_networks"] = [str(n) for n in vpn]
     result["vpn_mode"] = "full" if full else "split"
@@ -2346,8 +2405,16 @@ def tcp_tests_tick(state, now=None):
     tests = [t for t in cfg.get("TCP_TEST", []) if not _tcp_errors(cfg, t, True)]
     if not tests:
         return []
+    from lib import st_disabled_flows, st_topology
     live = state["config"]
-    flows = st_flow_catalog.expected_flows(live, state.get("_dict_by_node_generated_config") or {})
+    # Paires retenues du groupe (et non les flux UDP attendus) : une paire dont l'UDP est désactivé reste testée en TCP
+    flows = [{"MESH_GROUP": g, "CLIENT": a, "SERVER": b} for g, a, b in sorted(st_topology.selected_pairs(live))]
+    groups = {g.get("UID"): g for g in live.get("MESH_GROUP", [])}
+
+    def allowed(t, initiator, responder, direction):
+        sender, receiver = (initiator, responder) if direction == "upload" else (responder, initiator)
+        return "iperf3-tcp" not in st_disabled_flows.cut(groups.get(t.get("MESH_GROUP")), sender, receiver)
+
     declared = {c["UID"]: c for c in live.get("SERVER_CLIENT", [])}
     probes = {}
     for uid, c in declared.items():
@@ -2356,8 +2423,24 @@ def tcp_tests_tick(state, now=None):
             continue
         address = getattr(obj, "ip_address", None) or c.get("IP_ADDRESS")
         probes[uid] = {"address": address, "nat": bool(c.get("BEHIND_NAT")) or bool(getattr(obj, "nat_detected", False))}
-    jobs = tt.SCHEDULER.tick(now if now is not None else _time.time(), tests,
-                             lambda t: [p for p in tt.pairs(flows, t.get("MESH_GROUP"), probes)])
+    def oriented(t):
+        """Paires du test ; si l'initiateur ne joint pas le répondeur (TCP coupé dans ce sens, l'autre gardé) et qu'aucun
+        n'est derrière un NAT, l'autre sonde ouvre la connexion (paire inversée : le planificateur échange upload et
+        download, le sens des données de la tâche ne change pas). Une sonde déconnectée est absente de probes."""
+        out = []
+        for initiator, responder, address in tt.pairs(flows, t.get("MESH_GROUP"), probes):
+            g = groups.get(t.get("MESH_GROUP"))
+            blocked = "iperf3-tcp" in st_disabled_flows.cut(g, initiator, responder)
+            other = "iperf3-tcp" in st_disabled_flows.cut(g, responder, initiator)
+            reach = probes.get(initiator, {}).get("address")
+            if (blocked and not other and not probes.get(initiator, {}).get("nat")
+                    and not probes.get(responder, {}).get("nat") and reach and reach != "0.0.0.0"):
+                out.append((responder, initiator, reach, True))
+            else:
+                out.append((initiator, responder, address, False))
+        return out
+
+    jobs = tt.SCHEDULER.tick(now if now is not None else _time.time(), tests, oriented, allowed=allowed)
     port = int(str(live.get("GLOBAL", {}).get("TCP_TEST_PORT") or tt.DEFAULT_PORT))
     for job in jobs:
         t = job["test"]

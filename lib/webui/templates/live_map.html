@@ -15,6 +15,7 @@
       <select class="form-select form-select-sm" id="lm_metric">
         <option value="loss">Loss</option><option value="mos">Voice quality (MOS)</option>
         <option value="rtt">Latency (round trip)</option><option value="jitter">Jitter</option>
+        <option value="ooo">Out of order</option>
       </select>
     </div>
     <div>
@@ -56,7 +57,12 @@
   </div>
   <div id="lm_note" class="small text-warning mb-2" hidden></div>
   <div class="row g-3">
-    <div class="col-lg-9"><div id="lm_cy" style="height: 68vh; border: 1px solid #3a3a3a; border-radius: .5rem; background: #1e1e1e" role="img" aria-label="Map of the probes and their links"></div></div>
+    <div class="col-lg-9 position-relative"><div id="lm_cy" style="height: 68vh; border: 1px solid #3a3a3a; border-radius: .5rem; background: #1e1e1e" role="img" aria-label="Map of the probes and their links"></div>
+      <div id="lm_menu" class="dropdown-menu dropdown-menu-dark shadow" role="menu" aria-label="Line" style="position: absolute; z-index: 1000">
+        <button type="button" class="dropdown-item" id="lm_menu_disable" role="menuitem"><i class="fas fa-ban me-2" aria-hidden="true"></i>Disable measurements…</button>
+        <button type="button" class="dropdown-item" id="lm_menu_enable" role="menuitem"><i class="fas fa-undo me-2" aria-hidden="true"></i>Re-enable measurements…</button>
+      </div>
+    </div>
     <div class="col-lg-3"><div id="lm_detail" class="small"><p class="text-white-50">Point at a line or a probe for its details; click a probe to keep only its lines. Near each probe: what it receives, and the quality it measured.</p></div></div>
   </div>
   <details class="mt-2 small" id="lm_key_box" open>
@@ -84,20 +90,89 @@
         <div id="lm_key_vpn"><svg width="44" height="12" aria-hidden="true"><line x1="2" y1="6" x2="40" y2="6" stroke="#bbb" stroke-width="3" stroke-linecap="round" stroke-dasharray="0.1 6"/></svg> 🔒 dots: through the VPN (<span id="lm_vpn"></span> · <span id="lm_vpn_mode"></span>)</div>
         <div><svg width="44" height="12" aria-hidden="true"><line x1="2" y1="6" x2="40" y2="6" stroke="#777" stroke-width="1.5" stroke-dasharray="3 2"/></svg> thin grey short dashes: expected, but no measurement</div>
         <div><svg width="44" height="12" aria-hidden="true"><line x1="2" y1="6" x2="40" y2="6" stroke="#e74c3c" stroke-opacity="0.35" stroke-width="10"/><line x1="2" y1="6" x2="40" y2="6" stroke="#e67e22" stroke-width="3"/></svg> red halo: an alert is open on that direction</div>
+        <div><svg width="44" height="12" aria-hidden="true"><line x1="2" y1="6" x2="40" y2="6" stroke="#888" stroke-width="3" stroke-dasharray="2 5"/></svg> ⊘ grey dots: measurements disabled (segmentation, exclusion…); ⊘ on a colored line: some of its measurements are disabled</div>
+        <div>right-click a line: disable or re-enable its measurements</div>
       </div>
     </div>
   </details>
 </section>
 
+<div class="modal fade" id="modal_disable_flows" tabindex="-1" aria-labelledby="df_title" aria-hidden="true" data-bs-backdrop="static">
+  <div class="modal-dialog">
+    <form class="modal-content" id="df_form" novalidate>
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="df_title">Disable measurements</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-white-50 mb-3" id="df_pair"></p>
+        <fieldset class="mb-3">
+          <legend class="form-label small mb-1">Direction</legend>
+          <div class="form-check"><input class="form-check-input" type="radio" name="df_dir" id="df_dir_ab" value="ab"><label class="form-check-label" for="df_dir_ab" id="df_dir_ab_label"></label></div>
+          <div class="form-check"><input class="form-check-input" type="radio" name="df_dir" id="df_dir_ba" value="ba"><label class="form-check-label" for="df_dir_ba" id="df_dir_ba_label"></label></div>
+          <div class="form-check"><input class="form-check-input" type="radio" name="df_dir" id="df_dir_both" value="both"><label class="form-check-label" for="df_dir_both">Both directions</label></div>
+        </fieldset>
+        <fieldset class="mb-3" data-field="DIRECTIONS" tabindex="-1">
+          <legend class="form-label small mb-1">Measurements</legend>
+          <div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="df_test" id="df_test_echo" value="echo"><label class="form-check-label" for="df_test_echo">echo</label></div>
+          <div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="df_test" id="df_test_udp" value="iperf3-udp"><label class="form-check-label" for="df_test_udp">iperf3-udp</label></div>
+          <div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="df_test" id="df_test_tcp" value="iperf3-tcp"><label class="form-check-label" for="df_test_tcp">iperf3-tcp</label></div>
+          <div class="form-text">echo: latency (round trip) · iperf3-udp: continuous flow · iperf3-tcp: scheduled TCP tests</div>
+          <div class="form-text text-info" id="df_nat_note" hidden></div>
+          <div class="invalid-feedback d-block" data-feedback="DIRECTIONS"></div>
+        </fieldset>
+        <div class="mb-3" id="df_reason_box">
+          <label for="df_reason" class="form-label small mb-1">Reason</label>
+          <select class="form-select" id="df_reason" data-field="REASON">
+            <option value="FULL_SEGMENTATION">Full segmentation</option>
+            <option value="PARTIAL_SEGMENTATION">Partial segmentation</option>
+            <option value="TOPOLOGY_EXCLUSION">Topology exclusion</option>
+            <option value="MAINTENANCE">Maintenance</option>
+            <option value="OTHER">Other</option>
+          </select>
+          <div class="invalid-feedback" data-feedback="REASON"></div>
+        </div>
+        <div class="mb-3" id="df_comment_box">
+          <label for="df_comment" class="form-label small mb-1">Comment</label>
+          <input type="text" class="form-control" id="df_comment" data-field="COMMENT" maxlength="300" aria-describedby="df_comment_help">
+          <div class="form-text" id="df_comment_help">Firewall, ticket… Required with Other.</div>
+          <div class="invalid-feedback" data-feedback="COMMENT"></div>
+        </div>
+        <div class="form-check" id="df_also_box">
+          <input class="form-check-input" type="checkbox" id="df_also" data-field="MESH_GROUPS">
+          <label class="form-check-label" for="df_also">Also apply to the other common groups: <span id="df_also_list"></span></label>
+          <div class="invalid-feedback" data-feedback="MESH_GROUPS"></div>
+        </div>
+        <div class="small text-warning mt-3" id="df_pending" hidden></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-outline-success" id="df_enable_all" hidden>Re-enable all</button>
+        <button type="submit" class="btn btn-primary" id="df_submit">Disable</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <script src="/static/cytoscape-js/cytoscape.min.js"></script>
 <script>
 const el = id => document.getElementById(id);
-const COLORS = {green: "#00bc8c", yellow: "#f1c40f", orange: "#e67e22", red: "#e74c3c", nodata: "#777777"};
+const COLORS = {green: "#00bc8c", yellow: "#f1c40f", orange: "#e67e22", red: "#e74c3c", nodata: "#777777", off: "#888888"};
+// Flux désactivés (lib/st_disabled_flows.py) : "full" si l'UDP et l'echo du sens sont coupés (et appliqués), "partial"
+// si une partie seulement ; "" sinon. Vers la sonde derrière un NAT il n'y a pas d'echo : l'UDP coupé suffit.
+function offState(l, d) {
+    const x = d && d.disabled;
+    if (!x) return "";
+    const applied = t => x.tests.includes(t) && !x.pending.includes(t);
+    const noEcho = natSide(l) === d.to;
+    return (noEcho || applied("echo")) && applied("iperf3-udp") ? "full" : "partial";
+}
 const STATUS = {CONNECTED: "#00bc8c", DISCONNECTED: "#e74c3c", NEVER_SEEN: "#777777", UNKNOWN: "#777777"};
 // Relecture : null = en direct ; sinon l'instant affiché (secondes Unix), pris dans la frise
 const replay = {at: null, timeline: null, index: 0, playing: null, debounce: null};
-const LABELS = {loss: v => `${v.toFixed(1)} %`, mos: v => v.toFixed(2), rtt: v => `${v.toFixed(1)} ms`, jitter: v => `${v.toFixed(1)} ms`};
-const FIELD = {loss: "loss_pct", mos: "mos", rtt: "rtt_ms", jitter: "jitter_ms"};
+const LABELS = {loss: v => `${v.toFixed(1)} %`, mos: v => v.toFixed(2), rtt: v => `${v.toFixed(1)} ms`, jitter: v => `${v.toFixed(1)} ms`,
+    ooo: v => `${v.toFixed(1)} %`};
+const FIELD = {loss: "loss_pct", mos: "mos", rtt: "rtt_ms", jitter: "jitter_ms", ooo: "ooo_pct"};
 let cy = null, last = null;
 const SAVED = () => `st-live-map-positions:${el("lm_group").value || "*"}`;
 
@@ -206,8 +281,10 @@ function arrowData(l, d, metric) {
     const g = metric === "rtt" ? l.grade.rtt : (d.grade || {})[metric] || "nodata";
     const value = metric === "rtt" ? (first ? show(l.rtt_ms) : "") : show(d[FIELD[metric]]);
     const alerted = (l.alerts || []).some(a => a.startsWith(`${d.from} → ${d.to} `));
-    const icon = ICON[d.via] || "";  // sur chaque flèche : les deux sens d'une paire sont décalés, sans chevauchement
-    return {id: edgeId(l, d), source: d.from, target: d.to, color: COLORS[g], dashed: g === "nodata" ? 1 : 0,
+    const off = offState(l, d);
+    const icon = (ICON[d.via] || "") + (off ? "⊘" : "");  // sur chaque flèche : les deux sens d'une paire sont décalés
+    return {id: edgeId(l, d), source: d.from, target: d.to, color: off === "full" ? COLORS.off : COLORS[g],
+            dashed: g === "nodata" && !off ? 1 : 0, off: off === "full" ? 1 : 0,
             alert: alerted ? 1 : 0, via: d.via || "unknown", icon, value, raw: l, dir: d};
 }
 
@@ -217,15 +294,18 @@ function pairData(l, metric) {
     const show = v => v === null || v === undefined ? "" : LABELS[metric](v);
     const into = id => l.directions.find(d => d.to === id);
     const dA = into(l.a), dB = into(l.b);
-    const grade = d => metric === "rtt" ? l.grade.rtt : ((d && d.grade) || {})[metric] || "nodata";
+    const grade = d => offState(l, d) === "full" ? "off" : metric === "rtt" ? l.grade.rtt : ((d && d.grade) || {})[metric] || "nodata";
     const value = d => metric === "rtt" ? "" : show(d ? d[FIELD[metric]] : null);
     const vias = [...new Set(l.directions.map(d => d.via || "unknown"))];
     const alerted = (l.alerts || []).length ? 1 : 0;
+    const offs = l.directions.map(d => offState(l, d));
+    const allOff = offs.length && offs.every(o => o === "full");
     return {id: `${l.a}|${l.b}|${l.mesh_group}`, source: l.a, target: l.b, pair: 1,
             cA: COLORS[grade(dA)], cB: COLORS[grade(dB)], atA: value(dA),
             atB: metric === "rtt" ? show(l.rtt_ms) : value(dB),
-            dashed: grade(dA) === "nodata" && grade(dB) === "nodata" ? 1 : 0, alert: alerted,
-            via: vias.length === 1 ? vias[0] : "mixed", icon: vias.map(v => ICON[v] || "").join(""), raw: l};
+            dashed: grade(dA) === "nodata" && grade(dB) === "nodata" ? 1 : 0, off: allOff ? 1 : 0, alert: alerted,
+            via: vias.length === 1 ? vias[0] : "mixed",
+            icon: vias.map(v => ICON[v] || "").join("") + (offs.some(o => o) ? "⊘" : ""), raw: l};
 }
 
 // Couleurs de chaque moitié : style posé sur l'élément (une liste de couleurs ne se lit pas dans les données)
@@ -284,7 +364,7 @@ function stopFlow() {
 function legend(grades, metric) {
     const [a, b, c] = grades[metric];
     const better = metric === "mos" ? "≥" : "<", worse = metric === "mos" ? "<" : "≥";
-    const unit = {loss: " %", mos: "", rtt: " ms", jitter: " ms"}[metric];
+    const unit = {loss: " %", mos: "", rtt: " ms", jitter: " ms", ooo: " %"}[metric];
     el("lm_legend").innerHTML = [["green", `${better} ${a}${unit}`], ["yellow", `${better} ${b}${unit}`],
         ["orange", `${better} ${c}${unit}`], ["red", `${worse} ${c}${unit}`], ["nodata", "no data"]]
         .map(([g, t]) => `<span class="me-2"><span class="d-inline-block align-middle me-1" style="width:1.4rem;height:.3rem;background:${COLORS[g]}"></span>${st.esc(t)}</span>`).join("");
@@ -332,6 +412,8 @@ function render(data) {
                 {selector: "edge[?icon]", style: {label: "data(icon)", "text-background-opacity": 1,
                     "text-background-color": "#1e1e1e", "text-background-padding": 2, "text-background-shape": "roundrectangle"}},
                 {selector: "edge[dashed = 1]", style: {"line-style": "dashed", "line-dash-pattern": [5, 3], width: 2}},
+                // Mesures désactivées (cloisonnement, exclusion...) : points gris espacés
+                {selector: "edge[off = 1]", style: {"line-style": "dashed", "line-dash-pattern": [2, 6], width: 3}},
                 {selector: "edge[alert = 1]", style: {"overlay-color": "#e74c3c", "overlay-opacity": 0.3, "overlay-padding": 6}},
                 // Une ligne par paire : pointe à chaque bout, tournée vers la sonde qui reçoit ; valeur près d'elle
                 {selector: "edge[pair = 1]", style: {"curve-style": "straight", "source-arrow-shape": "triangle",
@@ -369,6 +451,10 @@ function render(data) {
         window.addEventListener("resize", () => { cy.resize(); cy.fit(undefined, 40); capZoom(); });
         cy.on("mouseover tap", "edge", e => showLink(e.target.data("raw"), e.target.data("dir")));
         cy.on("mouseover tap", "node", e => showNode(e.target.data("raw")));
+        // Clic droit sur une ligne : désactiver ou réactiver ses mesures
+        cy.on("cxttap", "edge", e => openMenu(e.target, e.renderedPosition));
+        cy.on("tap", closeMenu);
+        cy.on("viewport", closeMenu);
         window.stLiveMap = cy;
     } else {
         const wanted = new Set(elements.map(x => x.data.id));
@@ -407,8 +493,159 @@ function showLink(l, dir) {
                 <span><span class="text-white-50">Loss</span> ${fmt(d.loss_pct, v => v.toFixed(1) + " %")}</span>
                 <span><span class="text-white-50">Jitter</span> ${fmt(d.jitter_ms, v => v.toFixed(1) + " ms")}</span>
                 <span><span class="text-white-50">MOS</span> ${fmt(d.mos, v => v.toFixed(2))}</span>
-            </div></div>`).join("")}`;
+                <span><span class="text-white-50">Out of order</span> ${fmt(d.ooo_pct, v => v.toFixed(1) + " %")}</span>
+                <span><span class="text-white-50">Path MTU</span> ${fmt(d.pmtu_bytes, v => (d.pmtu_capped ? "≥ " : "") + v + " B")}</span>
+            </div>${disabledDetail(l, d)}</div>`).join("")}`;
 }
+
+const REASONS = {FULL_SEGMENTATION: "Full segmentation", PARTIAL_SEGMENTATION: "Partial segmentation",
+                 TOPOLOGY_EXCLUSION: "Topology exclusion", MAINTENANCE: "Maintenance", OTHER: "Other"};
+
+// La sonde qui doit être mise à jour pour qu'une règle s'applique : celle qui porte le connecteur (derrière un NAT,
+// c'est elle qui ouvre toute mesure de la paire)
+function connectorProbe(l, d) {
+    const nat = natSide(l);
+    return nat || d.from;
+}
+function natSide(l) {
+    const nodes = Object.fromEntries(((last && last.nodes) || []).map(n => [n.id, n]));
+    // NAT déclaré (et non détecté) : c'est lui que le serveur applique aux flux et aux règles
+    const na = !!(nodes[l.a] || {}).nat_declared, nb = !!(nodes[l.b] || {}).nat_declared;
+    return na !== nb ? (na ? l.a : l.b) : null;
+}
+
+function disabledDetail(l, d) {
+    const x = d.disabled;
+    if (!x) return "";
+    const by = [x.by, x.at ? when(Date.parse(x.at) / 1000) : ""].filter(Boolean).map(st.esc).join(" · ");
+    return `<div class="mt-1 text-white-50"><i class="fas fa-ban me-1" aria-hidden="true"></i><span>Disabled: ${st.esc(x.tests.join(", "))}</span></div>
+        <div><span>${st.esc(REASONS[x.reason] || x.reason || "")}</span>${x.comment ? ` · ${st.esc(x.comment)}` : ""}</div>
+        ${by ? `<div class="text-white-50">${by}</div>` : ""}
+        ${x.pending.length ? `<div class="text-warning"><span>Waiting for the update of probe ${st.esc(connectorProbe(l, d))}: ${st.esc(x.pending.join(", "))}</span></div>` : ""}`;
+}
+
+// ---- Clic droit sur une ligne : menu, puis fenêtre de désactivation ou de réactivation
+let menuFor = null;
+function openMenu(edge, pos) {
+    if (replay.at !== null) { st.toast("Go back to Live to disable or re-enable measurements.", "warning"); return; }
+    menuFor = {link: edge.data("raw"), dir: edge.data("dir") || null};
+    const menu = el("lm_menu");
+    el("lm_menu_enable").hidden = !menuFor.link.directions.some(d => d.disabled);
+    menu.style.left = `${pos.x + 12}px`;
+    menu.style.top = `${pos.y}px`;
+    menu.classList.add("show");
+    el("lm_menu_disable").focus();
+}
+function closeMenu() { el("lm_menu").classList.remove("show"); }
+el("lm_cy").addEventListener("contextmenu", e => e.preventDefault());
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
+document.addEventListener("click", e => { if (!e.target.closest("#lm_menu")) closeMenu(); });
+el("lm_menu_disable").addEventListener("click", () => { closeMenu(); openFlows("disable"); });
+el("lm_menu_enable").addEventListener("click", () => { closeMenu(); openFlows("enable"); });
+
+const flows = {mode: "disable", link: null};
+const checkedTests = () => [...document.querySelectorAll('input[name="df_test"]:checked')].map(x => x.value);
+
+function chosenDirections() {
+    const l = flows.link, v = (document.querySelector('input[name="df_dir"]:checked') || {}).value;
+    const ab = [l.a, l.b], ba = [l.b, l.a];
+    return v === "ab" ? [ab] : v === "ba" ? [ba] : v === "both" ? [ab, ba] : [];
+}
+
+// Paire avec une sonde derrière un NAT : pas d'echo vers elle ; l'UDP qu'elle envoie porte aussi le retour
+function refreshFlowsForm() {
+    const l = flows.link, nat = natSide(l), dirs = chosenDirections();
+    const pub = nat && (nat === l.a ? l.b : l.a);
+    const onlyTowardsNat = nat && dirs.length === 1 && dirs[0][1] === nat;
+    el("df_test_echo").disabled = !!onlyTowardsNat;
+    if (onlyTowardsNat) el("df_test_echo").checked = false;
+    const notes = [];
+    if (nat) notes.push(`${nat} is behind a NAT: it opens every measurement with ${pub}, so iperf3-udp from ${nat} also stops ${pub} → ${nat}, and there is no echo from ${pub} to ${nat}.`);
+    el("df_nat_note").hidden = !notes.length;
+    el("df_nat_note").textContent = notes.join(" ");
+    el("df_comment_box").querySelector(".form-text").classList.toggle("text-warning", el("df_reason").value === "OTHER");
+}
+
+function openFlows(mode) {
+    const l = menuFor.link, dir = menuFor.dir;
+    Object.assign(flows, {mode, link: l});
+    const form = el("df_form");
+    st.showFieldErrors(form, {});
+    el("df_title").textContent = mode === "disable" ? "Disable measurements" : "Re-enable measurements";
+    el("df_submit").textContent = mode === "disable" ? "Disable" : "Re-enable selection";
+    el("df_submit").className = "btn " + (mode === "disable" ? "btn-danger" : "btn-success");
+    el("df_enable_all").hidden = mode !== "enable";
+    el("df_reason_box").hidden = el("df_comment_box").hidden = mode !== "disable";
+    el("df_pair").textContent = `${l.a} ↔ ${l.b} · mesh group ${l.mesh_group}`;
+    el("df_dir_ab_label").textContent = `${l.a} → ${l.b}`;
+    el("df_dir_ba_label").textContent = `${l.b} → ${l.a}`;
+    const others = (l.common_groups || []).filter(g => g !== l.mesh_group);
+    el("df_also_box").hidden = !others.length;
+    el("df_also").checked = false;
+    el("df_also_list").textContent = others.join(", ");
+    // Pré-sélection : le sens cliqué (deux flèches) ; en réactivation, les sens et mesures coupés de ce groupe
+    const off = l.directions.filter(d => d.disabled);
+    let pick = dir ? (dir.from === l.a ? "ab" : "ba") : "both";
+    let tests = ["echo", "iperf3-udp", "iperf3-tcp"];
+    if (mode === "enable") {
+        pick = off.length === 2 ? "both" : off[0].from === l.a ? "ab" : "ba";
+        tests = [...new Set(off.flatMap(d => d.disabled.tests))];
+        const x = off[0].disabled;
+        el("df_reason").value = x.reason;
+    } else {
+        const x = (dir && l.directions.find(d => d.from === dir.from && d.to === dir.to && d.disabled) || off[0] || {}).disabled;
+        el("df_reason").value = x ? x.reason : "FULL_SEGMENTATION";
+        el("df_comment").value = x ? x.comment : "";
+    }
+    el(`df_dir_${pick}`).checked = true;
+    document.querySelectorAll('input[name="df_test"]').forEach(x => { x.checked = tests.includes(x.value); });
+    const pending = off.filter(d => d.disabled.pending.length);
+    el("df_pending").hidden = !pending.length;
+    el("df_pending").textContent = pending.map(d => `${d.from} → ${d.to} (${d.disabled.pending.join(", ")}): waiting for the update of probe ${connectorProbe(l, d)}`).join(" · ");
+    refreshFlowsForm();
+    bootstrap.Modal.getOrCreateInstance(el("modal_disable_flows")).show();
+}
+
+document.querySelectorAll('input[name="df_dir"], input[name="df_test"]').forEach(x => x.addEventListener("change", refreshFlowsForm));
+el("df_reason").addEventListener("change", refreshFlowsForm);
+el("modal_disable_flows").addEventListener("shown.bs.modal", () => el("modal_disable_flows").querySelector('input[name="df_dir"]:checked').focus());
+
+async function sendFlows(all) {
+    const l = flows.link, nat = natSide(l);
+    const tests = all ? ["echo", "iperf3-udp", "iperf3-tcp"] : checkedTests();
+    const dirs = all ? [[l.a, l.b], [l.b, l.a]] : chosenDirections();
+    const body = {A: l.a, B: l.b, ACTION: flows.mode, DIRECTIONS: {},
+                  MESH_GROUPS: [l.mesh_group, ...(el("df_also").checked ? (l.common_groups || []).filter(g => g !== l.mesh_group) : [])]};
+    // pas d'echo vers la sonde derrière un NAT (elle seule en envoie)
+    dirs.forEach(([s, d]) => { body.DIRECTIONS[`${s}>${d}`] = tests.filter(t => !(t === "echo" && nat && d === nat)); });
+    if (flows.mode === "disable") Object.assign(body, {REASON: el("df_reason").value, COMMENT: el("df_comment").value});
+    const button = all ? el("df_enable_all") : el("df_submit");
+    st.setBusy(button, true);
+    let r = await st.api("POST", "/api/v1/config/disabled_flows", body);
+    if (r.status === 428 && await st.confirm({title: "Large change", body: r.error.message, confirmText: "Apply"})) {
+        r = await st.api("POST", "/api/v1/config/disabled_flows?confirm=1", body);
+    }
+    st.setBusy(button, false);
+    if (!r.ok) {
+        const form = el("df_form"), fields = r.error.fields || {};
+        st.showFieldErrors(form, fields);
+        // un champ sans place visible dans la fenêtre (sonde supprimée entre-temps, groupes communs masqués...) : toast
+        const unshown = Object.keys(fields).filter(k => { const f = form.querySelector(`[data-field="${k}"]`); return !f || f.closest("[hidden]"); });
+        if (!Object.keys(fields).length || unshown.length) {
+            st.toast([r.error.message, ...unshown.map(k => fields[k])].join(" · "), "danger");
+        }
+        return;
+    }
+    st.hideModal(el("modal_disable_flows"));
+    st.toast(flows.mode === "disable" ? "Measurements disabled." : "Measurements re-enabled.", "success");
+    await load();
+    const now = ((last && last.links) || []).find(x => x.a === l.a && x.b === l.b && x.mesh_group === l.mesh_group);
+    if (now) showLink(now, null);  // le panneau montre l'état enregistré, sans attendre un nouveau survol
+    const waiting = now ? now.directions.filter(d => d.disabled && d.disabled.pending.length) : [];
+    if (waiting.length) st.toast(`Waiting for the update of probe ${connectorProbe(now, waiting[0])}: until then it still measures.`, "warning");
+}
+el("df_form").addEventListener("submit", e => { e.preventDefault(); sendFlows(false); });
+el("df_enable_all").addEventListener("click", () => sendFlows(true));
 
 function showNode(n) {
     el("lm_detail").innerHTML = `<h3 class="h6">${st.esc(n.id)}</h3><p class="mb-1">${st.badge(n.status)}${n.behind_nat ? ' <span class="badge bg-info text-dark">behind NAT</span>' : ""}</p>

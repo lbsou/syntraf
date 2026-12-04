@@ -31,8 +31,49 @@ def _role(group, uid):
     return "hub" if uid in st_topology.hubs(group) else "spoke"
 
 
+def _echo_pairs(generated):
+    """{(mesh group, frozenset(paire)): connecteur qui garde l'echo, ou None si la paire a des connecteurs mais aucun
+    avec echo (désactivé, lib/st_disabled_flows.py)}."""
+    out = {}
+    for node in (generated or {}).values():
+        for e in ((node or {}).get("CONNECTORS") or {}).values():
+            key = (e.get("MESH_GROUP"), frozenset((e.get("UID_CLIENT"), e.get("UID_SERVER"))))
+            if e.get("ECHO") is not False:
+                out[key] = e
+            else:
+                out.setdefault(key, None)
+    return out
+
+
+def _flow(groups, group_uid, sender, receiver, dscp):
+    group = groups.get(group_uid)
+    return {"MESH_GROUP": group_uid, "CLIENT": sender, "SERVER": receiver, "UID": _uid(sender, receiver, dscp),
+            "TOPOLOGY": st_topology.topology(group or {}), "CLIENT_ROLE": _role(group, sender),
+            "SERVER_ROLE": _role(group, receiver)}
+
+
+def echo_only_flows(config, generated, flows):
+    """Sens d'un connecteur d'echo seul (UDP désactivé, IPERF3 = false) : publiés avec UDP = "0", pour que la matrice
+    RTT les attende et que les vues UDP les ignorent ; le retour aussi si l'émetteur est derrière un NAT (son
+    connecteur porte les deux sens)."""
+    groups = {g.get("UID"): g for g in config.get("MESH_GROUP", [])}
+    nat = {c.get("UID") for c in config.get("SERVER_CLIENT", []) if c.get("BEHIND_NAT")}
+    known = {(f["MESH_GROUP"], f["CLIENT"], f["SERVER"]) for f in flows}
+    out = {}
+    for node in (generated or {}).values():
+        for e in ((node or {}).get("CONNECTORS") or {}).values():
+            if e.get("IPERF3") is not False or e.get("ECHO") is False:
+                continue
+            s, d, g = e.get("UID_CLIENT"), e.get("UID_SERVER"), e.get("MESH_GROUP")
+            for src, dst in ((s, d), (d, s)) if s in nat else ((s, d),):
+                if (g, src, dst) not in known:
+                    out[(str(g), src, dst)] = dict(_flow(groups, g, src, dst, e.get("DSCP")), UDP="0")
+    return [out[k] for k in sorted(out)]
+
+
 def expected_flows(config, generated):
-    """Flux que les clients doivent mesurer : un par listener (et le retour d'un connecteur bidirectionnel)."""
+    """Flux que les clients doivent mesurer : un par listener (et le retour d'un connecteur bidirectionnel). ECHO = "0"
+    sur les flux d'une paire qui n'a plus d'echo dans ce groupe (désactivé)."""
     groups = {g.get("UID"): g for g in config.get("MESH_GROUP", [])}
     flows = {}
     for node in (generated or {}).values():
@@ -41,12 +82,13 @@ def expected_flows(config, generated):
         edges += [(e["UID_SERVER"], e["UID_CLIENT"], e) for e in (node.get("CONNECTORS") or {}).values()
                   if e.get("BIDIR")]
         for sender, receiver, e in edges:
-            group = groups.get(e.get("MESH_GROUP"))
-            uid = _uid(sender, receiver, e.get("DSCP"))
-            flows[(e.get("MESH_GROUP"), uid)] = {
-                "MESH_GROUP": e.get("MESH_GROUP"), "CLIENT": sender, "SERVER": receiver, "UID": uid,
-                "TOPOLOGY": st_topology.topology(group or {}), "CLIENT_ROLE": _role(group, sender),
-                "SERVER_ROLE": _role(group, receiver)}
+            f = _flow(groups, e.get("MESH_GROUP"), sender, receiver, e.get("DSCP"))
+            flows[(e.get("MESH_GROUP"), f["UID"])] = f
+    echo = _echo_pairs(generated)
+    for f in flows.values():
+        key = (f["MESH_GROUP"], frozenset((f["CLIENT"], f["SERVER"])))
+        if key in echo and echo[key] is None:
+            f["ECHO"] = "0"
     return [flows[k] for k in sorted(flows)]
 
 
@@ -159,7 +201,7 @@ def publish_expected(config, generated, conn_db):
     """Écrit les flux attendus dans chaque base ; renvoie leur nombre."""
     now = dt.datetime.now(dt.timezone.utc)
     flows = expected_flows(config, generated)
-    points = expected_points(flows, now)
+    points = expected_points(flows + echo_only_flows(config, generated, flows), now)
     groups = group_points(config, flows, now)  # même horodatage : les tableaux de bord prennent la dernière publication
     nat = nat_pair_points(nat_pairs(config), now)
     if points or groups or nat:

@@ -18,6 +18,8 @@ class cc_client:
     public_key_sha256 = None   # son empreinte (pour l'épingler depuis la webui)
     release_id = None          # release annoncée par le client à son authentification (None : version trop ancienne)
     update_failed = None       # dernière release abandonnée par son superviseur (retour arrière)
+    platform = None            # plateforme annoncée à l'authentification (bundle iperf3v à lui proposer)
+    iperf3_version = None      # version de son iperf3 effectif (None : sonde qui ne l'annonce pas)
     update_status = None       # dernier compte rendu de mise à jour ({"RELEASE", "STATE", "MESSAGE", "AT"})  # mesures en attente d'envoi chez le client, rapportées avec ses statistiques système
 
     def __init__(self, status, status_since, status_explanation, bool_dynamic_client, client_uid, tcp_port=0,

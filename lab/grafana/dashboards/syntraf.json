@@ -612,7 +612,7 @@
             "type": "prometheus",
             "uid": "syntraf-vm"
           },
-          "expr": "sort_by_label(label_del((((label_keep(((avg_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[30s])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5)), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((avg_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[30s])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) ((label_keep(((avg_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[30s])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5)), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((avg_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[30s])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
+          "expr": "sort_by_label(label_del((((label_keep(((avg_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[30s])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s]))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((avg_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[30s])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) ((label_keep(((avg_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[30s])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s]))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((avg_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[30s])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
           "instant": true,
           "range": false
         }
@@ -775,7 +775,7 @@
             "type": "prometheus",
             "uid": "syntraf-vm"
           },
-          "expr": "sort_by_label(label_del((((label_keep(((time() - tlast_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1h])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5)), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((time() - tlast_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1h])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) ((label_keep(((time() - tlast_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1h])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5)), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((time() - tlast_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1h])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) and on(MESH_GROUP,CLIENT,SERVER) (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s]))) - 5))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
+          "expr": "sort_by_label(label_del((((label_keep(((time() - tlast_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1h])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s]))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((time() - tlast_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1h])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) ((label_keep(((time() - tlast_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1h])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") or (label_keep((last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s]))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\") * 0 + -1) unless on(MESH_GROUP,CLIENT,SERVER) label_keep(((time() - tlast_over_time(SYNTRAF_RX_PCT_LOSS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1h])) and on(MESH_GROUP,CLIENT,SERVER) (last_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) and (tlast_over_time(SYNTRAF_FLOW_EXPECTED{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\",UDP!=\"0\"}[90s]) >= scalar(max(tlast_over_time(SYNTRAF_FLOW_EXPECTED[90s])))))), \"MESH_GROUP\", \"CLIENT\", \"SERVER\", \"UID\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
           "instant": true,
           "range": false
         }
@@ -1192,6 +1192,59 @@
       }
     },
     {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Paquets hors d'ordre par intervalle",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_RX_PACKET_OUT_OF_ORDER{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}",
+          "legendFormat": "{{CLIENT}} → {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 203,
       "type": "row",
       "title": "Charge des postes source et destination",
@@ -1199,13 +1252,13 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 46,
+        "y": 55,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 9,
+      "id": 10,
       "type": "timeseries",
       "title": "CPU du poste",
       "datasource": {
@@ -1214,7 +1267,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 47,
+        "y": 56,
         "w": 12,
         "h": 9
       },
@@ -1281,7 +1334,7 @@
       "description": "Charge du poste de chaque sonde, mesurée en continu par la sonde et publiée sur /metrics par le serveur (collectée toutes les 15 s). CPU : moyenne des cœurs (sondes 0.45.42 et plus) ; le cœur le plus chargé révèle un processus qui en sature un seul. Carte réseau : tout le trafic du poste, pas seulement SYNTRAF."
     },
     {
-      "id": 10,
+      "id": 11,
       "type": "timeseries",
       "title": "CPU : cœur le plus chargé",
       "datasource": {
@@ -1290,7 +1343,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 47,
+        "y": 56,
         "w": 12,
         "h": 9
       },
@@ -1357,7 +1410,7 @@
       "description": "Charge du poste de chaque sonde, mesurée en continu par la sonde et publiée sur /metrics par le serveur (collectée toutes les 15 s). CPU : moyenne des cœurs (sondes 0.45.42 et plus) ; le cœur le plus chargé révèle un processus qui en sature un seul. Carte réseau : tout le trafic du poste, pas seulement SYNTRAF."
     },
     {
-      "id": 11,
+      "id": 12,
       "type": "timeseries",
       "title": "Mémoire utilisée",
       "datasource": {
@@ -1366,7 +1419,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 65,
         "w": 12,
         "h": 9
       },
@@ -1433,7 +1486,7 @@
       "description": "Charge du poste de chaque sonde, mesurée en continu par la sonde et publiée sur /metrics par le serveur (collectée toutes les 15 s). CPU : moyenne des cœurs (sondes 0.45.42 et plus) ; le cœur le plus chargé révèle un processus qui en sature un seul. Carte réseau : tout le trafic du poste, pas seulement SYNTRAF."
     },
     {
-      "id": 12,
+      "id": 13,
       "type": "timeseries",
       "title": "Carte réseau : reçu",
       "datasource": {
@@ -1442,7 +1495,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 56,
+        "y": 65,
         "w": 12,
         "h": 9
       },
@@ -1488,7 +1541,7 @@
       "description": "Charge du poste de chaque sonde, mesurée en continu par la sonde et publiée sur /metrics par le serveur (collectée toutes les 15 s). CPU : moyenne des cœurs (sondes 0.45.42 et plus) ; le cœur le plus chargé révèle un processus qui en sature un seul. Carte réseau : tout le trafic du poste, pas seulement SYNTRAF."
     },
     {
-      "id": 13,
+      "id": 14,
       "type": "timeseries",
       "title": "Carte réseau : envoyé",
       "datasource": {
@@ -1497,7 +1550,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 65,
+        "y": 74,
         "w": 12,
         "h": 9
       },
@@ -1550,23 +1603,23 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 74,
+        "y": 83,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 14,
+      "id": 15,
       "type": "table",
       "title": "Débit TCP · dernier test",
-      "description": "Tests TCP planifiés (page Tests TCP de SYNTRAF), un point par test. Lu dans le sens des données : en ligne la sonde qui envoie, en colonne celle qui reçoit. Débit reçu, sans les premières secondes (-O). « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "description": "Tests TCP planifiés (page Tests TCP de SYNTRAF), un point par test. Lu dans le sens des données : en ligne la sonde qui envoie, en colonne celle qui reçoit. Débit reçu, sans les premières secondes (-O). Matrices « dernier test » : le dernier test réussi de chaque sens, toutes tâches confondues (variable Test du tableau Tests TCP pour une seule tâche) ; si ce test n'a pas fourni de RTT, la case « RTT TCP » reste vide. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
       "datasource": {
         "type": "prometheus",
         "uid": "syntraf-vm"
       },
       "gridPos": {
         "x": 0,
-        "y": 75,
+        "y": 84,
         "w": 12,
         "h": 10
       },
@@ -1577,7 +1630,7 @@
             "type": "prometheus",
             "uid": "syntraf-vm"
           },
-          "expr": "sort_by_label(label_del(((max by (SRC, DST) ((label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")))) or ((max by (SRC, DST) (label_replace(label_replace(max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\"}[90s])), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) * 0 + -2) unless on(SRC, DST) (max by (SRC, DST) ((label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")))))), \"__name__\"), \"DST\", \"SRC\")",
+          "expr": "sort_by_label(label_del(((max by (SRC, DST) ((label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) and (((label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) and ((label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) == on(SRC, DST) group_left max by (SRC, DST) ((label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\"))))) == on(SRC, DST) group_left max by (SRC, DST) (((label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) and ((label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) == on(SRC, DST) group_left max by (SRC, DST) ((label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\"))))))))) or ((max by (SRC, DST) (label_replace(label_replace(max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\"}[90s])), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) * 0 + -2) unless on(SRC, DST) (max by (SRC, DST) ((label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) and (((label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) and ((label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) == on(SRC, DST) group_left max by (SRC, DST) ((label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\"))))) == on(SRC, DST) group_left max by (SRC, DST) (((label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(last_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) and ((label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) == on(SRC, DST) group_left max by (SRC, DST) ((label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"upload\"}[7d]), \"SRC\", \"$1\", \"SERVER\", \"(.*)\"), \"DST\", \"$1\", \"CLIENT\", \"(.*)\") or label_replace(label_replace(tlast_over_time(SYNTRAF_TCP_BITRATE_MBPS{MESH_GROUP=~\"$mesh_group\",DIRECTION=\"download\"}[7d]), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\"))))))))))), \"__name__\"), \"DST\", \"SRC\")",
           "instant": true,
           "range": false
         }
@@ -1719,7 +1772,7 @@
       }
     },
     {
-      "id": 15,
+      "id": 16,
       "type": "timeseries",
       "title": "Débit TCP",
       "datasource": {
@@ -1728,7 +1781,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 75,
+        "y": 84,
         "w": 12,
         "h": 9
       },
@@ -1775,7 +1828,7 @@
           "sort": "desc"
         }
       },
-      "description": "Tests TCP planifiés (page Tests TCP de SYNTRAF), un point par test. Lu dans le sens des données : en ligne la sonde qui envoie, en colonne celle qui reçoit. Débit reçu, sans les premières secondes (-O)."
+      "description": "Tests TCP planifiés (page Tests TCP de SYNTRAF), un point par test. Lu dans le sens des données : en ligne la sonde qui envoie, en colonne celle qui reçoit. Débit reçu, sans les premières secondes (-O). Matrices « dernier test » : le dernier test réussi de chaque sens, toutes tâches confondues (variable Test du tableau Tests TCP pour une seule tâche) ; si ce test n'a pas fourni de RTT, la case « RTT TCP » reste vide."
     }
   ]
 }

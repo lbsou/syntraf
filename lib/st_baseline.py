@@ -47,7 +47,17 @@ METRICS = {
     # un point par test planifié : la norme est celle des tests précédents, la valeur jugée le dernier test
     "tcp": Spec("tcp", "TCP bitrate", " Mbit/s", "SYNTRAF_TCP_BITRATE_MBPS", "down", 0.0, 0.3,
                 "MESH_GROUP,CLIENT,SERVER,DIRECTION,TEST", "2h"),
+    # MTU du chemin (lib/st_pmtu.py) : un sondage toutes les 10 min, d'où la fenêtre de 30 min (un sondage manqué ne
+    # ferme rien) ; une borne basse (champ CAPPED) n'est jamais jugée, mais reste dans l'historique (le retour d'une
+    # paire NAT est plafonné tant qu'il vaut l'aller : sa baisse doit pouvoir alerter) ; le sens est SRC → DST ;
+    # marge de 4 octets : 1500 → 1492 (PPPoE) alerte
+    "mtu": Spec("mtu", "Path MTU", " B", "SYNTRAF_PMTU_BYTES", "down", 4.0, 0.0, "MESH_GROUP,SRC,DST", "30m"),
 }
+# Métriques dont les étiquettes de flux ne sont pas CLIENT (émetteur) / SERVER (récepteur) : leur correspondance,
+# pour l'affichage des alertes et les fenêtres de maintenance
+FLOW_LABELS = {"mtu": ("SRC", "DST")}
+FRAGMENTATION_HEADERS = 28   # en-têtes IPv4 + UDP : paquet IP = PACKET_SIZE (charge UDP d'iperf3) + 28
+FRAGMENTATION_MAX = 1500     # au-delà, la MTU sondée plafonne : pas de jugement
 
 Baseline = collections.namedtuple("Baseline", "median spread n seasonal")
 
@@ -184,8 +194,12 @@ def _key(spec, metric):
 
 
 def history(vm, spec, now):
-    q = f"avg by ({spec.keys}) (avg_over_time({spec.metric}[{STEP_S}s]))" if spec.name != "tcp" else \
-        f"last_over_time({spec.metric}[{STEP_S}s])"
+    if spec.name == "mtu":  # un point toutes les 10 min : chaque pas de 5 min prend le dernier sondage de 10 min
+        q = f"max by ({spec.keys}) (max_over_time({spec.metric}[{2 * STEP_S}s]))"
+    elif spec.name != "tcp":
+        q = f"avg by ({spec.keys}) (avg_over_time({spec.metric}[{STEP_S}s]))"
+    else:
+        q = f"last_over_time({spec.metric}[{STEP_S}s])"
     out = {}
     for serie in vm.query_range(q, now - HISTORY_S, now - EXCLUDE_S, STEP_S):
         pts = [(float(t), float(v)) for t, v in serie.get("values", [])]
@@ -196,8 +210,14 @@ def history(vm, spec, now):
 
 
 def current(vm, spec):
-    q = f"avg by ({spec.keys}) (avg_over_time({spec.metric}[{RECENT_S}s]))" if spec.name != "tcp" else \
-        f"last_over_time({spec.metric}[{spec.window}])"
+    if spec.name == "mtu":
+        # sans les bornes basses (champ CAPPED = 1 ; CAPPED!="1" : sondes plus anciennes, qui l'écrivaient en étiquette)
+        q = (f'max by ({spec.keys}) (last_over_time({spec.metric}{{CAPPED!="1"}}[{spec.window}]) '
+             f'unless on (MESH_GROUP, SERVER, CLIENT, SRC, DST) (last_over_time(SYNTRAF_PMTU_CAPPED[{spec.window}]) == 1))')
+    elif spec.name != "tcp":
+        q = f"avg by ({spec.keys}) (avg_over_time({spec.metric}[{RECENT_S}s]))"
+    else:
+        q = f"last_over_time({spec.metric}[{spec.window}])"
     return {_key(spec, s["metric"]): float(s["value"][1]) for s in vm.query(q)}
 
 
@@ -285,11 +305,35 @@ def evaluate(vm, now=None, det=None, book=BOOK, k=None, specs=None, write=None, 
     settings = settings or Settings(k if k is not None else DEFAULT_K)
     resets = group_resets(vm, now)
     alive, watched, learning, points, paused = set(), 0, 0, [], 0
-    for spec in (specs or METRICS.values()):
+
+    def record(events, info, verdict, metric):
+        for event in events:
+            flow = f"{info.get('CLIENT')} → {info.get('SERVER')}"
+            action = "OPENED" if event == "open" else "CLOSED"
+            (log.warning if event == "open" else log.info)(
+                f"ALERT {action}: {info.get('MESH_GROUP')} {flow} {info.get('LABEL', '').upper()}: {verdict.explanation}")
+            # Repère sur les courbes de Grafana (annotation « Alertes »)
+            points.append({"measurement": "SYNTRAF_ALERT", "time": dt.datetime.fromtimestamp(now, dt.timezone.utc),
+                           "tags": {"ACTION": action, "MESH_GROUP": info.get("MESH_GROUP", ""),
+                                    "METRIC": metric, "FLOW": flow, "SUMMARY": verdict.explanation[:200]},
+                           "fields": {"EVENT": 1}})
+            if event == "open":
+                for listener in list(OPEN_LISTENERS):
+                    try:
+                        listener(dict(info), now)
+                    except Exception as exc:  # noqa: BLE001 - un auditeur en panne ne gêne pas l'évaluation
+                        log.warning(f"ALERT LISTENER FAILED: {type(exc).__name__}:{exc}")
+
+    def flow_keys(spec_name, info_keys):
+        src, dst = FLOW_LABELS.get(spec_name, ("CLIENT", "SERVER"))
+        return dict(info_keys, CLIENT=info_keys.get(src), SERVER=info_keys.get(dst))
+
+    evaluated = list(specs or METRICS.values())
+    for spec in evaluated:
         hist, cur = history(vm, spec, now), current(vm, spec)
         for key, value in cur.items():
             alive.add(key)
-            info_keys = dict(zip(spec.keys.split(","), key))
+            info_keys = flow_keys(spec.name, dict(zip(spec.keys.split(","), key)))
             if maintenance is not None and maintenance.covers_flow(info_keys.get("MESH_GROUP"), info_keys.get("CLIENT"),
                                                                    info_keys.get("SERVER")):
                 paused += 1  # fenêtre de maintenance : pas d'alerte (l'état reste, sans nouveau jugement)
@@ -302,29 +346,22 @@ def evaluate(vm, now=None, det=None, book=BOOK, k=None, specs=None, write=None, 
             watched += 1
             verdict = judge(spec, base, value, settings.k_for(key[0]),
                             settings.margins.get(spec.name))
-            info = dict(zip(spec.keys.split(","), key), METRIC=spec.name, LABEL=spec.label, KIND="baseline")
-            for event in book.update(key, verdict, now, info):
-                flow = f"{info.get('CLIENT')} → {info.get('SERVER')}"
-                action = "OPENED" if event == "open" else "CLOSED"
-                (log.warning if event == "open" else log.info)(
-                    f"ALERT {action}: {info.get('MESH_GROUP')} {flow} {spec.label.upper()}: {verdict.explanation}")
-                # Repère sur les courbes de Grafana (annotation « Alertes »)
-                points.append({"measurement": "SYNTRAF_ALERT", "time": dt.datetime.fromtimestamp(now, dt.timezone.utc),
-                               "tags": {"ACTION": action, "MESH_GROUP": info.get("MESH_GROUP", ""),
-                                        "METRIC": spec.name, "FLOW": flow, "SUMMARY": verdict.explanation[:200]},
-                               "fields": {"EVENT": 1}})
-                if event == "open":
-                    for listener in list(OPEN_LISTENERS):
-                        try:
-                            listener(dict(info), now)
-                        except Exception as exc:  # noqa: BLE001 - un auditeur en panne ne gêne pas l'évaluation
-                            log.warning(f"ALERT LISTENER FAILED: {type(exc).__name__}:{exc}")
+            info = dict(info_keys, METRIC=spec.name, LABEL=spec.label, KIND="baseline")
+            record(book.update(key, verdict, now, info), info, verdict, spec.name)
             points.append({"measurement": "SYNTRAF_BASELINE", "time": dt.datetime.fromtimestamp(now, dt.timezone.utc),
                            "tags": {k2: v for k2, v in info.items() if k2 not in ("LABEL", "KIND")},
                            "fields": {"MEDIAN": base.median, "LIMIT": verdict.median + verdict.limit *
                                       (1 if spec.worse == "up" else -1), "CURRENT": value,
                                       "SCORE": round(verdict.score, 3),
                                       "ALERT": 1 if key in book.open_keys() else 0}})
+    if any(spec.name == "mtu" for spec in evaluated):
+        for key, verdict, info in fragmentation(vm):
+            alive.add(key)
+            if maintenance is not None and maintenance.covers_flow(info.get("MESH_GROUP"), info.get("CLIENT"),
+                                                                   info.get("SERVER")):
+                paused += 1
+                continue
+            record(book.update(key, verdict, now, info), info, verdict, "mtu_fragmentation")
     book.forget(alive)
     STATUS.update(watched=watched, learning=learning, evaluated_at=now, detector=det.name, sensitivity=settings.k,
                   in_maintenance=paused,
@@ -332,6 +369,56 @@ def evaluate(vm, now=None, det=None, book=BOOK, k=None, specs=None, write=None, 
     if write and points:
         write(points)
     return STATUS
+
+
+def group_packet_sizes(vm):
+    """{mesh group: taille de paquet en vigueur}. La taille est aussi une étiquette de SYNTRAF_GROUP_PACKET_SIZE :
+    après un changement, l'ancienne série reste visible une heure à côté de la nouvelle ; seule compte la série
+    publiée en dernier (pas la plus grande, qui jugerait une heure durant contre l'ancienne taille)."""
+    def labels(s):  # last_over_time garde le nom de la métrique, tlast_over_time non (VictoriaMetrics)
+        return tuple(sorted((k, v) for k, v in s["metric"].items() if k != "__name__"))
+    when, value = {}, {}
+    for s in vm.query("tlast_over_time(SYNTRAF_GROUP_PACKET_SIZE[1h])"):
+        when[labels(s)] = float(s["value"][1])
+    for s in vm.query("last_over_time(SYNTRAF_GROUP_PACKET_SIZE[1h])"):
+        value[labels(s)] = float(s["value"][1])
+    out, latest = {}, {}
+    for labels, at in when.items():
+        group = dict(labels).get("MESH_GROUP")
+        if labels in value and at >= latest.get(group, float("-inf")):
+            latest[group], out[group] = at, value[labels]
+    return out
+
+
+def fragmentation(vm):
+    """Règle absolue (pas de baseline) : la MTU d'un sens (dernière valeur des 30 dernières minutes, borne basse
+    exclue) est plus petite que les paquets IP des flux de son mesh group (PACKET_SIZE + 28) : ils sont fragmentés.
+    [(clé, verdict, info)] pour chaque sens mesuré d'un groupe dont la taille de paquet est connue et ≤ 1500."""
+    spec = METRICS["mtu"]
+    try:
+        sizes = group_packet_sizes(vm)
+        cur = current(vm, spec)
+    except Exception as exc:  # noqa: BLE001 - sans ces mesures, pas de jugement
+        log.debug(f"FRAGMENTATION RULE NOT EVALUATED: {exc}")
+        return []
+    out = []
+    for key, value in cur.items():
+        info = dict(zip(spec.keys.split(","), key))
+        size = sizes.get(info.get("MESH_GROUP"))
+        if size is None or size + FRAGMENTATION_HEADERS > FRAGMENTATION_MAX:
+            continue
+        threshold = size + FRAGMENTATION_HEADERS
+        bad = value < threshold
+        v, g, t = _fmt(value), info.get("MESH_GROUP"), _fmt(threshold)
+        if bad:  # phrase entière, sur une ligne : l'interface la traduit telle quelle, valeurs comprises
+            explanation = f"Path MTU {v} B below the packets of mesh group {g} ({t} B): the measured flows are fragmented"
+        else:
+            explanation = f"Path MTU {v} B, packets of mesh group {g} {t} B"
+        info.update(CLIENT=info.get("SRC"), SERVER=info.get("DST"), METRIC="mtu_fragmentation", LABEL="Path MTU",
+                    KIND="absolute")
+        out.append((key[:-1] + ("mtu_fragmentation",), Verdict(bad, 1.0 if bad else 0.0, explanation, value, None,
+                                                               threshold), info))
+    return out
 
 
 # ------------------------------------------------------------------------------------- santé de SYNTRAF

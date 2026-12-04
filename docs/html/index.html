@@ -159,9 +159,10 @@ identifying »). On each probe, run the installer again with the address and the
 (<code>sudo ./install.sh --server &lt;address&gt; --token &lt;token&gt;</code>, or <code>install.cmd -Server … -Token …</code>):
 the probe forgets the old key and asks to join again, to be approved on Configuration › Clients.</p>
 <p>iperf3v: Linux packages carry a static build (the same binary on Debian, RHEL and Alpine), Windows the published
-release; there is no macOS build of iperf3v yet, so the macOS package uses the system's iperf3 (3.17 or later, e.g.
+release (3.22.1-v4: out-of-order packets at every UDP interval); there is no macOS build of iperf3v yet, so the macOS package uses the system's iperf3 (3.17 or later, e.g.
 from Homebrew) and says so if there is none. No package for macOS on Intel (a dependency, cryptography, no longer
-publishes wheels for it). The packages are built by <code>python packaging/build_packages.py</code> (needs Internet
+publishes wheels for it). The server package also carries the iperf3v bundles it delivers to its clients
+(<a href="#updates">Remote updates</a>). The packages are built by <code>python packaging/build_packages.py</code> (needs Internet
 and Docker); <code>packaging/test_install.sh</code> installs one offline in a container and starts it.</p>
 
 <h3 id="install-req">Requirements</h3>
@@ -338,9 +339,9 @@ milliseconds on a satellite link.</p>
 
 <h3 id="ui-livemap">Live map</h3>
 <p>The probes and the links they measure, colored by the quality of the last minute: loss, voice quality (MOS),
-round-trip latency or jitter, the worst of the two directions (green, yellow, orange, red; dashed grey: an expected
+round-trip latency, jitter or out-of-order packets, the worst of the two directions (green, yellow, orange, red; dashed grey: an expected
 flow without measurement). A probe behind a NAT has a dashed blue border. Pointing at a link shows each direction
-(loss, jitter, MOS) and the round trip; the map can be limited to one mesh group and refreshes every 10 seconds
+(loss, jitter, MOS, out of order, path MTU) and the round trip; the map can be limited to one mesh group and refreshes every 10 seconds
 (<code>GET /api/v1/topology/live?mesh_group=</code>). It needs a VictoriaMetrics database for the colors.</p>
 <p><strong>Replaying an incident.</strong> The bar above the map replays the last hour, 6 hours, 24 hours or 7 days: a
 band per step shows the worst link at that moment for the chosen indicator, with a red mark when alerts were open, so
@@ -350,6 +351,22 @@ and the state of each probe (read from the collection of <code>/metrics</code>; 
 <em>Live</em> returns to the present. The address carries the instant (<code>?at=</code>, Unix time), so a replay can
 be shared; the Alerts page links to the opening of each alert (<code>GET /api/v1/topology/live?at=</code>,
 <code>GET /api/v1/topology/timeline?from=&amp;to=&amp;mesh_group=</code>).</p>
+<p><strong>Disabling measurements on a link.</strong> When a firewall blocks some traffic between two probes that must
+stay in the same mesh group (segmentation), right-click their link: <em>Disable measurements…</em> chooses the
+direction (one or both), the measurements to stop — <code>echo</code> (round-trip latency), <code>iperf3-udp</code>
+(the continuous flow), <code>iperf3-tcp</code> (scheduled TCP tests) — and a reason (full or partial segmentation,
+topology exclusion, maintenance, other; a comment is required with <em>Other</em>). <em>Also apply to the other common
+groups</em> writes the same rule in every mesh group the two probes share; each group keeps its own rule afterwards. A
+disabled measurement is no longer run nor expected: no « no data » in Grafana, no alert. The direction stays on the map
+in grey dots (⊘ when only some of its measurements are disabled), with the reason, the comment, who and when in the
+link's details; <em>Re-enable measurements…</em> brings back the measurements ticked, in this group or in all the
+common groups, or all of them. Every change goes to the audit log. A probe behind a NAT opens every measurement with
+its peer: stopping its UDP flow stops the return direction too, and there is no echo towards it. When only the
+TCP tests from A to B are disabled, the tests of the other direction are opened by B (an upload from B), since A may
+not reach B; a pair with a probe behind a NAT keeps its NAT probe as the one that opens the connection. Those results are recorded from B's side (B as the initiator, in upload), like any TCP test; the TCP matrices show the last successful test of each direction, whatever the task, all of them the same test (if that test did not report a round trip, the TCP RTT cell stays empty); in the TCP tests dashboard, the Test variable shows a single task. Stopping only the
+UDP flow (keeping the echo) or only the echo needs probes of this version: an older probe keeps measuring that
+direction, shown as « waiting for the update of the probe », until it is updated
+(<code>POST /api/v1/config/disabled_flows</code>).</p>
 
 <h3 id="ui-paths">Paths</h3>
 <p>The route between two probes, hop by hop, as it was at a given moment, like MTR: for each router, the share of
@@ -663,6 +680,15 @@ dropped messages and the last error; <em>Send a test message</em> checks the pat
   <li>The new version must reconnect and receive its configuration; otherwise the supervisor rolls back to the
     previous one (after 3 attempts or 10 minutes). A rolled-back release is not retried unless forced.</li>
   <li>Recommended: update one client first, then the others.</li>
+  <li><strong>iperf3v comes with the release</strong>. The server holds one iperf3v bundle per platform (Linux x86_64,
+    Windows x86_64, macOS arm64): from its installation package (<code>app/iperf3v/</code>), or from the GitHub
+    release it updated itself from (signed apart, <code>syntraf-iperf3v-&lt;version&gt;.json</code>). It offers each
+    client the bundle of its platform, signed with its key; the client puts it in the folder of the release it
+    installs (<code>releases/&lt;id&gt;/iperf3v/</code>), so a roll-back brings the previous iperf3v back too. A client
+    already up to date gets it at its next connection and restarts. Only the iperf3v the installer put in place
+    (<code>&lt;prefix&gt;/bin/iperf3v</code>) is replaced: a system iperf3 or a path set by hand is never touched. A
+    bundle that cannot be installed never blocks the update: the client keeps its iperf3 and says so on the Updates
+    page, which also shows the iperf3 version of each client.</li>
   <li><strong>Deployment groups</strong> (staged updates): give clients a deployment group on the Clients page
     (e.g. <code>pilot</code>, <code>wave-1</code>; key <code>DEPLOYMENT_GROUP</code>, no effect on the measurements).
     The Updates page then shows how far each group is and updates a whole group at once
@@ -677,6 +703,22 @@ dropped messages and the last error; <em>Send a test message</em> checks the pat
   <tr><td><code>SYNTRAF_RX_JITTER</code></td><td>Jitter (ms)</td></tr>
   <tr><td><code>SYNTRAF_RX_BITRATE</code></td><td>Received bitrate (kbit/s)</td></tr>
   <tr><td><code>SYNTRAF_RX_PACKET_LOSS</code>, <code>SYNTRAF_RX_PACKET_TOTAL</code></td><td>Lost and total packets</td></tr>
+  <tr><td><code>SYNTRAF_RX_PCT_OUT_OF_ORDER</code>, <code>SYNTRAF_RX_PACKET_OUT_OF_ORDER</code></td><td>Packets of the
+  UDP flow that arrived after a later one, or twice (iperf3 counts duplicates too; the echo matrices tell them apart)
+  (% of the expected packets, and count), per interval. Reported by iperf3v
+  3.22.1-v4 or later on the receiving probe; nothing is written with an older iperf3 (never a made-up 0 %)</td></tr>
+  <tr><td><code>SYNTRAF_PMTU_BYTES</code>, <code>SYNTRAF_PMTU_CAPPED</code></td><td>Path MTU of each direction (labels
+    <code>SRC</code>, <code>DST</code>; <code>SERVER</code> is the probe that measured it; one series per direction):
+    the largest IP packet that crosses the path
+    without being fragmented, probed every 10 minutes by the latency echo with the don't-fragment bit (576 to 1500
+    bytes; a loss is retried, never taken for a packet too big). The reverse direction of a NAT pair is measured by
+    full-size replies and cannot exceed the forward one: <code>SYNTRAF_PMTU_CAPPED</code> is 1 (a field, 0 otherwise)
+    when it reaches it (a lower bound: never the value judged by an alert, but it stays in the usual value, so a later
+    drop alerts). Two alerts: a drop below the usual value of the direction (baseline; 4 bytes of margin, so 1500 to 1492
+    alerts), and the measured flows being fragmented (path MTU below the mesh group's <code>PACKET_SIZE</code> + 28).
+    Grafana shows the worst path MTU among the mesh groups of a pair. A probe measures only if its server announces
+    it accepts these points (<code>CAPABILITIES</code> in the acceptance message): nothing is sent to an older
+    server</td></tr>
   <tr><td><code>SYNTRAF_FLOW_EXPECTED</code></td><td>Flows the configuration makes measure (labels <code>TOPOLOGY</code>,
     <code>CLIENT_ROLE</code>, <code>SERVER_ROLE</code>), published every 30 s and after each change</td></tr>
   <tr><td><code>SYNTRAF_GROUP_*</code></td><td>Parameters in force of each mesh group: <code>INFO</code> (labels:
@@ -739,11 +781,12 @@ neither can reach the other, so the pair is never measured (the server publishes
     the answers of the reflector it targets. Open the port on the probes that are not behind a NAT; on a probe exposed
     to the Internet, allow it in the host firewall only from the peers' addresses when they are fixed: a flood is then
     dropped by the system before it can slow the reflector down and distort the latency. The same echoes give <strong>reordering and duplicates per
-    direction</strong> (iperf3 only reports out-of-order packets in its end-of-test summary, never during a continuous
-    test, and does not tell them from duplicates): forward from the order in which the reflector received them,
+    direction</strong> (on 10 echoes per interval; the measured UDP flow has its own out-of-order share, reported by
+    iperf3v 3.22.1-v4 or later at every interval, <code>SYNTRAF_RX_PCT_OUT_OF_ORDER</code>): forward from the order in which the reflector received them,
     backward from the order in which the answers came back (RFC 4737, simplified); a duplicate is a packet received
     twice (<code>SYNTRAF_LATENCY_REORDER_FWD_PCT</code>, <code>_REV_PCT</code>, <code>SYNTRAF_LATENCY_DUP_FWD</code>,
-    <code>_REV</code>; matrices per flow on the voice quality dashboard).</li>
+    <code>_REV</code>; matrices per flow on the voice quality dashboard, beside the out-of-order matrix of the UDP
+    flow).</li>
   <li><strong>DSCP marking</strong>: whether each direction keeps the mesh group's DSCP, since a router or an
     operator may rewrite or wipe it (the quality of service is then lost on that path, silently). Checked on the same
     echoes, in the manner of RFC 7750: the sender announces the DSCP it wants, the reflector reports the DSCP it
@@ -809,6 +852,7 @@ within a minute (or after 10 failed attempts), or a peer that does not answer, c
   <tr><th>Key</th><th>Description</th></tr>
   <tr><td><code>UID</code>, <code>DESCRIPTION</code></td><td>Name (4–50 characters: letters, digits, <code>_</code>, <code>-</code>) and description</td></tr>
   <tr><td><code>TOPOLOGY</code>, <code>HUBS</code></td><td><code>MESH</code>, <code>HUB_SPOKE</code> (one hub) or <code>DUAL_HUB</code> (two hubs)</td></tr>
+  <tr><td><code>[[MESH_GROUP.DISABLED_FLOWS]]</code></td><td>Measurements disabled in one direction (set from the live map): <code>SRC</code>, <code>DST</code>, <code>TESTS</code> (<code>echo</code>, <code>iperf3-udp</code>, <code>iperf3-tcp</code>), <code>REASON</code> (<code>FULL_SEGMENTATION</code>, <code>PARTIAL_SEGMENTATION</code>, <code>TOPOLOGY_EXCLUSION</code>, <code>MAINTENANCE</code>, <code>OTHER</code>), <code>COMMENT</code> (required with <code>OTHER</code>), <code>BY</code>, <code>AT</code>; an invalid entry is ignored with a warning</td></tr>
   <tr><td><code>IPERF3_PROFILE</code></td><td>Profile whose values take priority</td></tr>
   <tr><td><code>BANDWIDTH</code></td><td>Per flow and direction, e.g. <code>100K</code>, <code>1.5M</code></td></tr>
   <tr><td><code>DSCP</code></td><td>0–63 (RFC 2474)</td></tr>
@@ -888,7 +932,7 @@ impact, settings needing a restart). A change that triggers a capacity alert ans
   <tr><td>Data</td><td><code>GET /data</code>, <code>POST /data/{uid}/purge</code>, <code>POST /data/{uid}/snapshots</code>, <code>DELETE /data/{uid}/snapshots/{name}</code></td></tr>
   <tr><td>Alerts</td><td><code>GET /alerts</code> (open and recently closed, flows watched and learning)</td></tr>
   <tr><td>Paths</td><td><code>GET|POST /paths</code>, <code>GET /paths/{id}</code></td></tr>
-  <tr><td>Live map</td><td><code>GET /topology/live</code> (<code>?at=</code>: replay), <code>GET /topology/timeline</code></td></tr>
+  <tr><td>Live map</td><td><code>GET /topology/live</code> (<code>?at=</code>: replay), <code>GET /topology/timeline</code>, <code>POST /config/disabled_flows</code> (disable or re-enable measurements)</td></tr>
   <tr><td>TCP tests</td><td><code>GET|POST /config/tcp_tests</code>, <code>PUT|DELETE /config/tcp_tests/{uid}</code>, <code>POST /config/tcp_tests/{uid}/run</code>, <code>GET /tcp_tests/status</code></td></tr>
 </table>
 <pre><code># preview, then create a mesh group

@@ -6,7 +6,7 @@
 
 <section class="st-card" aria-labelledby="server-update-title">
     <h2 id="server-update-title"><i class="fab fa-github me-2"></i>This server</h2>
-    <p class="small text-white-50 mb-2">The server checks the SYNTRAF releases on GitHub every day. A newer release is offered only if it is signed by the project's key; installing it keeps this version beside it and comes back to it by itself if the new one does not start. Python, iperf3v, VictoriaMetrics and Grafana are not changed this way: use the installation package for them.</p>
+    <p class="small text-white-50 mb-2">The server checks the SYNTRAF releases on GitHub every day. A newer release is offered only if it is signed by the project's key; installing it keeps this version beside it and comes back to it by itself if the new one does not start. Python, VictoriaMetrics and Grafana are not changed this way: use the installation package for them. iperf3v comes with the release: the server passes it on to its clients.</p>
     <div id="server-update" class="small mb-2"></div>
     <div class="d-flex gap-2">
         <button type="button" class="btn btn-sm btn-outline-light" id="su_check"><i class="fas fa-sync me-1"></i>Check now</button>
@@ -46,7 +46,7 @@
     <div class="table-responsive">
         <table class="table table-sm table-hover mb-0">
             <thead><tr><th scope="col" style="width:2rem"><input class="form-check-input" type="checkbox" id="select_all" aria-label="Select all the clients shown" title="Select all the clients shown"></th><th scope="col">Client</th><th scope="col">Group</th>
-                <th scope="col">Running release</th><th scope="col">State</th><th scope="col">Detail</th></tr></thead>
+                <th scope="col">Running release</th><th scope="col">iperf3</th><th scope="col">State</th><th scope="col">Detail</th></tr></thead>
             <tbody id="rows"></tbody>
         </table>
     </div>
@@ -115,7 +115,10 @@ async function load() {
         <p class="mb-1">SHA-256 <code>${st.esc(rel.sha256)}</code></p>
         <p class="mb-0">${rel.has_wheelhouse
             ? '<i class="fas fa-check text-success me-1"></i>Ships its Python packages (wheelhouse): each client gets its own virtual environment, installed offline.'
-            : '<i class="fas fa-info-circle me-1"></i>No wheelhouse: clients reuse their current Python packages, so a release that needs other packages is refused.'}</p>`;
+            : '<i class="fas fa-info-circle me-1"></i>No wheelhouse: clients reuse their current Python packages, so a release that needs other packages is refused.'}</p>
+        <p class="mb-0 mt-1">${r.data.iperf3v
+            ? `<i class="fas fa-check text-success me-1"></i>iperf3v delivered to the clients that use the iperf3v of their installation: <code>${st.esc(r.data.iperf3v.version)}</code> <span class="text-white-50" data-no-i18n>(${r.data.iperf3v.platforms.map(st.esc).join(", ")})</span>`
+            : '<i class="fas fa-info-circle me-1"></i>No iperf3v to deliver: clients keep their iperf3.'}</p>`;
     // groupes de déploiement : avancement et mise à jour d'un groupe entier
     const groups = r.data.groups || [];
     el("groups-card").hidden = !groups.some(g => g.group);
@@ -138,8 +141,9 @@ async function load() {
                 ${selected.has(c.uid) ? "checked" : ""}></td>
             <th scope="row" data-no-i18n>${st.esc(c.uid)}</th><td>${c.group ? `<span class="badge bg-secondary" data-no-i18n>${st.esc(c.group)}</span>` : ""}</td>
             <td><code>${st.esc(c.release || "–")}</code></td>
+            <td><code>${st.esc(c.iperf3 || "–")}</code></td>
             <td><span class="badge ${cls}">${label}</span></td><td class="small text-white-50">${st.esc(c.detail)}</td></tr>`;
-    }).join("") || '<tr><td colspan="6" class="st-empty"><i class="fas fa-network-wired"></i>No client declared.</td></tr>';
+    }).join("") || '<tr><td colspan="7" class="st-empty"><i class="fas fa-network-wired"></i>No client declared.</td></tr>';
     stages = Object.fromEntries(r.data.clients.map(c => [c.uid, c.stage]));
     syncSelection();
 }

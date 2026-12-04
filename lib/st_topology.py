@@ -41,6 +41,23 @@ def selects(group, a, b):
                 or a["UID"] in ((b.get("EXCLUDED_CLIENT_UID") or {}).get(name) or []))
 
 
+def selected_pairs(config):
+    """{(groupe, a, b)} avec a < b : les paires que la génération retient (groupe actif, sondes membres hors pause,
+    topologie, INCLUDE_ONLY / EXCLUDED) — avant le NAT et les flux désactivés."""
+    out = set()
+    for group in config.get("MESH_GROUP", []):
+        if group.get("DISABLED"):
+            continue
+        members = sorted((c for c in config.get("SERVER_CLIENT", [])
+                          if c.get("PAUSED") is not True and group.get("UID") in (c.get("MESH_GROUP_UID_LIST") or [])),
+                         key=lambda c: c["UID"])
+        for i, a in enumerate(members):
+            for b in members[i + 1:]:
+                if selects(group, a, b):
+                    out.add((group.get("UID"), a["UID"], b["UID"]))
+    return out
+
+
 def outgoing(group, members):
     """Flux sortants par membre selon son rôle (débit à multiplier par la bande passante du groupe)."""
     t = topology(group)
