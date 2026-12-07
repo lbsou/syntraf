@@ -80,7 +80,7 @@ def _windows_install(tmp_path, upgrade_record=None):
 
 
 def test_powershell_is_not_run_every_tick_when_the_upgrade_was_given_up(tmp_path, monkeypatch):
-    base, env = _windows_install(tmp_path, {"to": 2, "attempts": 3, "at": 0})   # avant « nt » : pathlib sous Linux
+    base, env = _windows_install(tmp_path, {"to": up.SUPERVISOR_VERSION, "attempts": 3, "at": 0})   # avant « nt » : pathlib sous Linux
     monkeypatch.setattr(up.os, "name", "nt")
     calls = []
     monkeypatch.setattr(up, "scheduled_task_for", lambda b: calls.append(b) or "SYNTRAF probe")

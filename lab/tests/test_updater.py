@@ -192,6 +192,103 @@ def test_supervise_keeps_a_release_that_confirms(base, tmp_path):
     assert state["current"] == info["id"] and state["pending"] is None
 
 
+def test_supervise_restarts_a_version_that_crashes_after_confirming(base, monkeypatch):
+    # B224 (production, 2026-12-07) : la sonde confirmée a planté (exception, code 1) ; le superviseur sortait avec le
+    # même code et la tâche planifiée Windows ne relance pas une tâche sortie en erreur : sonde arrêtée pour de bon
+    monkeypatch.setattr(up, "CRASH_RESTART_MIN_S", 0)
+    marker = base / "crashed_once"
+    (base / "syntraf.py").write_text(f"import os, sys\nm = {str(marker)!r}\n"
+                                     "if not os.path.exists(m):\n    open(m, 'w').close()\n    sys.exit(1)\nsys.exit(0)\n")
+    assert up.supervise(str(base), [], poll_s=0.05) == 0          # relancée après le plantage, puis arrêt voulu
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("code", [2, 78])   # arguments refusés (argparse), configuration refusée (EXIT_CONFIG)
+def test_supervise_does_not_restart_a_deliberate_stop(base, monkeypatch, code):
+    monkeypatch.setattr(up, "CRASH_RESTART_MIN_S", 0)
+    starts = base / "starts"
+    (base / "syntraf.py").write_text(f"import sys\nopen({str(starts)!r}, 'a').write('x')\nsys.exit({code})\n")
+    assert up.EXIT_CONFIG == 78
+    assert up.supervise(str(base), [], poll_s=0.05) == code
+    assert starts.read_text() == "x"
+
+
+CRASH_ONCE = "import os, sys\nm = {m!r}\nif not os.path.exists(m):\n    open(m, 'w').close()\n    sys.exit(1)\nsys.exit(0)\n"
+
+
+def test_the_supervisor_writes_its_own_log_beside_syntraf(base, tmp_path, monkeypatch):
+    # B230 : sous la tâche planifiée, stderr n'est lu par personne ; une boucle de plantages était invisible
+    monkeypatch.setattr(up, "CRASH_RESTART_MIN_S", 0)
+    (base / "syntraf.py").write_text(CRASH_ONCE.format(m=str(base / "crashed_once")))
+    logs = tmp_path / "logs"
+    handlers = list(up.log.handlers)
+    assert up.supervise(str(base), ["-c", "x.toml", "-l", str(logs)], poll_s=0.05) == 0
+    text = (logs / up.SUPERVISOR_LOG).read_text(encoding="utf-8")
+    assert "stopped with code 1" in text and f"supervisor {up.SUPERVISOR_VERSION}" in text.lower(), text
+    assert up.log.handlers == handlers                                 # rien ne reste accroché après la sortie
+
+
+def test_a_state_error_does_not_kill_the_supervisor(base, monkeypatch):
+    # B231 : une OSError d'état (disque plein, antivirus) juste après le plantage de l'enfant arrêtait le superviseur
+    monkeypatch.setattr(up, "CRASH_RESTART_MIN_S", 0)
+    marker = base / "crashed_once"
+    (base / "syntraf.py").write_text(CRASH_ONCE.format(m=str(marker)))
+    real, failures = up.choose, []
+
+    def flaky(b, *a, **k):   # le choix de la version à relancer, après le plantage, échoue une fois
+        if marker.exists() and not failures:
+            failures.append(1)
+            raise OSError(28, "No space left on device")
+        return real(b, *a, **k)
+    monkeypatch.setattr(up, "choose", flaky)
+    assert up.supervise(str(base), [], poll_s=0.05) == 0
+    assert failures == [1]
+
+
+def confirmed_release(base, tmp_path, code, starts):
+    """Release installée et confirmée dont syntraf.py note chaque démarrage puis sort avec CODE."""
+    info = release(tmp_path, {"syntraf.py": f"import sys\nopen({str(starts)!r}, 'a').write('x')\nsys.exit({code})\n"})
+    up.stage(str(base), info["path"], info["sha256"], info["id"], python=sys.executable)
+    up.confirm(str(base), info["id"])
+    (base / "syntraf.py").write_text("import sys; sys.exit(0)\n")     # la version d'avant s'arrête normalement
+    return info["id"]
+
+
+def test_a_confirmed_release_that_keeps_crashing_is_rolled_back(base, tmp_path, monkeypatch):
+    # B232 : relancée sans fin (300 s au plus), jamais rendue à la version précédente
+    monkeypatch.setattr(up, "CRASH_RESTART_MIN_S", 0)
+    starts = tmp_path / "starts"
+    rid = confirmed_release(base, tmp_path, 1, starts)
+    assert up.supervise(str(base), [], poll_s=0.05) == 0               # la version d'avant a repris la main
+    assert len(starts.read_text()) == up.CRASH_ROLLBACK_AFTER
+    state = up.read_state(str(base))
+    assert state["current"] is None and state["failed"][-1]["id"] == rid
+    assert "crashed" in state["failed"][-1]["reason"]
+
+
+def test_a_temporary_refusal_is_retried_but_never_rolls_back(base, tmp_path, monkeypatch):
+    # configuration illisible, instance déjà en marche : la release n'y est pour rien
+    monkeypatch.setattr(up, "CRASH_RESTART_MIN_S", 0)
+    starts = tmp_path / "starts"
+    info = release(tmp_path, {"syntraf.py": f"import sys\np = {str(starts)!r}\nopen(p, 'a').write('x')\n"
+                                            f"sys.exit({up.EXIT_RETRY_LATER} if len(open(p).read()) <= "
+                                            f"{up.CRASH_ROLLBACK_AFTER + 1} else 0)\n"})
+    up.stage(str(base), info["path"], info["sha256"], info["id"], python=sys.executable)
+    up.confirm(str(base), info["id"])
+    assert up.EXIT_RETRY_LATER not in up.DELIBERATE_EXITS
+    assert up.supervise(str(base), [], poll_s=0.05) == 0
+    assert len(starts.read_text()) == up.CRASH_ROLLBACK_AFTER + 2
+    assert up.read_state(str(base))["current"] == info["id"]
+
+
+def test_crash_restart_delay_grows_and_resets_after_a_stable_run():
+    first = up.crash_restart_delay(None, ran_s=1)
+    assert first == up.CRASH_RESTART_MIN_S
+    assert up.crash_restart_delay(first, ran_s=1) == min(2 * first, up.CRASH_RESTART_MAX_S)
+    assert up.crash_restart_delay(up.CRASH_RESTART_MAX_S, ran_s=1) == up.CRASH_RESTART_MAX_S
+    assert up.crash_restart_delay(up.CRASH_RESTART_MAX_S, ran_s=up.CRASH_STABLE_S) == up.CRASH_RESTART_MIN_S
+
+
 def test_restart_request_stops_the_running_version_and_starts_the_new_one(base):
     import threading
     marker = base / "started_once"

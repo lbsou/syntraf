@@ -1,3 +1,4 @@
+import os
 import sys
 import signal
 import psutil
@@ -11,12 +12,17 @@ log = logging.getLogger("syntraf." + __name__)
 
 # RETURN TRUE IF PID EXIST
 def check_pid(pid):
+    """Vrai si PID est un SYNTRAF en marche (autre que ce processus et son superviseur). Un PID repris par un autre
+    programme (fréquent sous Windows après un arrêt brutal) n'en est pas un (B229)."""
     try:
-        pid_exist = psutil.pid_exists(pid)
-        if pid_exist:
-            return True
-        else:
+        if pid in (os.getpid(), os.getppid()) or not psutil.pid_exists(pid):
             return False
+        try:
+            return any(os.path.basename(str(a)).lower() == "syntraf.py" for a in psutil.Process(pid).cmdline())
+        except psutil.AccessDenied:  # ligne de commande illisible (autre utilisateur) : prudence, un python compte
+            return "python" in psutil.Process(pid).name().lower()
+    except psutil.NoSuchProcess:
+        return False
     except Exception as exc:
         log.error(f"check_pid:{type(exc).__name__}:{exc}", exc_info=True)
         return False

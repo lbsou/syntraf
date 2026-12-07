@@ -61,7 +61,7 @@ const BADGES = {
     NOT_SUPPORTED: ["bg-secondary", "not supported"], QUEUED: ["bg-info text-dark", "queued"],
 };
 const UPDATABLE = ["OUTDATED", "FAILED", "ROLLED_BACK"];
-// Hors ligne mais release connue (déjà vue depuis le démarrage du serveur) : la demande lui est remise à sa reconnexion
+// Hors ligne mais release connue (déjà vue, même avant le redémarrage du serveur) : la demande lui est remise à sa reconnexion
 let releases = {};
 const updatable = u => UPDATABLE.includes(stages[u]) || (["OFFLINE", "QUEUED"].includes(stages[u]) && !!releases[u]);
 // Compte rendu d'une demande : envoyées, en attente de reconnexion, ignorées
@@ -156,7 +156,7 @@ async function load() {
             <td><span class="badge ${cls}">${label}</span></td><td class="small text-white-50">${st.esc(c.detail)}</td></tr>`;
     }).join("") || '<tr><td colspan="7" class="st-empty"><i class="fas fa-network-wired"></i>No client declared.</td></tr>';
     stages = Object.fromEntries(r.data.clients.map(c => [c.uid, c.stage]));
-    releases = Object.fromEntries(r.data.clients.map(c => [c.uid, c.release]));
+    releases = Object.fromEntries(r.data.clients.map(c => [c.uid, c.release || c.last_release]));
     syncSelection();
 }
 

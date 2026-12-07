@@ -1677,6 +1677,9 @@ def adopt_session_fields(known, obj):
     if known.release_id != obj.release_id:
         known.update_status = None  # compte rendu d'une autre release : périmé
     known.release_id = obj.release_id
+    # gardée sur disque : après un redémarrage du serveur, une mise à jour peut l'attendre avant son retour (B227)
+    from lib import st_release_memory
+    st_release_memory.memory().remember(known.client_uid, obj.release_id)
     known.update_failed = obj.update_failed
     known.nat_detected = getattr(obj, "nat_detected", None)
     known.capabilities = getattr(obj, "capabilities", set())

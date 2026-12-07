@@ -741,7 +741,8 @@ def validate_purge_logs(_config):
             _config['GLOBAL']['LOG_PURGE_ON_START'] = DefaultValues.DEFAULT_LOG_PURGE_ON_START
     else:
         log.error(f"NOT GLOBAL SECTION DEFINED, EXITING")
-        sys.exit()
+        from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+        sys.exit(EXIT_RETRY_LATER)
 
 
 # def valid_dir_logs(_config):
@@ -1713,7 +1714,8 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                 max_bandwidth = validate_bandwidth(m_client['MAX_BANDWIDTH'])
                 if sum_bandwidth > max_bandwidth:
                     log.error(f"MAX_BANDWIDTH '{max_bandwidth}' FOR CLIENT '{m_client['UID']}' EXCEEDED. ONE WAY SUM IS '{sum_bandwidth}'.")
-                    sys.exit()
+                    from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+                    sys.exit(EXIT_RETRY_LATER)
 
     # Now, we need to add the final dictionary wrapping "LISTENER" and "CONNECTOR" by node
     # For doing that, we need to create a dictionary for each node and insert the listeners and connectors in it

@@ -153,3 +153,17 @@ def test_renaming_a_connected_client_moves_its_pending_commands_with_it(state):
     assert state["dict_of_clients"]["STARLINK"] is probe and probe.client_uid == "STARLINK"
     assert cmds["STARLINK"][:2] == [{"ACTION": "SET_UID", "UID": "STARLINK"}, {"ACTION": "RECONNECT_CLIENT"}]
     assert not cmds.get("NODE_A")
+
+
+# B235 : dernière release gardée sur disque (B227) d'une sonde renommée, supprimée ou oubliée
+def test_the_last_release_follows_a_rename_and_is_forgotten_with_the_client(state):
+    from lib import st_release_memory as rm
+    memory = rm.memory()                                     # isolée par lab/tests/conftest.py
+    memory.remember("NODE_A", "Q")
+    memory.remember("NODE_B", "Q")
+    ops.rename_client(state, "NODE_A", {"NEW_UID": "STARLINK"}, actor="admin")
+    assert memory.last("NODE_A") is None and memory.last("STARLINK") == "Q"
+    state["dict_of_commands_for_network_clients"]["NODE_B"] = [{"ACTION": "UPDATE", "RELEASE": "R"}]
+    ops.delete_client(state, "NODE_B", actor="admin")        # hors ligne
+    assert memory.last("NODE_B") is None                     # recréée sous ce nom : pas de « release connue » périmée
+    assert "NODE_B" not in state["dict_of_commands_for_network_clients"]   # ni de mise à jour restée en file

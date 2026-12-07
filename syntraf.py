@@ -60,7 +60,7 @@ try:
 
 except Exception as exc:
     print("MISSING MODULE: " + str(exc))
-    sys.exit()
+    sys.exit(1)  # release incomplète : un plantage, que le superviseur compte (B233)
 
 log = logging.getLogger("syntraf")
 
@@ -110,24 +110,29 @@ def run():
     try:
         if pid_file.is_file():
             # If syntraf is already running, exit
-            with open(pid_file_path, 'r') as f:
-                pid = int(f.readline())
-                is_running = check_pid(pid)
-                if is_running:
-                    print("ERROR: THIS SYNTRAF INSTANCE IS ALREADY RUNNING.")
-                    sys.exit()
-                else:
-                    print("WARNING: ON PREVIOUS RUN, SYNTRAF WAS UNABLE TO SHUTDOWN GRACEFULLY.")
+            try:
+                with open(pid_file_path, 'r') as f:
+                    pid = int(f.readline())
+            except (OSError, ValueError):  # vide ou tronqué (arrêt brutal pendant son écriture) : périmé (B229)
+                pid = None
+            if pid is not None and check_pid(pid):
+                print("ERROR: THIS SYNTRAF INSTANCE IS ALREADY RUNNING.")
+                from lib.st_updater import EXIT_RETRY_LATER
+                sys.exit(EXIT_RETRY_LATER)  # pas un arrêt voulu : le superviseur réessaiera plus tard (B229)
+            else:
+                print("WARNING: ON PREVIOUS RUN, SYNTRAF WAS UNABLE TO SHUTDOWN GRACEFULLY.")
     except Exception as exc:
         log.error(f"ERROR: UNABLE TO VALIDATE IF SYNTRAF IS ALREADY RUNNING.")
         log.error(exc)
-        sys.exit()
+        from lib.st_updater import EXIT_RETRY_LATER
+        sys.exit(EXIT_RETRY_LATER)
 
     # Initializing logs before config validation
+    from lib.st_updater import EXIT_RETRY_LATER  # configuration illisible ou invalide : réessayée plus tard (B233)
     bool_config_valid, config = read_conf(cli_parameters.config_file)
     if not bool_config_valid:
         log.error(f"CONFIGURATION VALIDATION FAILED")
-        sys.exit()
+        sys.exit(EXIT_RETRY_LATER)
     if CompilationOptions.client_only and "SERVER" in config:
         from lib.st_global import missing_server_parts
         message = (f"THIS IS A SYNTRAF CLIENT PACKAGE (MISSING: {', '.join(missing_server_parts())}): IT CANNOT RUN A "
@@ -135,9 +140,13 @@ def run():
                    f"requirements_server.txt.")
         print("ERROR: " + message, file=sys.stderr)
         log.error(message)
-        sys.exit(1)
+        from lib.st_updater import EXIT_CONFIG
+        sys.exit(EXIT_CONFIG)  # arrêt voulu : le superviseur ne le relance pas comme un plantage
     validate_purge_logs(config)
     log_init(cli_parameters, config)
+    # Exception non rattrapée (fil ou processus) : sa trace dans le journal, pas seulement sur stderr (B226)
+    from lib.st_logging import log_uncaught_exceptions
+    log_uncaught_exceptions(log)
 
     # HANDLER TO OUTPUT CRITICAL ONLY TO STDOUT
     ch = logging.StreamHandler()
@@ -181,7 +190,7 @@ def run():
 
     if not bool_config_valid:
         log.error(f"CONFIGURATION VALIDATION FAILED")
-        sys.exit()
+        sys.exit(EXIT_RETRY_LATER)
 
     # initializing database
     conn_db = []
@@ -377,88 +386,110 @@ def tcp_tests_tick(config, config_file, dict_of_clients, commands, generated):
         log.warning(f"TCP TESTS NOT SCHEDULED: {type(exc).__name__}:{exc}")
 
 
+_PROC_DUMP_ERRORS = set()
+
+
 def proc_dump(threads_n_processes, dict_of_clients, config):
-    if is_dir_create_on_fail(DefaultValues.SYNTRAF_PROC_DIR, "PROC_DIR", True):
+    """Fichiers d'état sous proc/ (diagnostic). Chaque fichier est calculé avant d'être ouvert et à part des autres :
+    une erreur n'arrête pas la surveillance (B225) et ne laisse pas de fichier vidé ; elle est journalisée avec sa
+    trace, une fois par erreur distincte."""
+    if not is_dir_create_on_fail(DefaultValues.SYNTRAF_PROC_DIR, "PROC_DIR", True):
+        return
+    for name, render in (("client.txt", lambda: _proc_clients(dict_of_clients)),
+                         ("obj_process_n_thread.txt", lambda: _proc_workers(threads_n_processes)),
+                         ("threads.txt", _proc_threads),
+                         ("config.txt", lambda: _proc_config(config))):
+        path = os.path.join(DefaultValues.SYNTRAF_PROC_DIR, name)
+        try:
+            text = render()
+            # UTF-8 (cp1252 par défaut sous Windows) et remplacement atomique : jamais de fichier vidé (B228)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(path + ".tmp", path)
+        except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la surveillance
+            try:
+                os.remove(path + ".tmp")
+            except OSError:
+                pass
+            key = (name, type(exc).__name__)  # sans le message : il cite souvent une position qui varie
+            if key not in _PROC_DUMP_ERRORS:
+                _PROC_DUMP_ERRORS.add(key)
+                log.error(f"PROC STATE FILE {name} NOT WRITTEN: {type(exc).__name__}: {exc}", exc_info=True)
 
-        # Dump client status
-        with open(os.path.join(DefaultValues.SYNTRAF_PROC_DIR, "client.txt"), "w") as f:
-            lst_client = []
-            lst_client.append(
-                ["CLIENT", "STATUS", "STATUS_SINCE", "STATUS_EXPLANATION", "CLIENT_UID", "CLIENT_DYNAMIC_IP", "CLIENT_PORT",
-                 "CLIENT_IP"])
-            for k, v in list(dict_of_clients.items()):  # copie : une connexion arrive pendant la boucle
-                lst_client.append(
-                    [k, v.status, v.status_since, v.status_explanation, v.client_uid, v.bool_dynamic_client, v.tcp_port,
-                     v.ip_address])
-            f.write(tabulate(lst_client))
 
-        # Dump threads_n_processes content
-        with open(os.path.join(DefaultValues.SYNTRAF_PROC_DIR, "obj_process_n_thread.txt"), "w") as f:
-            lst_thread = []
-            lst_thread.append(
-                ["NAME", "TYPE", "PID", "RUNNING", "STARTTIME", "SINCE_START", "LAST_ACTIVITY", "SINCE_LAST", "PORT",
-                 "BIDIR_SRC_PORT", "BIDIR_LADDR", "LINE_READ", "KA_PACKET_SENT"])
+def _proc_clients(dict_of_clients):
+    lst_client = []
+    lst_client.append(
+        ["CLIENT", "STATUS", "STATUS_SINCE", "STATUS_EXPLANATION", "CLIENT_UID", "CLIENT_DYNAMIC_IP", "CLIENT_PORT",
+         "CLIENT_IP"])
+    for k, v in list(dict_of_clients.items()):  # copie : une connexion arrive pendant la boucle
+        lst_client.append(
+            [k, v.status, v.status_since, v.status_explanation, v.client_uid, v.bool_dynamic_client, v.tcp_port,
+             v.ip_address])
+    return tabulate(lst_client)
 
-            lst_key = []
-            for thr in threads_n_processes:
-                lst_key.append(thr.name)
 
-            # Unique
-            set_key = set(lst_key)
-            lst_key_with_no_childs = ["CLIENT", "STATS", "SERVER", "WEBUI"]
+def _proc_workers(threads_n_processes):
+    lst_thread = []
+    lst_thread.append(
+        ["NAME", "TYPE", "PID", "RUNNING", "STARTTIME", "SINCE_START", "LAST_ACTIVITY", "SINCE_LAST", "PORT",
+         "BIDIR_SRC_PORT", "BIDIR_LADDR", "LINE_READ", "KA_PACKET_SENT"])
 
-            for key in set_key:
-                # INSERT KEY
-                if key not in lst_key_with_no_childs:
-                    lst_thread.append("\001")
-                    lst_thread.append([key, "", "", "", "", "", "", "", "", "", "", "", ""])
+    lst_key = []
+    for thr in threads_n_processes:
+        lst_key.append(thr.name)
 
-                # READY TO ADD CHILDS
-                for thr in threads_n_processes:
-                    if thr.name == key and thr.name not in lst_key_with_no_childs:
-                        since_start = datetime.now() - thr.starttime
-                        minutes_since_start = divmod(since_start.total_seconds(), 60)
-                        since_last = datetime.now() - thr.last_activity
-                        minutes_since_last = divmod(since_last.total_seconds(), 60)
-                        lst_thread.append([f"", thr.syntraf_instance_type, thr.getpid(), thr.getstatus(),
-                                           thr.starttime.strftime("%d/%m/%Y %H:%M:%S"),
-                                           f"{minutes_since_start[0]}m {round(minutes_since_start[1])}s", thr.last_activity,
-                                           f"{minutes_since_last[0]}m {round(minutes_since_last[1])}s", thr.port,
-                                           thr.bidir_src_port, thr.bidir_local_addr, thr.line_read, thr.packet_sent])
+    # Unique
+    set_key = set(lst_key)
+    lst_key_with_no_childs = ["CLIENT", "STATS", "SERVER", "WEBUI"]
 
-            for thr in threads_n_processes:
-                if thr.name in lst_key_with_no_childs:
-                    lst_thread.append("\001")
-                    since_start = datetime.now() - thr.starttime
-                    minutes_since_start = divmod(since_start.total_seconds(), 60)
-                    since_last = datetime.now() - thr.last_activity
-                    minutes_since_last = divmod(since_last.total_seconds(), 60)
-                    lst_thread.append([f"{thr.name}", thr.syntraf_instance_type, thr.getpid(), thr.getstatus(),
-                                       thr.starttime.strftime("%d/%m/%Y %H:%M:%S"),
-                                       f"{minutes_since_start[0]}m {round(minutes_since_start[1])}s", thr.last_activity,
-                                       f"{minutes_since_last[0]}m {round(minutes_since_last[1])}s", thr.port,
-                                       thr.bidir_src_port, thr.bidir_local_addr, thr.line_read, thr.packet_sent])
+    for key in set_key:
+        # INSERT KEY
+        if key not in lst_key_with_no_childs:
+            lst_thread.append("\001")
+            lst_thread.append([key, "", "", "", "", "", "", "", "", "", "", "", ""])
 
-            f.write(tabulate(lst_thread, tablefmt="simple"))
-            f.write("\n")
+        # READY TO ADD CHILDS
+        for thr in threads_n_processes:
+            if thr.name == key and thr.name not in lst_key_with_no_childs:
+                since_start = datetime.now() - thr.starttime
+                minutes_since_start = divmod(since_start.total_seconds(), 60)
+                since_last = datetime.now() - thr.last_activity
+                minutes_since_last = divmod(since_last.total_seconds(), 60)
+                lst_thread.append([f"", thr.syntraf_instance_type, thr.getpid(), thr.getstatus(),
+                                   thr.starttime.strftime("%d/%m/%Y %H:%M:%S"),
+                                   f"{minutes_since_start[0]}m {round(minutes_since_start[1])}s", thr.last_activity,
+                                   f"{minutes_since_last[0]}m {round(minutes_since_last[1])}s", thr.port,
+                                   thr.bidir_src_port, thr.bidir_local_addr, thr.line_read, thr.packet_sent])
 
-        # Dump python threads
-        with open(os.path.join(DefaultValues.SYNTRAF_PROC_DIR, "threads.txt"), "w") as f:
-            for thread in threading.enumerate():
-                f.write(f"{thread.name}")
-                f.write("\n")
+    for thr in threads_n_processes:
+        if thr.name in lst_key_with_no_childs:
+            lst_thread.append("\001")
+            since_start = datetime.now() - thr.starttime
+            minutes_since_start = divmod(since_start.total_seconds(), 60)
+            since_last = datetime.now() - thr.last_activity
+            minutes_since_last = divmod(since_last.total_seconds(), 60)
+            lst_thread.append([f"{thr.name}", thr.syntraf_instance_type, thr.getpid(), thr.getstatus(),
+                               thr.starttime.strftime("%d/%m/%Y %H:%M:%S"),
+                               f"{minutes_since_start[0]}m {round(minutes_since_start[1])}s", thr.last_activity,
+                               f"{minutes_since_last[0]}m {round(minutes_since_last[1])}s", thr.port,
+                               thr.bidir_src_port, thr.bidir_local_addr, thr.line_read, thr.packet_sent])
 
-        # Dump config
-        config_copy: {}
-        config_copy = deepcopy(config)
-        if 'SERVER' in config_copy:
-            if 'RSA_KEY_LISTENERS' in config_copy['SERVER']:
-                del config_copy['SERVER']['RSA_KEY_LISTENERS']
-            if 'RSA_KEY_CONNECTORS' in config_copy['SERVER']:
-                del config_copy['SERVER']['RSA_KEY_CONNECTORS']
-        config_json = json.dumps(config_copy, indent=4)
-        with open(os.path.join(DefaultValues.SYNTRAF_PROC_DIR, "config.txt"), "w") as f:
-            f.write(config_json)
+    return tabulate(lst_thread, tablefmt="simple") + "\n"
+
+
+def _proc_threads():
+    return "".join(f"{thread.name}\n" for thread in threading.enumerate())
+
+
+def _proc_config(config):
+    config_copy = deepcopy(config)
+    if 'SERVER' in config_copy:
+        if 'RSA_KEY_LISTENERS' in config_copy['SERVER']:
+            del config_copy['SERVER']['RSA_KEY_LISTENERS']
+        if 'RSA_KEY_CONNECTORS' in config_copy['SERVER']:
+            del config_copy['SERVER']['RSA_KEY_CONNECTORS']
+    return json.dumps(config_copy, indent=4)
 
 
 # class windows_service(SMWinservice):

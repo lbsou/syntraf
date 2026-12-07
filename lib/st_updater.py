@@ -67,8 +67,9 @@ MAX_NETWORK_HOLD_S = 86400
 
 # Relève du superviseur. Version du superviseur que porte CE fichier ; l'installation en a une (lue par regex dans son
 # texte : absente = 1, les superviseurs d'avant la relève).
-SUPERVISOR_VERSION = 2
-EXIT_SUPERVISOR_UPGRADE = 76    # code de sortie de l'enfant : « mon superviseur vient d'être remplacé, relance-le »
+# 3 : relance l'enfant après un plantage (B224). Ligne seule : des scripts la lisent telle quelle (lab/e2e).
+SUPERVISOR_VERSION = 3
+EXIT_SUPERVISOR_UPGRADE = 76   # code de sortie de l'enfant : « mon superviseur vient d'être remplacé, relance-le »
 ENV_SUPERVISOR_PYTHON = "SYNTRAF_SUPERVISOR_PYTHON"        # posé par un superviseur v2+ : son interpréteur (0.45.46 : absent)
 ENV_SUPERVISOR_VERSION = "SYNTRAF_SUPERVISOR_VERSION"      # posé par un superviseur v2+ dans l'environnement de l'enfant
 ENV_RESTARTER = "SYNTRAF_SUPERVISOR_RESTARTER"             # =1 : un relanceur existe (tests, lab)
@@ -81,6 +82,21 @@ SUPERVISOR_FILES = ("st_release.py", "st_updater.py")   # dans cet ordre : st_up
 SERVICE_LAUNCHER = "syntraf-service.cmd"                # Windows : action de la tâche planifiée, à côté de app/
 TRIAL_TIMEOUT_S = 30
 POWERSHELL_TIMEOUT_S = 30
+
+# Plantage de l'enfant (code ≠ 0) hors essai d'une release : relancé après un délai qui double à chaque plantage
+# rapproché ; un fonctionnement d'au moins CRASH_STABLE_S le ramène au minimum. La tâche planifiée Windows ne relance
+# pas une tâche sortie en erreur (RestartCount ne couvre que l'échec du lancement) : sans cela, la sonde restait arrêtée.
+EXIT_CONFIG = 78                # code de sortie de l'enfant : configuration refusée (EX_CONFIG), arrêt voulu
+DELIBERATE_EXITS = (0, 2, EXIT_CONFIG)   # 2 : arguments refusés (argparse) ; jamais relancés comme un plantage
+# Refus passager (configuration illisible ou invalide, autre instance en marche) : relancé après le délai, sans compter
+# comme un plantage de la release (B233)
+EXIT_RETRY_LATER = 79
+CRASH_RESTART_MIN_S = 10
+CRASH_RESTART_MAX_S = 300
+CRASH_STABLE_S = 600
+# Release confirmée qui plante CRASH_ROLLBACK_AFTER fois de suite, chaque fois avant CRASH_STABLE_S : rendue à la
+# version précédente (B232) ; l'installation en place n'a rien vers quoi revenir, elle est seulement relancée
+CRASH_ROLLBACK_AFTER = 5
 HELPER_WAIT_SUPERVISOR_S = 180
 HELPER_WAIT_TASK_S = 120
 _STARTED = time.time()
@@ -1595,9 +1611,50 @@ def _log_dir_of(argv):
     return None
 
 
+def crash_restart_delay(previous, ran_s):
+    """Délai avant de relancer un enfant planté : CRASH_RESTART_MIN_S au premier plantage ou après un fonctionnement
+    stable, puis doublé à chaque plantage rapproché, jusqu'à CRASH_RESTART_MAX_S."""
+    if previous is None or ran_s >= CRASH_STABLE_S:
+        return CRASH_RESTART_MIN_S
+    return min(max(previous, 1) * 2, CRASH_RESTART_MAX_S)
+
+
+SUPERVISOR_LOG = "supervisor.log"   # à côté du journal de SYNTRAF (-l) : stderr n'est lu par personne sous Windows
+
+
+def _supervisor_log_handler(log_dir):
+    """Journal propre au superviseur (B230), ou None sans dossier de journal ou s'il n'est pas utilisable."""
+    if not log_dir:
+        return None
+    import logging.handlers
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(os.path.join(log_dir, SUPERVISOR_LOG), maxBytes=1024 * 1024,
+                                                       backupCount=2, encoding="utf-8")
+    except OSError as exc:
+        log.warning(f"supervisor log not opened in {log_dir}: {exc}")
+        return None
+    handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
+    log.addHandler(handler)
+    return handler
+
+
 def supervise(base, argv, poll_s=5.0):
     """Boucle du processus lancé par le service : démarre la version courante, la surveille, la remplace."""
+    handler = _supervisor_log_handler(_log_dir_of(argv))
+    try:
+        log.warning(f"SUPERVISOR {SUPERVISOR_VERSION} STARTED (PID {os.getpid()}) FOR {base}")
+        return _supervise(base, argv, poll_s)
+    finally:
+        if handler is not None:
+            log.removeHandler(handler)
+            handler.close()
+
+
+def _supervise(base, argv, poll_s):
     child = None
+    crash_delay = None
+    crashes = [None, 0]   # release, plantages rapprochés de suite (B232)
 
     stop_file = None
 
@@ -1611,54 +1668,84 @@ def supervise(base, argv, poll_s=5.0):
             signal.signal(getattr(signal, name), stop)
 
     while True:
-        choice = choose(base)
-        stop_file = os.path.join(_releases(base), f".stop-{uuid.uuid4().hex}.tmp")
-        env = dict(os.environ, **{ENV_CHILD: "1", ENV_BASE: base, ENV_RELEASE: choice.release_id or "",
-                                  ENV_STOP: stop_file, ENV_SUPERVISOR_VERSION: str(SUPERVISOR_VERSION),
-                                  ENV_SUPERVISOR_PYTHON: sys.executable})
-        _clear_restart(base)
-        # Dossier courant hérité : les chemins relatifs passés en arguments (-c config.toml) restent valides
         try:
-            child = _start([choice.python, os.path.join(choice.directory, "syntraf.py")] + list(argv), env)
-        except (OSError, ValueError) as exc:
-            child = None
-            log.error(f"cannot start {choice.release_id or 'the installed version'} ({choice.python}): {exc}")
-            if not choice.release_id:
-                return 1
-            if not read_state(base)["pending"]:
-                rollback(base, reason=f"cannot be started: {exc}")
-            continue  # en attente : choose() a compté la tentative, et revient en arrière après MAX_ATTEMPTS
-        restart = False
-        while child.poll() is None:
-            time.sleep(poll_s)
+            choice = choose(base)
+            stop_file = os.path.join(_releases(base), f".stop-{uuid.uuid4().hex}.tmp")
+            env = dict(os.environ, **{ENV_CHILD: "1", ENV_BASE: base, ENV_RELEASE: choice.release_id or "",
+                                      ENV_STOP: stop_file, ENV_SUPERVISOR_VERSION: str(SUPERVISOR_VERSION),
+                                      ENV_SUPERVISOR_PYTHON: sys.executable})
+            _clear_restart(base)
+            started = time.monotonic()
+            # Dossier courant hérité : les chemins relatifs passés en arguments (-c config.toml) restent valides
             try:
-                state = read_state(base)
-                if state.get("restart"):
-                    state["restart"] = False
-                    _write_state(base, state)
-                    restart = True
+                child = _start([choice.python, os.path.join(choice.directory, "syntraf.py")] + list(argv), env)
+            except (OSError, ValueError) as exc:
+                child = None
+                log.error(f"cannot start {choice.release_id or 'the installed version'} ({choice.python}): {exc}")
+                if not choice.release_id:
+                    return 1
+                if not read_state(base)["pending"]:
+                    rollback(base, reason=f"cannot be started: {exc}")
+                continue  # en attente : choose() a compté la tentative, et revient en arrière après MAX_ATTEMPTS
+            restart = False
+            while child.poll() is None:
+                time.sleep(poll_s)
+                try:
+                    state = read_state(base)
+                    if state.get("restart"):
+                        state["restart"] = False
+                        _write_state(base, state)
+                        restart = True
+                        _stop(child, stop_file=stop_file)
+                    elif overdue(base):
+                        restart = True
+                        _stop(child, stop_file=stop_file)
+                        rollback(base, reason=f"not confirmed within {CONFIRM_GRACE_S} s")
+                except OSError as exc:  # état momentanément illisible : le sondage suivant le relit
+                    log.warning(f"state not read, retrying at the next poll: {exc}")
+            try:
+                os.remove(stop_file)
+            except OSError:
+                pass
+            if restart:
+                continue
+            code = child.returncode
+            if code == EXIT_RESTART:
+                continue  # nouvelle version installée : on la démarre
+            if code == EXIT_SUPERVISOR_UPGRADE:
+                # L'enfant a remplacé les fichiers du superviseur (maybe_upgrade_supervisor) : relancer le nouveau code
+                result = _handover(base, argv)
+                if result is not None:
+                    return result
+                continue  # impossible (journalisé) : on continue avec le superviseur en marche
+            if read_state(base)["pending"] and choice.release_id:
+                continue  # la nouvelle version s'est arrêtée avant de confirmer : on retente (choose compte)
+            if code not in DELIBERATE_EXITS:  # plantage (exception, processus tué) : personne d'autre ne la relancerait (B224)
+                ran_s = time.monotonic() - started
+                crash_delay = crash_restart_delay(crash_delay, ran_s)
+                if code == EXIT_RETRY_LATER:
+                    pass  # refus passager : pas la faute de la release (B233)
+                elif ran_s >= CRASH_STABLE_S or crashes[0] != choice.release_id:
+                    crashes[:] = [choice.release_id, 1]
+                else:
+                    crashes[1] += 1
+                if choice.release_id and crashes == [choice.release_id, CRASH_ROLLBACK_AFTER]:
+                    crashes[:] = [None, 0]
+                    rollback(base, reason=f"crashed {CRASH_ROLLBACK_AFTER} times in a row (last exit code {code})")
+                    log.error(f"{choice.release_id} crashed {CRASH_ROLLBACK_AFTER} times in a row: rolled back, "
+                              f"restarting the previous version in {crash_delay} s")
+                else:
+                    log.error(f"{choice.release_id or 'the installed version'} stopped with code {code} after "
+                              f"{ran_s:.0f} s: restarted in {crash_delay} s")
+                time.sleep(crash_delay)
+                continue
+            return code
+        except OSError as exc:  # état illisible ou non écrit (disque plein, antivirus) : on réessaie (B231)
+            if child is not None and child.poll() is None:   # jamais deux versions en marche
+                try:
                     _stop(child, stop_file=stop_file)
-                elif overdue(base):
-                    restart = True
-                    _stop(child, stop_file=stop_file)
-                    rollback(base, reason=f"not confirmed within {CONFIRM_GRACE_S} s")
-            except OSError as exc:  # état momentanément illisible : le sondage suivant le relit
-                log.warning(f"state not read, retrying at the next poll: {exc}")
-        try:
-            os.remove(stop_file)
-        except OSError:
-            pass
-        if restart:
-            continue
-        code = child.returncode
-        if code == EXIT_RESTART:
-            continue  # nouvelle version installée : on la démarre
-        if code == EXIT_SUPERVISOR_UPGRADE:
-            # L'enfant a remplacé les fichiers du superviseur (maybe_upgrade_supervisor) : relancer le nouveau code
-            result = _handover(base, argv)
-            if result is not None:
-                return result
-            continue  # impossible (journalisé) : on continue avec le superviseur en marche
-        if read_state(base)["pending"] and choice.release_id:
-            continue  # la nouvelle version s'est arrêtée avant de confirmer : on retente (choose compte)
-        return code
+                except OSError:
+                    pass
+            crash_delay = crash_restart_delay(crash_delay, 0)
+            log.error(f"supervision interrupted by {type(exc).__name__}: {exc}: retrying in {crash_delay} s")
+            time.sleep(crash_delay)

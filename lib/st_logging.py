@@ -40,7 +40,8 @@ def log_init(results, config={}):
                 log.info(f"LOG_TO NOT DEFINED, APPLYING DEFAULT '{DefaultValues.DEFAULT_LOG_TO}'")
         else:
             log.error(f"LOG_LEVEL IS NOT A STRING, PLEASE FIX THE CONFIGURATION FILE. MAYBE ADD QUOTE?")
-            sys.exit()
+            from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+            sys.exit(EXIT_RETRY_LATER)
     else:
         log.info(f"LOG_TO NOT DEFINED, APPLYING DEFAULT '{DefaultValues.DEFAULT_LOG_TO}'")
 
@@ -53,7 +54,8 @@ def log_init(results, config={}):
                 log.info(f"LOG_LEVEL NOT DEFINED, APPLYING DEFAULT '{DefaultValues.DEFAULT_LOG_LEVEL}'")
         else:
             log.error(f"LOG_LEVEL IS NOT A STRING, PLEASE FIX THE CONFIGURATION FILE. MAYBE ADD QUOTE?")
-            sys.exit()
+            from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+            sys.exit(EXIT_RETRY_LATER)
     else:
         log.info(f"LOG_LEVEL NOT DEFINED, APPLYING DEFAULT '{DefaultValues.DEFAULT_LOG_LEVEL}'")
 
@@ -79,10 +81,12 @@ def log_init(results, config={}):
                         f"LOG_MAX_SIZE_PER_FILE_MB NOT DEFINED, APPLYING DEFAULT '{DefaultValues.DEFAULT_LOG_MAX_SIZE_PER_FILE_MB}'")
             else:
                 log.error(f"LOG_MAX_SIZE_PER_FILE_MB IS NOT AN INT, PLEASE FIX THE CONFIGURATION FILE.")
-                sys.exit()
+                from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+                sys.exit(EXIT_RETRY_LATER)
         else:
             log.error(f"LOG_MAX_SIZE_PER_FILE_MB IS NOT AN INT, PLEASE FIX THE CONFIGURATION FILE.")
-            sys.exit()
+            from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+            sys.exit(EXIT_RETRY_LATER)
     else:
         log.info(
             f"LOG_MAX_SIZE_PER_FILE_MB NOT DEFINED, APPLYING DEFAULT '{DefaultValues.DEFAULT_LOG_MAX_SIZE_PER_FILE_MB}'")
@@ -97,10 +101,12 @@ def log_init(results, config={}):
                     log.info(f"LOG_FILE_TO_KEEP NOT DEFINED, APPLYING DEFAULT '{DefaultValues.DEFAULT_LOG_FILE_TO_KEEP}'")
             else:
                 log.error(f"LOG_FILE_TO_KEEP IS NOT AN INT, PLEASE FIX THE CONFIGURATION FILE.")
-                sys.exit()
+                from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+                sys.exit(EXIT_RETRY_LATER)
         else:
             log.error(f"LOG_FILE_TO_KEEP IS NOT AN INT, PLEASE FIX THE CONFIGURATION FILE.")
-            sys.exit()
+            from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+            sys.exit(EXIT_RETRY_LATER)
     else:
         log.info(
             f"LOG_FILE_TO_KEEP NOT DEFINED, APPLYING DEFAULT '{DefaultValues.DEFAULT_LOG_FILE_TO_KEEP}'")
@@ -110,7 +116,8 @@ def log_init(results, config={}):
         log_file = os.path.join(str(p), DefaultValues.DEFAULT_LOG_FILENAME)
     else:
         print(f"IS LOG DIR {p.absolute()} EXIST : NO")
-        sys.exit()
+        from lib.st_updater import EXIT_RETRY_LATER  # configuration à corriger : réessayée plus tard (B233)
+        sys.exit(EXIT_RETRY_LATER)
 
     if config['GLOBAL']['LOG_PURGE_ON_START']:
         try:
@@ -210,3 +217,38 @@ def conf_logging(name, log_file, level, level_int, logto, logmaxsizeperfile, log
     logging.config.dictConfig(log_dict_config)
 
     return logging.getLogger(name)
+
+
+def log_uncaught_exceptions(logger):
+    """Exception non rattrapée (processus principal ou fil) : journalisée avec sa trace, en plus de la sortie d'erreur
+    habituelle. Sous la tâche planifiée Windows ou un service, personne ne lit cette sortie (B226)."""
+    import threading
+    previous, previous_thread = sys.excepthook, threading.excepthook
+
+    def on_stderr(level):
+        """Un gestionnaire du journal écrit déjà ce niveau sur la console (pas un fichier) : pas de trace en double."""
+        current = logger
+        while current is not None:
+            for h in current.handlers:
+                if (type(h) is logging.StreamHandler and h.level <= level
+                        and getattr(h, "stream", None) in (sys.stderr, sys.__stderr__)):
+                    return True
+            current = current.parent if current.propagate else None
+        return False
+
+    def hook(exc_type, exc, tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            previous(exc_type, exc, tb)
+            return
+        logger.critical(f"UNCAUGHT EXCEPTION, SYNTRAF STOPS: {exc_type.__name__}: {exc}", exc_info=(exc_type, exc, tb))
+        if not on_stderr(logging.CRITICAL):  # B234 : sinon la même trace deux fois sur stderr
+            previous(exc_type, exc, tb)
+
+    def thread_hook(args):
+        if not issubclass(args.exc_type, SystemExit):
+            name = args.thread.name if args.thread is not None else "?"
+            logger.error(f"UNCAUGHT EXCEPTION IN THREAD {name}: {args.exc_type.__name__}: {args.exc_value}",
+                         exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+        previous_thread(args)
+
+    sys.excepthook, threading.excepthook = hook, thread_hook

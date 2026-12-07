@@ -7,6 +7,7 @@ relancé est v2 (fichiers de la base remplacés, .bak présents), la release cou
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,9 @@ import tarfile
 from pathlib import Path
 
 import pytest
+
+V = re.search(r"^SUPERVISOR_VERSION\s*=\s*(\d+)", (Path(__file__).resolve().parents[2] / "lib" / "st_updater.py")
+              .read_text(encoding="utf-8"), re.M).group(1)   # version du superviseur du dépôt
 
 pytestmark = [pytest.mark.docker, pytest.mark.slow]
 
@@ -84,11 +88,11 @@ def test_supervisor_handover_end_to_end(tmp_path):
     sys.stdout.write(out)
     result = dict(line[len("RESULT "):].split("=", 1) for line in out.splitlines() if line.startswith("RESULT "))
     assert result, out
-    # le superviseur 0.45.46 est lancé deux fois : avant la relève (il sort avec 76), puis le v2 qui reste en marche
+    # le superviseur 0.45.46 est lancé deux fois : avant la relève (il sort avec 76), puis le nouveau qui reste en marche
     assert result["starts"] == "2" and result["exits_76"] == "1" and result["exits_other"] == "0", out
     assert result["attempts"] == "1", out                                   # une seule relève
-    assert result["base_version"] == "SUPERVISOR_VERSION=2", out            # fichiers de la base remplacés
+    assert result["base_version"] == f"SUPERVISOR_VERSION={V}", out            # fichiers de la base remplacés
     assert result["backups"] == "2" and result["backup_is_old"] == "0", out  # .bak : l'ancien code, sans version
     assert result["supervisors_running"] == "1" and result["children_running"] == "1", out   # la release a redémarré
-    assert result["child_env"] == "SYNTRAF_SUPERVISOR_VERSION=2", out       # lancée par le superviseur v2
-    assert result["state_current"].startswith("rel1 None {'to': 2, 'attempts': 1"), out    # state.json cohérent
+    assert result["child_env"] == f"SYNTRAF_SUPERVISOR_VERSION={V}", out    # lancée par le nouveau superviseur
+    assert result["state_current"].startswith(f"rel1 None {{'to': {V}, 'attempts': 1"), out    # state.json cohérent

@@ -54,13 +54,13 @@ class CompilationOptions:
 
 class DefaultValues:
     # GLOBAL
-    SYNTRAF_VERSION = "0.45.221"
+    SYNTRAF_VERSION = "0.45.236"
     SYNTRAF_ROOT_DIR = pathlib.Path(__file__).parent.parent.absolute()  # code de la version qui tourne
     # Deux dossiers distincts (S016) :
     # - SYNTRAF_INSTALL_DIR : installation en place, celle que le superviseur (st_updater) désigne par SYNTRAF_BASE_DIR
     #   (releases/, state.json, cache des releases distribuées) ; même quand une release installée à distance tourne ;
     # - SYNTRAF_DATA_DIR : données persistantes (crypto/, paths.json, reachability.json, alerts_history.jsonl, alerts_open.json,
-    #   proc/, .env) ; la variable
+    #   client_releases.json, proc/, .env) ; la variable
     #   SYNTRAF_DATA_DIR, si elle est posée, sinon SYNTRAF_BASE_DIR (comportement d'avant). Les lanceurs installés ne la
     #   posent pas : sous le superviseur, ces données vivent dans <préfixe>/app, et c'est install.sh / install.ps1 qui les
     #   conservent à la réinstallation (.syntraf-preserved), uninstall sans --purge qui les met de côté au même endroit.

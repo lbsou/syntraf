@@ -271,7 +271,7 @@ def test_hold_is_inert_outside_the_supervisor(mesh, tmp_path, monkeypatch):
 # ============================================================================== B : relève du superviseur
 
 def test_supervisor_version_is_read_from_the_text(tmp_path):
-    assert up.SUPERVISOR_VERSION == 2 and up.EXIT_SUPERVISOR_UPGRADE == 76
+    assert up.SUPERVISOR_VERSION == 3 and up.EXIT_SUPERVISOR_UPGRADE == 76
     f = tmp_path / "st_updater.py"
     f.write_text('"""doc"""\nSUPERVISOR_VERSION = 7\nx = 1\n', encoding="utf-8")
     assert up.supervisor_version_of(str(f)) == 7
@@ -330,8 +330,8 @@ def test_upgrade_replaces_both_files_with_backups_and_asks_for_the_restart(tmp_p
     state = raw_state(base)
     assert counter(base) == {"to": up.SUPERVISOR_VERSION, "attempts": 1, "at": T0 + 10_000}
     assert state["current"] == "r2" and state["pending"] is None
-    # le nouveau superviseur (v2) l'annonce à l'enfant : versions égales, plus de relève
-    assert upgrade(base, now=T0 + 99_999, environ=child_env(base, **{ENV_SUPERVISOR_VERSION: "2"})) is False
+    # le nouveau superviseur l'annonce à l'enfant : versions égales, plus de relève
+    assert upgrade(base, now=T0 + 99_999, environ=child_env(base, **{ENV_SUPERVISOR_VERSION: str(up.SUPERVISOR_VERSION)})) is False
     assert counter(base)["attempts"] == 1
 
 
@@ -350,7 +350,7 @@ def test_files_already_replaced_but_old_supervisor_still_running_only_asks_for_t
     ("pas supervisé", {"environ": {k: v for k, v in child_env("x").items() if k != up.ENV_CHILD}}),
     ("pas de release en cours", {"environ": dict(child_env("x"), **{up.ENV_RELEASE: ""})}),
     ("en marche depuis trop peu", {"started": T0 + 10_000 - 599}),
-    ("superviseur déjà v2 (posé par l'enfant)", {"environ": dict(child_env("x"), **{ENV_SUPERVISOR_VERSION: "2"})}),
+    ("superviseur déjà à jour (posé par l'enfant)", {"environ": dict(child_env("x"), **{ENV_SUPERVISOR_VERSION: str(up.SUPERVISOR_VERSION)})}),
 ])
 def test_upgrade_waits_for_its_conditions(tmp_path, why, kwargs):
     base = make_install(tmp_path)
@@ -408,16 +408,16 @@ def test_launchd_label_is_a_restarter_but_not_an_interactive_session(tmp_path, m
 
 
 @pytest.mark.parametrize("upgrade_state,runs", [
-    ({"to": 2, "attempts": 3, "at": T0}, False),                      # 3 tentatives : fini
-    ({"to": 2, "attempts": 1, "at": T0 + 10_000 - 10}, False),        # trop tôt (< 1 h)
-    ({"to": 2, "attempts": 2, "at": T0 + 10_000 - 3601}, True),       # espacée : 3e tentative
+    ({"to": up.SUPERVISOR_VERSION, "attempts": 3, "at": T0}, False),                      # 3 tentatives : fini
+    ({"to": up.SUPERVISOR_VERSION, "attempts": 1, "at": T0 + 10_000 - 10}, False),        # trop tôt (< 1 h)
+    ({"to": up.SUPERVISOR_VERSION, "attempts": 2, "at": T0 + 10_000 - 3601}, True),       # espacée : 3e tentative
     ({"to": 1, "attempts": 3, "at": T0 + 10_000 - 10}, True),         # tentatives d'une autre version : on repart
 ])
 def test_upgrade_attempts_are_bounded_per_version(tmp_path, upgrade_state, runs):
     base = make_install(tmp_path, upgrade=upgrade_state)
     assert upgrade(base) is runs
     if runs:
-        assert counter(base)["attempts"] == (upgrade_state["attempts"] + 1 if upgrade_state["to"] == 2 else 1)
+        assert counter(base)["attempts"] == (upgrade_state["attempts"] + 1 if upgrade_state["to"] == up.SUPERVISOR_VERSION else 1)
 
 
 def test_failed_trial_modifies_nothing_but_counts_the_attempt(tmp_path):
@@ -592,6 +592,7 @@ def test_0_45_46_supervisor_exits_with_76_without_looping(tmp_path, monkeypatch,
 
 def test_new_supervisor_restarts_itself_on_76_and_tells_the_child_its_version(tmp_path, monkeypatch, restore_signals):
     base = supervised_install(tmp_path, up)
+    monkeypatch.chdir(tmp_path)   # « -l logs » relatif : supervisor.log (B230) ici, pas dans le dépôt
     starts, execs = [], []
     monkeypatch.setattr(up, "_start", lambda cmd, env: starts.append(env) or FakeChild(76))
 

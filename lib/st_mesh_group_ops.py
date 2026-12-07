@@ -920,6 +920,7 @@ def builtin_release():
 
 def updates_overview(state):
     """Release intégrée du serveur et, pour chaque client déclaré, où il en est."""
+    from lib import st_release_memory
     release = builtin_release()
     rows = []
     for c in read_disk(state).get("SERVER_CLIENT", []):
@@ -949,8 +950,10 @@ def updates_overview(state):
             stage, detail = "NOT_SUPPORTED", "this client version cannot be updated remotely: install once by hand"
         else:
             stage, detail = "OUTDATED", ""
+        # hors ligne : dernière release annoncée, gardée sur disque (jamais revenue depuis le redémarrage du serveur)
+        last = running if running is not None or connected else st_release_memory.memory().last(c["UID"])
         rows.append({"uid": c["UID"], "group": c.get("DEPLOYMENT_GROUP", ""), "connected": connected,
-                     "release": running, "stage": stage, "detail": detail,
+                     "release": running, "last_release": last, "stage": stage, "detail": detail,
                      "iperf3": getattr(obj, "iperf3_version", None) if obj is not None else None})
     groups = {}
     for r in rows:
@@ -981,9 +984,11 @@ def request_updates(state, uids, actor, force=False, groups=()):
     queued, deferred, skipped = [], [], {}
     for uid in uids:
         row = overview.get(uid)
-        # Hors ligne mais déjà vue avec sa release depuis le démarrage du serveur : elle sait se mettre à jour à distance
-        # et revient sans doute d'un redémarrage (iperf3v livré par le serveur) ; la demande attend sa reconnexion (B223)
-        later = row is not None and not row["connected"] and row["stage"] in ("OFFLINE", "QUEUED")             and row["release"] is not None
+        # Hors ligne mais déjà vue avec sa release (depuis le démarrage du serveur, ou avant : carnet sur disque, B227) :
+        # elle sait se mettre à jour à distance et revient sans doute d'un redémarrage ; la demande attend sa
+        # reconnexion (B223)
+        later = (row is not None and not row["connected"] and row["stage"] in ("OFFLINE", "QUEUED")
+                 and row["last_release"] is not None)
         if row is None:
             skipped[uid] = "unknown client"
         elif (row["stage"] in ("OFFLINE", "NOT_SUPPORTED") and not later) or (
@@ -1231,6 +1236,11 @@ def delete_client(state, uid, actor, dry_run=False):
     obj = state["dict_of_clients"].get(uid)
     if not dry_run and obj is not None and getattr(obj, "status", "") != "CONNECTED":
         state["dict_of_clients"].pop(uid, None)  # hors ligne : plus rien à superviser (connecté : oublié après)
+    if not dry_run:
+        from lib import st_release_memory
+        st_release_memory.memory().forget(uid)  # recréée sous ce nom : pas de release connue périmée (B235)
+        if obj is None or getattr(obj, "status", "") != "CONNECTED":  # hors ligne : rien ne lui sera remis
+            (state.get("dict_of_commands_for_network_clients") or {}).pop(uid, None)
     return result
 
 
@@ -1248,6 +1258,8 @@ def forget_client(state, uid, actor):
         found = True
     if not found:
         raise OpError(404, f"Client '{uid}' is not known")
+    from lib import st_release_memory
+    st_release_memory.memory().forget(uid)  # B235
     store.log_event(state["config_file_path"], actor, "FORGET_CLIENT", f"Client '{uid}' forgotten")
     return {"uid": uid}
 
@@ -1289,6 +1301,8 @@ def rename_client(state, uid, values, actor, dry_run=False):
     if not dry_run:
         from lib import st_addresses
         st_addresses.LEARNED.rename(uid, new)  # ses adresses apprises le suivent
+        from lib import st_release_memory
+        st_release_memory.memory().rename(uid, new)  # sa dernière release aussi (B235)
         # Le client connecté sous l'ancien nom reçoit le nouveau, l'écrit et se reconnecte
         # (en tête : avant la reconnexion demandée par _commit)
         st_cc_commands.enqueue(state.setdefault("dict_of_commands_for_network_clients", {}), uid,
