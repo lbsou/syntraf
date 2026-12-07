@@ -1,0 +1,2662 @@
+{
+  "uid": "syntraf-targets",
+  "title": "5 · Cibles externes",
+  "tags": [
+    "syntraf",
+    "lab"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "links": [
+    {
+      "title": "1 · Vue d'ensemble",
+      "type": "link",
+      "url": "/d/syntraf-lab",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    },
+    {
+      "title": "2 · Matrices",
+      "type": "link",
+      "url": "/d/syntraf-matrix",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    },
+    {
+      "title": "3 · Qualité voix et latence",
+      "type": "link",
+      "url": "/d/syntraf-quality",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    },
+    {
+      "title": "4 · Tests TCP",
+      "type": "link",
+      "url": "/d/syntraf-tcp",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    },
+    {
+      "title": "5 · Cibles externes",
+      "type": "link",
+      "url": "/d/syntraf-targets",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    },
+    {
+      "title": "6 · Hubs",
+      "type": "link",
+      "url": "/d/syntraf-hubs",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    },
+    {
+      "title": "7 · Corrélations",
+      "type": "link",
+      "url": "/d/syntraf-correlation",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    },
+    {
+      "title": "8 · Santé de SYNTRAF",
+      "type": "link",
+      "url": "/d/syntraf-health",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "target",
+        "label": "Cible",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "syntraf-vm"
+        },
+        "query": {
+          "query": "label_values(SYNTRAF_TARGET_FAILED, TARGET)",
+          "refId": "v"
+        },
+        "definition": "label_values(SYNTRAF_TARGET_FAILED, TARGET)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 2,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "type",
+        "label": "Type",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "syntraf-vm"
+        },
+        "query": {
+          "query": "label_values(SYNTRAF_TARGET_FAILED, TYPE)",
+          "refId": "v"
+        },
+        "definition": "label_values(SYNTRAF_TARGET_FAILED, TYPE)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 2,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "server",
+        "label": "Sonde",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "syntraf-vm"
+        },
+        "query": {
+          "query": "label_values(SYNTRAF_TARGET_FAILED, SERVER)",
+          "refId": "v"
+        },
+        "definition": "label_values(SYNTRAF_TARGET_FAILED, SERVER)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 2,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "annotations": {
+    "list": [
+      {
+        "name": "Changements de configuration",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "syntraf-vm"
+        },
+        "enable": false,
+        "iconColor": "orange",
+        "expr": "last_over_time(SYNTRAF_CONFIG_CHANGE[1m])",
+        "step": "60s",
+        "titleFormat": "{{ACTION}}",
+        "textFormat": "{{SUMMARY}} — {{ACTOR}}",
+        "useValueForTime": false
+      },
+      {
+        "name": "Alertes",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "syntraf-vm"
+        },
+        "enable": true,
+        "iconColor": "red",
+        "expr": "last_over_time(SYNTRAF_ALERT_EVENT[1m])",
+        "step": "60s",
+        "titleFormat": "Alerte {{ACTION}} · {{METRIC}} · {{FLOW}}",
+        "textFormat": "{{MESH_GROUP}} — {{SUMMARY}}",
+        "useValueForTime": false
+      },
+      {
+        "name": "Redémarrages et mises à jour",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "syntraf-vm"
+        },
+        "enable": true,
+        "iconColor": "blue",
+        "expr": "last_over_time(SYNTRAF_LIFECYCLE_EVENT[1m])",
+        "step": "60s",
+        "titleFormat": "{{EVENT}} · {{SUBJECT}}",
+        "textFormat": "{{SUMMARY}}",
+        "useValueForTime": false
+      },
+      {
+        "name": "Maintenance",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "syntraf-vm"
+        },
+        "enable": true,
+        "iconColor": "purple",
+        "expr": "max by (UID, TARGET_TYPE, TARGET, DESCRIPTION) (SYNTRAF_MAINTENANCE_ACTIVE)",
+        "step": "60s",
+        "titleFormat": "Maintenance {{UID}} · {{TARGET}}",
+        "textFormat": "{{DESCRIPTION}} — alertes suspendues",
+        "useValueForTime": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 200,
+      "type": "row",
+      "title": "Échecs",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Échecs sur la période",
+      "description": "Passes qui n'ont pas abouti (hôte injoignable, pas de réponse, outil absent…), par cible et par sonde. Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 24,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "instant": true,
+          "legendFormat": "{{TARGET}} · {{SERVER}}",
+          "expr": "sum by (TARGET, SERVER) (sum_over_time(SYNTRAF_TARGET_FAILED{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\"}[$__range]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "no data",
+                  "color": "red",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "—",
+                  "color": "transparent",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "-2": {
+                  "text": "NAT ↔ NAT",
+                  "color": "transparent",
+                  "index": 2
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 201,
+      "type": "row",
+      "title": "Ping",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "PING · RTT_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RTT_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"PING\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "PING · RTT_MIN_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 7,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RTT_MIN_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"PING\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "PING · RTT_MAX_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 7,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RTT_MAX_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"PING\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "PING · JITTER_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_JITTER_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"PING\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "PING · LOSS_PCT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_LOSS_PCT{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"PING\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "axisSoftMax": 1,
+            "scaleDistribution": {
+              "type": "symlog",
+              "log": 10,
+              "linearThreshold": 1
+            },
+            "pointSize": 4
+          },
+          "min": 0,
+          "color": {
+            "mode": "shades",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 202,
+      "type": "row",
+      "title": "TCP connect",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "TCP_CONNECT · CONNECT_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_CONNECT_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"TCP_CONNECT\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "TCP_CONNECT · FAILED_PCT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 26,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_FAILED_PCT{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"TCP_CONNECT\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 203,
+      "type": "row",
+      "title": "DNS resolution",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "DNS · RESOLVE_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RESOLVE_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"DNS\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "DNS · RCODE",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 36,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RCODE{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"DNS\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "DNS · ANSWERS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 36,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_ANSWERS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"DNS\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "DNS · MATCH",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_MATCH{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"DNS\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 204,
+      "type": "row",
+      "title": "HTTP(S)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 54,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "HTTP · DNS_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 55,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_DNS_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"HTTP\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "HTTP · CONNECT_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 55,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_CONNECT_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"HTTP\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "HTTP · TLS_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 55,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_TLS_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"HTTP\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "HTTP · TTFB_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_TTFB_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"HTTP\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "HTTP · TOTAL_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 64,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_TOTAL_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"HTTP\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "HTTP · STATUS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 64,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_STATUS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"HTTP\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "HTTP · CERT_DAYS_LEFT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 73,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_CERT_DAYS_LEFT{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"HTTP\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 205,
+      "type": "row",
+      "title": "STUN (Teams relay)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 82,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "STUN · RTT_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 83,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RTT_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"STUN\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "STUN · RTT_MIN_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 83,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RTT_MIN_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"STUN\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "STUN · RTT_MAX_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 83,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RTT_MAX_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"STUN\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "STUN · JITTER_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 92,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_JITTER_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"STUN\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "STUN · LOSS_PCT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 92,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_LOSS_PCT{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"STUN\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "axisSoftMax": 1,
+            "scaleDistribution": {
+              "type": "symlog",
+              "log": 10,
+              "linearThreshold": 1
+            },
+            "pointSize": 4
+          },
+          "min": 0,
+          "color": {
+            "mode": "shades",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "STUN · REORDER_PCT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 92,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_REORDER_PCT{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"STUN\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 206,
+      "type": "row",
+      "title": "Microsoft Teams Network Assessment Tool",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 101,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "MNAT · LOSS_PCT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 102,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_LOSS_PCT{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"MNAT\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "axisSoftMax": 1,
+            "scaleDistribution": {
+              "type": "symlog",
+              "log": 10,
+              "linearThreshold": 1
+            },
+            "pointSize": 4
+          },
+          "min": 0,
+          "color": {
+            "mode": "shades",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "MNAT · RTT_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 102,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_RTT_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"MNAT\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "MNAT · JITTER_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 102,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_JITTER_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"MNAT\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 207,
+      "type": "row",
+      "title": "iperf3 server",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 111,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 29,
+      "type": "timeseries",
+      "title": "IPERF3 · UP_BITRATE_MBPS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 112,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_UP_BITRATE_MBPS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Mbits",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "IPERF3 · UP_RETRANSMITS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 112,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_UP_RETRANSMITS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "IPERF3 · UP_RTT_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 112,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_UP_RTT_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "IPERF3 · UP_LOSS_PCT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 121,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_UP_LOSS_PCT{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "axisSoftMax": 1,
+            "scaleDistribution": {
+              "type": "symlog",
+              "log": 10,
+              "linearThreshold": 1
+            },
+            "pointSize": 4
+          },
+          "min": 0,
+          "color": {
+            "mode": "shades",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 33,
+      "type": "timeseries",
+      "title": "IPERF3 · UP_JITTER_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 121,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_UP_JITTER_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "IPERF3 · UP_OUT_OF_ORDER",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 121,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_UP_OUT_OF_ORDER{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 35,
+      "type": "timeseries",
+      "title": "IPERF3 · DOWN_BITRATE_MBPS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 130,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_DOWN_BITRATE_MBPS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Mbits",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 36,
+      "type": "timeseries",
+      "title": "IPERF3 · DOWN_RETRANSMITS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 130,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_DOWN_RETRANSMITS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 37,
+      "type": "timeseries",
+      "title": "IPERF3 · DOWN_RTT_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 130,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_DOWN_RTT_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 38,
+      "type": "timeseries",
+      "title": "IPERF3 · DOWN_LOSS_PCT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 139,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_DOWN_LOSS_PCT{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "axisSoftMax": 1,
+            "scaleDistribution": {
+              "type": "symlog",
+              "log": 10,
+              "linearThreshold": 1
+            },
+            "pointSize": 4
+          },
+          "min": 0,
+          "color": {
+            "mode": "shades",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 39,
+      "type": "timeseries",
+      "title": "IPERF3 · DOWN_JITTER_MS",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 139,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_DOWN_JITTER_MS{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    },
+    {
+      "id": 40,
+      "type": "timeseries",
+      "title": "IPERF3 · DOWN_OUT_OF_ORDER",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 139,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "SYNTRAF_TARGET_DOWN_OUT_OF_ORDER{TARGET=~\"$target\",TYPE=~\"$type\",SERVER=~\"$server\",TYPE=\"IPERF3\"}",
+          "legendFormat": "{{TARGET}} · {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": true,
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes."
+    }
+  ]
+}

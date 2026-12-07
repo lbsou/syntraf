@@ -51,7 +51,8 @@ def test_the_provisioned_dashboards_are_up_to_date():
                        ("syntraf-hubs.json", bd.hubs_dashboard()),
                        ("syntraf-correlation.json", bd.correlation_dashboard()),
                        ("syntraf-quality.json", bd.quality_dashboard()),
-                       ("syntraf-tcp.json", bd.tcp_dashboard()), ("syntraf-health.json", bd.health_dashboard())):
+                       ("syntraf-tcp.json", bd.tcp_dashboard()), ("syntraf-health.json", bd.health_dashboard()),
+                       ("syntraf-targets.json", bd.targets_dashboard())):
         import json
         assert json.loads((GRAFANA / "dashboards" / name).read_text(encoding="utf-8")) == dash, name
 
@@ -85,12 +86,12 @@ def test_the_tcp_dashboard_shows_throughput_retransmits_and_failures():
 
 def all_dashboards():
     return [bd.series_dashboard(), bd.matrix_dashboard(), bd.quality_dashboard(), bd.tcp_dashboard(),
-            bd.hubs_dashboard(), bd.correlation_dashboard(), bd.health_dashboard()]
+            bd.targets_dashboard(), bd.hubs_dashboard(), bd.correlation_dashboard(), bd.health_dashboard()]
 
 
 def test_dashboards_are_numbered_and_linked_in_reading_order_including_tcp_tests():
     dashes = all_dashboards()
-    assert [d["title"].split(" · ")[0] for d in dashes] == ["1", "2", "3", "4", "5", "6", "7"]
+    assert [d["title"].split(" · ")[0] for d in dashes] == ["1", "2", "3", "4", "5", "6", "7", "8"]
     for d in dashes:
         links = d["links"]
         assert [l["url"] for l in links] == [f"/d/{x['uid']}" for x in dashes]
@@ -376,3 +377,19 @@ def test_the_one_way_values_are_hidden_beyond_the_alert_margin():
     assert "OWD_ERR_MS" not in panels["Variation par sens (vs minimum 1 h)"]["targets"][0]["expr"]
     from lib import st_baseline
     assert bd.OWD_SHOWN_MAX_ERR_MS == st_baseline.OWD_ALERT_MAX_ERR_MS
+
+
+def test_targets_dashboard():
+    """Cibles externes (lib/st_targets.py) : filtres cible, type, sonde ; un panneau par métrique de chaque type."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from lib import st_targets
+    d = bd.targets_dashboard()
+    assert d["uid"] == "syntraf-targets"
+    assert {v["name"] for v in d["templating"]["list"]} == {"target", "type", "server"}
+    exprs = " ".join(t["expr"] for p in d["panels"] for t in p.get("targets", []))
+    for type_def in st_targets.TYPES.values():
+        for metric in type_def.metrics:
+            assert f"SYNTRAF_TARGET_{metric}{{" in exprs, metric
+    assert "SYNTRAF_TARGET_FAILED" in exprs
+    assert ("syntraf-targets.json", d) in bd.all_dashboards()

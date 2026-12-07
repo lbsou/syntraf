@@ -16,6 +16,7 @@ Principe de chaque changement :
 import contextlib
 import contextvars
 import copy
+import math
 import ipaddress
 import logging
 import os
@@ -235,6 +236,8 @@ def delete(state, uid, actor, dry_run=False):
     if members:
         raise OpError(409, f"Mesh group '{uid}' is used by {len(members)} client(s): {', '.join(members)}")
     cfg["MESH_GROUP"].remove(g)
+    from lib import st_targets
+    st_targets.forget_group(cfg, uid)  # ses attributions de cibles aussi (une cible sans sonde reste, signalée)
     return dict(_commit(state, cfg, actor, "DELETE_MESH_GROUP", f"Mesh group '{uid}' deleted", dry_run), uid=uid)
 
 
@@ -1026,7 +1029,7 @@ def request_updates(state, uids, actor, force=False, groups=()):
 # --------------------------------------------------------------------------------------------------------- clients
 
 LIVE_SECTIONS = ("MESH_GROUP", "IPERF3_PROFILE", "SERVER_CLIENT", "DATABASE", "TCP_TEST", "GRAFANA",
-                 "MAINTENANCE")  # TCP_TEST : relu à chaque passage
+                 "MAINTENANCE", "TARGET")  # TCP_TEST : relu à chaque passage ; TARGET : recopiée par _commit
 DYNAMIC_IP = "0.0.0.0"
 CLIENT_MESSAGES = {
     "UID": FIELD_MESSAGES["UID"],
@@ -1232,6 +1235,8 @@ def delete_client(state, uid, actor, dry_run=False):
     cfg["SERVER_CLIENT"].remove(c)
     from lib import st_disabled_flows
     st_disabled_flows.purge(cfg, uid)  # ses règles de flux désactivés partent avec elle (sinon des règles fantômes)
+    from lib import st_targets
+    st_targets.forget_client(cfg, uid)  # et ses attributions de cibles (une référence inconnue invalidait la cible)
     result = dict(_commit(state, cfg, actor, "DELETE_CLIENT", f"Client '{uid}' deleted", dry_run), uid=uid)
     obj = state["dict_of_clients"].get(uid)
     if not dry_run and obj is not None and getattr(obj, "status", "") != "CONNECTED":
@@ -1292,6 +1297,8 @@ def rename_client(state, uid, values, actor, dry_run=False):
             g["HUBS"] = [new if h == uid else h for h in g["HUBS"]]
     from lib import st_disabled_flows
     st_disabled_flows.rename(cfg, uid, new)  # ses flux désactivés le suivent
+    from lib import st_targets
+    st_targets.rename_client(cfg, uid, new)  # ses cibles aussi
     for other in clients:
         overrides = other.get("OVERRIDE_DST_NODE_IP")
         if isinstance(overrides, dict) and uid in overrides:
@@ -1902,6 +1909,8 @@ def _commit(state, disk_cfg, actor, action, summary, dry_run):
     _apply_live_global(live, old_disk, disk_cfg)
     live.setdefault("MESH_GROUP", [])[:] = groups  # absente d'un serveur neuf (avant : KeyError après l'écriture)
     live.setdefault("IPERF3_PROFILE", [])[:] = profiles
+    # Cibles externes : lues par la surveillance (listes des sondes) et à la réception des résultats
+    live.setdefault("TARGET", [])[:] = copy.deepcopy(disk_cfg.get("TARGET", []) or [])
     if changed_clients:
         live.setdefault("SERVER_CLIENT", [])[:] = live_clients
         dynamic = _dynamic_uids(state)
@@ -2347,6 +2356,228 @@ def run_tcp_test_now(state, uid, actor):
     tt.SCHEDULER.run_now(uid)
     store.log_event(state["config_file_path"], actor, "RUN_TCP_TEST", f"TCP test '{uid}' started by hand")
     return {"uid": uid, "queued": True}
+
+
+# ---------------------------------------------------------------------------------------- cibles externes
+
+LOAD_WARNING_PROBES = 20      # instance synchronisée : autant de sondes vers un même hôte dans la même seconde
+_RATE = {"": 1, "K": 1e3, "M": 1e6, "G": 1e9}
+
+
+def list_targets(state):
+    return copy.deepcopy(read_disk(state).get("TARGET", []))
+
+
+def _target_errors(cfg, values, with_uid, uid=None):
+    """Erreurs par champ, y compris l'espacement des sondes d'un serveur iperf3."""
+    from lib import st_targets
+    groups = {g["UID"] for g in cfg.get("MESH_GROUP", [])}
+    clients = {c["UID"] for c in cfg.get("SERVER_CLIENT", [])}
+    errors = st_targets.field_errors(values, groups, clients, with_uid=with_uid)
+    if not errors and str(values.get("TYPE", "")).strip().upper() == "IPERF3":
+        candidate = st_targets.normalize(dict(values, UID=uid or values.get("UID")))
+        offsets, enough = st_targets.iperf3_offsets(candidate, cfg)
+        if not enough:
+            need = math.ceil(len(offsets) * st_targets.pass_seconds(candidate) * 1.5)
+            errors["EVERY"] = f"Too short for {len(offsets)} probes: at least {need} s"
+    if not errors and str(values.get("TYPE", "")).strip().upper() == "STUN":
+        errors.update(_stun_port_errors(cfg, st_targets.normalize(dict(values, UID=uid or values.get("UID")))))
+    return errors
+
+
+STUN_PORT_HOLD_MAX_MS = 4000   # au-delà, une autre instance au même port source attend plus que PORT_WAIT_S (5 s)
+
+
+def _stun_port_errors(cfg, target):
+    """Deux instances STUN au même port source fixe : la seconde attend que la première le libère (5 s au plus) ;
+    refusé si l'une le garde trop longtemps (rafale + attente de la dernière réponse)."""
+    from lib import st_targets
+
+    def hold_ms(t):
+        p = st_targets._params(st_targets.TYPES["STUN"], t.get("PARAMS"))[0]
+        return p["COUNT"] * p["SPACING_MS"] + p["TIMEOUT_MS"], p.get("SOURCE_PORT") or 0
+    mine, port = hold_ms(target)
+    if not port:
+        return {}
+    limit = STUN_PORT_HOLD_MAX_MS // 1000
+    for other in cfg.get("TARGET", []) or []:
+        if not isinstance(other, dict) or other.get("UID") == target["UID"] \
+                or str(other.get("TYPE", "")).upper() != "STUN":
+            continue
+        theirs, other_port = hold_ms(other)
+        if other_port == port and max(mine, theirs) > STUN_PORT_HOLD_MAX_MS:
+            used = other["UID"]
+            return {"PARAMS.SOURCE_PORT": f"Also used by {used}, and a run holds it more than {limit} s: choose another port"}
+    return {}
+
+
+def create_target(state, values, actor, dry_run=False):
+    from lib import st_targets
+    cfg = read_disk(state)
+    uid = str(values.get("UID", "")).strip()
+    _raise(_target_errors(cfg, values, True))
+    if _find_by(cfg.get("TARGET", []), "UID", uid) is not None:
+        raise OpError(409, f"Target '{uid}' already exists", {"UID": "This name is already used"})
+    cfg.setdefault("TARGET", []).append(st_targets.normalize(values))
+    return dict(_commit(state, cfg, actor, "CREATE_TARGET", f"Target '{uid}' created", dry_run), uid=uid)
+
+
+def update_target(state, uid, values, actor, dry_run=False):
+    from lib import st_targets
+    cfg = read_disk(state)
+    t = _find_by(cfg.get("TARGET", []), "UID", uid)
+    if t is None:
+        raise OpError(404, f"Target '{uid}' not found")
+    _raise(_target_errors(cfg, values, False, uid))
+    cfg["TARGET"][cfg["TARGET"].index(t)] = st_targets.normalize(dict(values, UID=uid))
+    return dict(_commit(state, cfg, actor, "UPDATE_TARGET", f"Target '{uid}' updated", dry_run), uid=uid)
+
+
+def delete_target(state, uid, actor, dry_run=False):
+    cfg = read_disk(state)
+    t = _find_by(cfg.get("TARGET", []), "UID", uid)
+    if t is None:
+        raise OpError(404, f"Target '{uid}' not found")
+    cfg["TARGET"].remove(t)
+    if not cfg["TARGET"]:
+        del cfg["TARGET"]   # sinon « TARGET = [] » en tête du fichier
+    return dict(_commit(state, cfg, actor, "DELETE_TARGET", f"Target '{uid}' deleted", dry_run), uid=uid)
+
+
+def run_target_now(state, uid, actor):
+    from lib import st_targets_server
+    if _find_by(read_disk(state).get("TARGET", []), "UID", uid) is None:
+        raise OpError(404, f"Target '{uid}' not found")
+    probes = st_targets_server.run_now(state["config"], uid, state["dict_of_clients"],
+                                       state["dict_of_commands_for_network_clients"])
+    store.log_event(state["config_file_path"], actor, "RUN_TARGET", f"Target '{uid}' started by hand")
+    return {"uid": uid, "probes": probes}
+
+
+def targets_status(state):
+    from lib import st_targets_server
+    return st_targets_server.grid(state["config"], state["dict_of_clients"])
+
+
+def target_types():
+    """Registre des types (paramètres, plateformes, métriques, seuils) et modèles, pour l'interface."""
+    from lib import st_targets
+    types = {name: {"label": t.label, "description": t.description, "platforms": list(t.platforms or []),
+                    "requires": t.requires, "min_every_s": t.min_every_s, "exclusive": t.exclusive,
+                    "metrics": list(t.metrics), "main_metric": t.main_metric, "host_param": t.host_param,
+                    "units": {m: st_targets.unit(m) for m in t.metrics},
+                    "thresholds": {m: list(v) for m, v in t.thresholds.items()},
+                    "params": [p._asdict() | {"choices": list(p.choices or [])} for p in t.params]}
+             for name, t in st_targets.TYPES.items()}
+    templates = [dict(v, id=k) for k, v in st_targets.TEMPLATES.items()]
+    return {"types": types, "templates": copy.deepcopy(templates)}
+
+
+def _size(megabytes):
+    return f"{round(megabytes / 1000, 1):g} GB" if megabytes >= 1000 else f"{round(megabytes, 1):g} MB"
+
+
+def _iperf3_traffic(target, n, every_s):
+    params = target.get("PARAMS") or {}
+    udp = str(params.get("PROTOCOL", "TCP")).upper() == "UDP"
+    rate = str(params.get("BANDWIDTH") or "").strip().upper() or ("10M" if udp else "")
+    if not rate:
+        return "unlimited"
+    bits = float(rate.rstrip("KMG") or 0) * _RATE[rate[-1] if rate[-1] in "KMG" else ""]
+    directions = 2 if str(params.get("DIRECTION", "both")).lower() == "both" else 1
+    per_pass = bits * int(params.get("DURATION_S") or 10) * directions * n / 8 / 1e6
+    return f"{_size(per_pass)} per pass, {_size(per_pass * 86400 / every_s)} per day"
+
+
+def target_preview(state, values):
+    """Sondes qui exécuteront l'instance, celles écartées (et pourquoi), avertissement de charge, trafic iperf3."""
+    from lib import st_targets, st_targets_server
+    cfg = read_disk(state)
+    uid = str(values.get("UID", "")).strip()
+    errors = _target_errors(cfg, values, False, uid or "PREVIEW")
+    out = {"runs_on": [], "skipped": {}, "load_warning": None, "errors": errors}
+    type_def = st_targets.TYPES.get(str(values.get("TYPE", "")).strip().upper())
+    if type_def is None:
+        return out
+    clients = state["dict_of_clients"]
+    for probe in st_targets.effective_probes(values, cfg):
+        client = clients.get(probe)
+        platform = getattr(client, "platform", None)
+        reason = None
+        if client is not None and getattr(client, "status", None) == "CONNECTED":   # trop ancienne : le dit
+            reason = st_targets.skip_reason(type_def.name, getattr(client, "target_types", None), platform)
+        elif platform and type_def.platforms and not any(str(platform).startswith(p) for p in type_def.platforms):
+            reason = "Windows only" if type_def.platforms == ("windows",) else "Not for this platform"
+        if reason:
+            out["skipped"][probe] = reason
+        else:
+            out["runs_on"].append(probe)
+    if errors:
+        return out
+    target = st_targets.normalize(dict(values, UID=uid or "PREVIEW"))
+    host, warnings = st_targets_server._host(target), []
+    if host and target["SYNCHRONIZED"] and len(out["runs_on"]) >= LOAD_WARNING_PROBES:
+        warnings.append(f"{len(out['runs_on'])} probes will query {host} in the same second")
+    if type_def.name == "IPERF3":
+        port = (target.get("PARAMS") or {}).get("PORT", 5201)
+        same = [t.get("UID") for t in cfg.get("TARGET", []) if t.get("UID") != uid
+                and str(t.get("TYPE", "")).upper() == "IPERF3"
+                and (t.get("PARAMS") or {}).get("HOST") == host and (t.get("PARAMS") or {}).get("PORT", 5201) == port]
+        if same:
+            warnings.append(f"{', '.join(same)} also tests {host}:{port}: their passes may meet the server busy")
+        out["traffic"] = _iperf3_traffic(target, len(out["runs_on"]), st_targets.parse_every(target["EVERY"]))
+    out["load_warning"] = "; ".join(warnings) or None
+    return out
+
+
+def trace_target(state, uid, client, actor):
+    """Trace du chemin d'une sonde de l'instance vers l'hôte de la cible (comme à l'ouverture d'une alerte)."""
+    from lib import st_paths, st_targets, st_targets_server
+    t = _find_by(state["config"].get("TARGET", []) or [], "UID", uid)
+    if t is None:
+        raise OpError(404, f"Target '{uid}' not found")
+    if str(client or "") not in st_targets.effective_probes(t, state["config"]):
+        raise OpError(400, "Invalid path trace", {"client": "A probe this target is assigned to"})
+    host = st_targets_server._host(t)
+    if not host:
+        raise OpError(409, "This target has no host to trace")
+    rec = st_paths.store().request(client, uid, "manual", address=host)
+    store.log_event(state["config_file_path"], actor, "TRACE_PATH", f"Path trace {client} -> {host} ({uid}) requested")
+    return rec
+
+
+def target_history(state, uid, client=None, start=None, end=None):
+    """Métrique principale et échecs d'une instance (par sonde), pas de 60 s, 31 jours au plus."""
+    import time as _time
+    from lib import st_targets
+    t = _find_by(state["config"].get("TARGET", []) or [], "UID", uid)
+    if t is None:
+        raise OpError(404, f"Target '{uid}' not found")
+    if client not in (None, "") and not st_targets.UID_RE.match(str(client)):
+        raise OpError(400, "Invalid client", {"client": "A probe name"})
+    end = _replay_instant(end) if end not in (None, "") else int(_time.time())
+    start = _replay_instant(start) if start not in (None, "") else end - 86400
+    if end <= start or end - start > 31 * 86400:
+        raise OpError(400, "Invalid window", {"from": "Before 'to', and at most 31 days earlier"})
+    vm = next((d for d in state["config"].get("DATABASE", [])
+               if str(d.get("DB_ENGINE", "")).lower() == "victoriametrics"), None)
+    if vm is None:
+        raise OpError(409, "The history needs a VictoriaMetrics database")
+    from lib.st_vm_admin import VmAdmin, VmError
+    type_def = st_targets.TYPES.get(str(t.get("TYPE", "")).upper())
+    main = type_def.main_metric if type_def else None
+    selector = f'TARGET="{uid}"' + (f',SERVER="{client}"' if client else "")
+    series = []
+    try:
+        admin = VmAdmin(vm)
+        for metric in [m for m in (main, "FAILED") if m]:
+            for s in admin.query_range(f"avg_over_time(SYNTRAF_TARGET_{metric}{{{selector}}}[60s])", start, end, 60):
+                series.append({"client": (s.get("metric") or {}).get("SERVER"), "metric": metric,
+                               "values": [[float(ts), float(v)] for ts, v in s.get("values", [])]})
+    except VmError as exc:
+        raise OpError(503, f"VictoriaMetrics unreachable ({exc})")
+    return {"uid": uid, "step": 60, "from": start, "to": end, "unit": st_targets.unit(main) if main else "",
+            "series": series}
 
 
 def _query_limit(value, default, cap):

@@ -492,7 +492,7 @@ def test_grafana_settings_and_deployment_from_the_interface(env, monkeypatch):
     preview = c.post("/api/v1/grafana/deploy?dry_run=1").json
     assert preview["datasource"] == "would be created" and not fake.dashboards
     done = c.post("/api/v1/grafana/deploy").json
-    assert done["datasource"] == "created" and len(fake.dashboards) == 7
+    assert done["datasource"] == "created" and len(fake.dashboards) == 8
     assert any(e["action"] == "DEPLOY_GRAFANA" for e in c.get("/api/v1/audit").json)
     monkeypatch.setattr(gd, "_urllib", lambda verify: FakeGrafana(token="other"))
     r = c.post("/api/v1/grafana/deploy")

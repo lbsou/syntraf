@@ -129,6 +129,7 @@
                     <div class="invalid-feedback" data-feedback="INTERVAL"></div>
                 </div>
             </div>
+            <p class="small text-white-50 mb-0" id="mg_targets" hidden></p>
           </div>
         </div>
         <div class="modal-footer">
@@ -509,6 +510,16 @@ function topologyBody() {
     return {TOPOLOGY: t, HUBS: hubs.filter(Boolean)};
 }
 
+async function showTargets(uid) {  // cibles externes héritées par les sondes du groupe (lecture seule)
+    const line = document.getElementById("mg_targets");
+    line.hidden = true;
+    if (!uid) return;
+    const r = await st.api("GET", "/api/v1/config/targets");
+    const names = r.ok ? r.data.filter(t => (t.MESH_GROUP_UID_LIST || []).includes(uid)).map(t => t.UID) : [];
+    line.innerHTML = `<i class="fas fa-bullseye me-1"></i>Targets: ${names.length ? names.map(st.esc).join(", ") : st.esc("none")} · <a href="/targets.html">Manage targets</a>`;
+    line.hidden = false;
+}
+
 function openForm(group) {
     initialMembers = new Set(group && group.MEMBER_UIDS ? group.MEMBER_UIDS : []);
     selected = new Set(initialMembers);
@@ -522,6 +533,7 @@ function openForm(group) {
     stage(false);
     st.showFieldErrors(form, {});
     document.getElementById("modal_form_title").textContent = group ? `Edit mesh group “${group.UID}”` : "Create mesh group";
+    showTargets(group ? group.UID : null);
     const name = document.getElementById("mg_name");
     name.value = group ? group.UID : "";
     name.readOnly = !!group;

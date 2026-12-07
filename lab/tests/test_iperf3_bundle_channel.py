@@ -144,7 +144,7 @@ def test_the_acceptance_message_carries_the_offer(server_bundles, keys, monkeypa
     assert command == "AUTHENTICATION SUCCESSFUL" and payload["IPERF3V"]["PLATFORM"] == "linux-x86_64"
     sent.clear()
     st_mesh.server_send_acceptance("sock", None, None)  # plateforme inconnue : pas d'offre, seulement les capacités
-    assert sent == [("AUTHENTICATION SUCCESSFUL", {"CAPABILITIES": ["PMTU"]})]
+    assert sent == [("AUTHENTICATION SUCCESSFUL", {"CAPABILITIES": ["PMTU", "TARGETS"]})]
 
 
 def test_the_known_client_takes_the_platform_and_iperf3_version_of_its_session():

@@ -1,0 +1,10 @@
+
+Pinging 10.0.0.1 with 32 bytes of data:
+Reply from 10.0.0.1: bytes=32 time=12ms TTL=63
+Request timed out.
+Reply from 10.0.0.1: bytes=32 time<1ms TTL=63
+
+Ping statistics for 10.0.0.1:
+    Packets: Sent = 3, Received = 2, Lost = 1 (33% loss),
+Approximate round trip times in milli-seconds:
+    Minimum = 0ms, Maximum = 12ms, Average = 6ms

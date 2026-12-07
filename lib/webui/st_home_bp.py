@@ -134,6 +134,11 @@ def tcp_tests():
     return render_template('tcp_tests.html')
 
 
+@st_home_bp.route('/targets.html')
+def targets():
+    return render_template('targets.html')
+
+
 @st_home_bp.route('/profile_config.html')
 def profile_config():
     return render_template('profile_config.html')

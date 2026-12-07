@@ -234,3 +234,14 @@ def test_damaged_lines_never_lose_the_next_alert_nor_break_the_reading(tmp_path)
     assert [a["METRIC"] for a in h.query()] == ["loss"]
     h._purge(T0 + 1)
     assert [a["METRIC"] for a in h.query()] == ["loss"]
+
+
+def test_the_history_filters_external_target_alerts(tmp_path):
+    """Alertes des cibles externes (KIND target, lib/st_targets_server.py) : filtre à part, hors des flux."""
+    h = ah.AlertHistory(tmp_path)
+    for i, kind in enumerate(["", "health", "target"]):
+        h.append({"CLIENT": f"C{i}", "METRIC": "loss", "KIND": kind, "opened_at": i * 1000,
+                  "closed_at": i * 1000 + 500, "explanation": "x"}, now=0)
+    assert [a["CLIENT"] for a in h.query(kind="target")] == ["C2"]
+    assert [a["CLIENT"] for a in h.query(kind="flow")] == ["C0"]
+    assert [a["CLIENT"] for a in h.query(kind="health")] == ["C1"]

@@ -88,6 +88,13 @@ def launch_and_respawn_workers(config, cli_parameters, threads_n_processes, obj_
                     q, p, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE))
             except Exception as exc:  # noqa: BLE001 - la latence est un plus : jamais bloquante
                 log.warning(f"LATENCY NOT MEASURED: {type(exc).__name__}:{exc}")
+            # CIBLES EXTERNES : planificateur des tests vers l'extérieur du maillage (lib/st_target_scheduler.py)
+            try:
+                from lib import st_target_scheduler, st_outage
+                st_target_scheduler.MANAGER.sync(config, dict_data_to_send_to_server, lambda q, p: st_outage.enqueue(
+                    q, p, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE))
+            except Exception as exc:  # noqa: BLE001 - jamais bloquant
+                log.warning(f"TARGETS NOT SCHEDULED: {type(exc).__name__}:{exc}")
 
         # SERVER
         if "SERVER" in config:

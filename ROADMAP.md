@@ -128,8 +128,10 @@ v1.4 - Show the boss aka LEDGER
      changing a tag needs no rewrite of the stored measurements)
 
 v1.5 - Reach out aka SONAR
- [ ] Targets outside the mesh: DNS resolution, HTTP(S) (TTFB, TLS), TCP connect
- [ ] Teams path from a probe: round trip and loss toward the Teams transport relays (UDP 3478) with STUN binding
+ [x] Targets outside the mesh: ping, TCP connect, DNS resolution, HTTP(S) (TTFB, TLS), iperf3 to an outside server;
+     per mesh group or per probe, synchronized or spread (page Targets, dashboard 5 · External targets)
+ [x] Teams path from a probe (STUN type; the MNAT type runs the Network Assessment Tool on Windows probes, still to be
+     validated on a real Windows probe running as SYSTEM): round trip and loss toward the Teams transport relays (UDP 3478) with STUN binding
      requests, and HTTPS to the Teams endpoints, beside the mesh measurements of the same probe. No Microsoft API
      generates synthetic Teams media (only the Network Assessment Tool, Windows): to verify first, the relays answer
      an unauthenticated STUN binding request

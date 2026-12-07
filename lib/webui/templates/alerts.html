@@ -22,7 +22,7 @@
   <div class="col-sm-3 col-lg-2">
     <label for="h_kind" class="form-label small mb-1">Kind</label>
     <select class="form-select form-select-sm" id="h_kind">
-      <option value="">All</option><option value="flow">Flows (out of baseline)</option><option value="health">SYNTRAF health</option>
+      <option value="">All</option><option value="flow">Flows (out of baseline)</option><option value="health">SYNTRAF health</option><option value="target">External targets</option>
     </select>
   </div>
   <div class="col-sm-6 col-lg-4">
@@ -43,10 +43,12 @@ const METRICS = {loss: "Loss", jitter: "Jitter", rtt: "Round trip", mos: "Voice 
                  probe_disconnected: "Probe disconnected", probe_backlog: "Measurements waiting on a probe",
                  database_down: "Database unreachable", database_backlog: "Database behind",
                  thread_dead: "Server thread stopped", server_queue: "Server queue",
-                 probe_clock_offset: "Probe clock off", probe_clock_drift: "Probe clock drifting"};
+                 probe_clock_offset: "Probe clock off", probe_clock_drift: "Probe clock drifting",
+                 FAILED: "Target failed"};  // métriques des cibles externes : leur nom (RTT_MS, TTFB_MS...)
 
 function flow(row) {
     if (row.KIND === "health") return `SYNTRAF · ${row.SUBJECT}`;
+    if (row.KIND === "target") return `${row.SERVER} → ${row.TARGET} (${row.TYPE})`;
     const tcp = row.METRIC === "tcp" ? ` (${row.DIRECTION || ""}, ${row.TEST || ""})` : "";
     return `${row.CLIENT} → ${row.SERVER}${tcp}`;
 }
@@ -62,7 +64,10 @@ function draw(id, rows, closed) {
             {field: "METRIC", title: "Metric", formatter: v => st.esc(METRICS[v] || v)},
             {field: "explanation", title: "What"},
             {field: "closed_at", title: closed ? "Duration" : "For", formatter: (v, row) => st.esc(minutes(row.opened_at, v) + " min")},
-            {field: "KIND", title: "Investigate", formatter: (v, row) => v === "health" || !row.CLIENT ? "" :
+            {field: "KIND", title: "Investigate", formatter: (v, row) => v === "target" ?
+                `<a href="/targets.html?${new URLSearchParams({target: row.TARGET})}">Target</a>` +
+                ` · <a href="/paths.html?${new URLSearchParams({source: row.SERVER, destination: row.TARGET, at: Math.round(row.opened_at)})}">Path</a>` :
+                v === "health" || !row.CLIENT ? "" :
                 `<a href="/paths.html?${new URLSearchParams({source: row.CLIENT, destination: row.SERVER, at: Math.round(row.opened_at)})}">Path</a>` +
                 ` · <a href="/live_map.html?${new URLSearchParams({at: Math.round(row.opened_at), mesh_group: row.MESH_GROUP || ""})}">Replay on the map</a>`},
         ]),

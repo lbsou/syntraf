@@ -19,9 +19,9 @@ MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 AUTH_DEADLINE_S = 30
 MAX_CONNECTIONS = 1000
 MAX_CONNECTIONS_PER_IP = 50
-# + chemins (st_paths) et tests d'accessibilité (st_reach, rangés à part, jamais dans la base)
+# + chemins (st_paths) et tests d'accessibilité (st_reach, rangés à part, jamais dans la base), cibles externes
 CLIENT_MEASUREMENTS = frozenset({"SYNTRAF", "SYNTRAF_LATENCY", "SYNTRAF_TCP", "SYNTRAF_PATH", "SYNTRAF_REACH",
-                                 "SYNTRAF_PMTU"})
+                                 "SYNTRAF_PMTU", "SYNTRAF_TARGET"})
 CLEAN_MAX = 120
 
 

@@ -278,3 +278,17 @@ def test_non_finite_numbers_from_a_probe_are_dropped():
                             "loss_pct": nan}, {"hop": inf, "address": "10.0.0.2"}, {"hop": "x"}])
     json.dumps(hops, allow_nan=False)
     assert hops[0]["rtt_avg"] is None and hops[0]["rtt_min"] is None and hops[0]["loss_pct"] is None
+
+
+def test_a_trace_to_an_external_target_uses_its_address(tmp_path):
+    """Alerte d'une cible externe (lib/st_targets_server.py) : la destination n'est pas une sonde, l'adresse est
+    donnée avec la demande."""
+    store = sp.PathStore(tmp_path / "paths.json")
+    store.request("A", "TEAMS", "alert", now=1000, address="worldaz.tr.teams.microsoft.com")
+    commands = {}
+    sp.tick(clients(A="CONNECTED"), {}, commands, store, now=1001)
+    assert commands["A"][0]["ADDRESS"] == "worldaz.tr.teams.microsoft.com" and commands["A"][0]["PEER"] == "TEAMS"
+    store.request("A", "X", "alert", now=1002, address="-bad")
+    commands = {}
+    sp.tick(clients(A="CONNECTED"), {}, commands, store, now=1003)
+    assert commands == {} and store.list(destination="X")[0]["status"] == "failed"

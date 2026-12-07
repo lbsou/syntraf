@@ -84,6 +84,7 @@
         <div class="col-md-6">{{ field("c_deploy", "DEPLOYMENT_GROUP", "Deployment group (optional)", help="For staged updates, e.g. pilot, wave-1. Has no effect on the measurements.") }}</div>
     </div>
     <datalist id="c_deploy_list"></datalist>
+    <p class="small text-white-50 mb-2" id="c_targets" hidden></p>
     <p class="small text-white-50 mb-0" id="c_advanced" hidden><i class="fas fa-info-circle me-1"></i>This client also has advanced settings (<span id="c_advanced_keys"></span>) edited in the configuration file; they are kept.</p>
 {% endcall %}
 
@@ -192,6 +193,16 @@ function syncIpMode() {
 }
 document.querySelectorAll('input[name="c_ip_mode"]').forEach(r => r.addEventListener("change", syncIpMode));
 
+async function showTargets(uid) {  // cibles externes de la sonde : ses mesh groups ∪ attribution directe (lecture seule)
+    const line = el("c_targets");
+    line.hidden = true;
+    if (!uid) return;
+    const r = await st.api("GET", "/api/v1/targets/status");
+    const names = r.ok ? r.data.targets.filter(t => ((r.data.cells[`${t.uid}|${uid}`] || {}).state || "unassigned") !== "unassigned").map(t => t.uid) : [];
+    line.innerHTML = `<i class="fas fa-bullseye me-1"></i>Targets: ${names.length ? names.map(st.esc).join(", ") : st.esc("none")} · <a href="/targets.html">Manage targets</a>`;
+    line.hidden = false;
+}
+
 const crud = st.crud({
     listUrl: "/api/v1/config/clients",
     itemUrl: uid => `/api/v1/config/clients/${encodeURIComponent(uid)}`,
@@ -223,6 +234,7 @@ const crud = st.crud({
         }},
     ],
     async fill(row) {
+        showTargets(row ? row.UID : null);
         const r = await st.api("GET", "/api/v1/mesh-groups");
         const groups = r.ok ? r.data.map(g => g.UID) : [];
         const selected = row ? row.MESH_GROUP_UID_LIST : [];

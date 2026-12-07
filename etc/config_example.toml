@@ -73,3 +73,20 @@ BIND_ADDRESS = "0.0.0.0"
 
 [SERVER.TOKEN]
 2018-01-01 = "TOKENTOAUTHENTICATESYNTRAFCLIENT"
+# Cibles externes (onglet « Targets » de l'interface) : tests lancés par les sondes vers des services hors du maillage.
+# TYPE : PING, TCP_CONNECT, DNS, HTTP, STUN, MNAT (Windows, outil Microsoft installé à part ; chemin : GLOBAL.MNAT_PATH
+# sur la sonde), IPERF3 (serveur iperf3 externe, 5 min au moins). SYNCHRONIZED = true : toutes les sondes au même
+# instant (horloge SYNTRAF). Sondes visées : membres des mesh groups ∪ sondes listées.
+#[[TARGET]]
+#UID = "TEAMS_RELAY"
+#TYPE = "STUN"
+#EVERY = "1m"
+#SYNCHRONIZED = true
+#MESH_GROUP_UID_LIST = ["GROUP1"]
+#CLIENT_UID_LIST = []
+#[TARGET.PARAMS]
+#HOST = "worldaz.tr.teams.microsoft.com"
+#SOURCE_PORT = 50010
+#DSCP = 46
+#[TARGET.THRESHOLDS]
+#RTT_MS = 100

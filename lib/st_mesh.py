@@ -507,6 +507,12 @@ def client_note_acceptance(_config, received_data):
     # Ce que le serveur sait recevoir ; sans charge ou sans cette liste : serveur plus ancien (il rejetterait SYNTRAF_PMTU)
     caps = payload.get('CAPABILITIES') if isinstance(payload, dict) else None
     _config['CLIENT']['_SERVER_CAPABILITIES'] = [c for c in caps if isinstance(c, str)] if isinstance(caps, list) else []
+    if 'TARGETS' not in _config['CLIENT']['_SERVER_CAPABILITIES'] and _config.get('TARGETS'):
+        # serveur plus ancien, sans les cibles : il rejetterait chaque SYNTRAF_TARGET (un avertissement par envoi)
+        from lib import st_target_scheduler
+        _config['TARGETS'] = []
+        st_target_scheduler.MANAGER.clear()
+        client_log.info("TARGETS STOPPED: THE SERVER DOES NOT HANDLE THEM")
 
 
 def client_release_dir():
@@ -665,6 +671,36 @@ def client_command_path_trace(_config, received_data, dict_data_to_send_to_serve
                          lambda q, p: st_outage.enqueue(q, p, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE))
 
 
+def client_command_targets(_config, received_data, dict_data_to_send_to_server):
+    """Liste des cibles externes de la sonde, envoyée par le serveur (lib/st_targets.py) : planifiée aussitôt."""
+    from lib import st_target_scheduler, st_outage
+    items = st_target_scheduler.clean_items((received_data.get('PAYLOAD') or {}).get('TARGETS'))
+    _config['TARGETS'] = items
+    st_target_scheduler.MANAGER.sync(_config, dict_data_to_send_to_server, lambda q, p: st_outage.enqueue(
+        q, p, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE))
+    client_log.info(f"TARGETS RECEIVED: {len(items)}")
+
+
+def client_command_target_run(_config, received_data):
+    """« Run now » d'une cible externe, demandé depuis l'interface."""
+    from lib import st_target_scheduler
+    uid = str((received_data.get('PAYLOAD') or {}).get('UID', ''))
+    if not st_target_scheduler.MANAGER.run_now(uid):
+        client_log.warning(f"TARGET RUN REFUSED: {guard.clean(uid)} UNKNOWN")
+
+
+def client_target_greeting(_config):
+    """Types de cibles que la sonde sait exécuter (MNAT et iperf3 seulement s'ils sont présents), pour l'AUTH."""
+    from lib import st_target_runners, st_target_mnat, st_target_iperf3
+    g = _config.get('GLOBAL') or {}
+    try:
+        st_target_mnat.register(g.get('MNAT_PATH'))
+        st_target_iperf3.register(g.get('IPERF3_BINARY_PATH'))
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la connexion
+        client_log.warning(f"TARGET TYPES NOT ALL DETECTED: {type(exc).__name__}:{exc}")
+    return {"TARGET_TYPES": sorted(st_target_runners.RUNNERS)}
+
+
 def client_command_reach(_config, received_data, dict_data_to_send_to_server, role):
     """Test d'accessibilité entrante demandé par le serveur (lib/st_reach.py) : ouvrir ses ports un instant (listen)
     ou essayer de joindre ceux d'une autre sonde (check). Vérifié, puis lancé dans un fil à part."""
@@ -687,6 +723,21 @@ def client_command_set_token(_config, received_data):
     write_private_atomic(path, token)  # atomique et forcé sur disque ; aucun temporaire laissé en cas d'échec
     _config['CLIENT']['_USE_SHARED_TOKEN'] = False
     client_log.info("OWN TOKEN RECEIVED FROM THE SERVER AND SAVED")
+
+
+def client_forget_stale_token(_config):
+    """Jeton propre refusé puis jeton partagé accepté : le serveur (épinglé) ne connaît plus ce jeton (configuration
+    restaurée, jeton retiré). Le fichier est supprimé, sinon chaque nouveau processus de la sonde (redémarrage, bascule
+    de release) serait refusé une fois. Si le serveur lui connaît un jeton, il le remet aussitôt (SET_TOKEN)."""
+    path = _config['CLIENT'].get('_TOKEN_FILE')
+    try:
+        if path:
+            os.remove(path)
+            client_log.info("OWN TOKEN NO LONGER KNOWN BY THE SERVER: FORGOTTEN, THE SHARED TOKEN IS USED")
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        client_log.warning(f"STALE OWN TOKEN NOT REMOVED: {type(exc).__name__}: {exc}")
 
 
 SAFE_UID_RE = re.compile(r"[A-Za-z0-9_-]{4,50}\Z")  # \Z : « $ » acceptait un saut de ligne final
@@ -753,7 +804,7 @@ def client_key_proof(_config):
 
 # Capacités annoncées au serveur : LIVE_CONFIG, configuration reçue en direct (NEWCONFIG) sans reconnexion ;
 # FLOW_SWITCHES, connecteur sans iperf3 (IPERF3 = false) ou sans echo (ECHO = false) — lib/st_disabled_flows.py
-CLIENT_CAPABILITIES = ("LIVE_CONFIG", "FLOW_SWITCHES")
+CLIENT_CAPABILITIES = ("LIVE_CONFIG", "FLOW_SWITCHES", "TARGETS")  # TARGETS : cibles externes (st_targets)
 
 
 def client_send_auth(_config, client_utime, ssl_conn):
@@ -771,6 +822,7 @@ def client_send_auth(_config, client_utime, ssl_conn):
                              'LOCAL_INTERFACES': st_addresses.local_interfaces(),
                              'CAPABILITIES': list(CLIENT_CAPABILITIES)}
         payload_greetings.update(client_iperf3_identity(_config))  # plateforme et iperf3 : bundle iperf3v à proposer
+        payload_greetings.update(client_target_greeting(_config))  # cibles externes exécutables ici
 
         sock_send(ssl_conn, payload_greetings, "AUTH")
         received_data = client_rcv(ssl_conn)
@@ -787,6 +839,8 @@ def client_send_auth(_config, client_utime, ssl_conn):
                 return False
             else:
                 client_log.info(f"AUTHENTICATION SUCCESSFULL")
+                if not used_own_token and _config['CLIENT'].get('_USE_SHARED_TOKEN'):
+                    client_forget_stale_token(_config)
                 client_note_acceptance(_config, received_data)
                 return True
 
@@ -1248,6 +1302,12 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
                 elif received_data['COMMAND'] == "PATH_TRACE":
                     client_command_path_trace(_config, received_data, dict_data_to_send_to_server)
 
+                elif received_data['COMMAND'] == "TARGETS":
+                    client_command_targets(_config, received_data, dict_data_to_send_to_server)
+
+                elif received_data['COMMAND'] == "TARGET_RUN":
+                    client_command_target_run(_config, received_data)
+
                 elif received_data['COMMAND'] in ("REACH_LISTEN", "REACH_CHECK"):
                     client_command_reach(_config, received_data, dict_data_to_send_to_server,
                                          "listen" if received_data['COMMAND'] == "REACH_LISTEN" else "check")
@@ -1483,6 +1543,13 @@ def server_save_metric(obj_client, conn_db, received_data, address, sckt):
             received_data['PAYLOAD'] = st_paths.receive(received_data['PAYLOAD'], reporter=obj_client.client_uid)
         except Exception as exc:  # noqa: BLE001
             server_log.warning(f"PATH RESULTS NOT FILED: {type(exc).__name__}:{exc}")
+        try:  # cibles externes : dernier résultat rangé, DETAIL retiré, points non attribués rejetés
+            from lib import st_targets_server
+            received_data['PAYLOAD'] = st_targets_server.receive_safely(received_data['PAYLOAD'],
+                                                                        _SERVER_CONFIG.get('config'),
+                                                                        obj_client.client_uid)
+        except Exception as exc:  # noqa: BLE001
+            server_log.warning(f"TARGET RESULTS NOT FILED: {type(exc).__name__}:{exc}")
         try:  # tests d'accessibilité : rangés à part, rien dans la base
             from lib import st_reach
             received_data['PAYLOAD'] = st_reach.receive(received_data['PAYLOAD'], reporter=obj_client.client_uid)
@@ -1602,6 +1669,9 @@ def server_auth(received_data, obj_client, _config, address, dict_of_commands_fo
     # sous leur forme complète (avant l'envoi de sa configuration)
     obj_client.capabilities = {str(c) for c in (received_data['PAYLOAD'].get('CAPABILITIES') or [])
                                if isinstance(c, str)}
+    # Types de cibles externes qu'elle sait exécuter (None : sonde plus ancienne, lib/st_targets.py)
+    types = received_data['PAYLOAD'].get('TARGET_TYPES')
+    obj_client.target_types = [t for t in types if isinstance(t, str)][:32] if isinstance(types, list) else None
     try:
         note_capabilities(_config, _dict_by_node_generated_config, dict_of_clients or {},
                           dict_of_commands_for_network_clients, obj_client.client_uid, obj_client.capabilities)
@@ -1683,6 +1753,7 @@ def adopt_session_fields(known, obj):
     known.update_failed = obj.update_failed
     known.nat_detected = getattr(obj, "nat_detected", None)
     known.capabilities = getattr(obj, "capabilities", set())
+    known.target_types = getattr(obj, "target_types", None)  # cibles externes qu'elle sait exécuter (None : ancienne)
     # bundle iperf3v à proposer (UPDATE) et version affichée sur la page Mises à jour
     known.platform = getattr(obj, "platform", None)
     known.iperf3_version = getattr(obj, "iperf3_version", None)
@@ -1721,7 +1792,7 @@ def server_send_acceptance(sckt, _config, platform):
     sinon la sonde ne sonde pas la MTU) et l'offre de son bundle iperf3v s'il y en a un. Une sonde plus ancienne ne lit
     que la commande ; une acceptation sans charge vient d'un serveur plus ancien."""
     offer = server_iperf3v_offer(_config, platform)
-    payload = {"CAPABILITIES": ["PMTU"]}
+    payload = {"CAPABILITIES": ["PMTU", "TARGETS"]}  # TARGETS : il accepte les points SYNTRAF_TARGET
     if offer:
         payload["IPERF3V"] = offer
     sock_send(sckt, payload, "AUTHENTICATION SUCCESSFUL")
@@ -1855,6 +1926,9 @@ def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, s
             sent_an_action = generated is not None and _config is not None and                 send_config(generated, client_uid, sckt, _config)
         elif action['ACTION'] == "PATH_TRACE":  # trace du chemin vers une autre sonde (lib/st_paths.py)
             send({k: v for k, v in action.items() if k != "ACTION"}, "PATH_TRACE")
+            sent_an_action = True
+        elif action['ACTION'] in ("TARGETS", "TARGET_RUN"):  # cibles externes (lib/st_targets_server.py)
+            send({k: v for k, v in action.items() if k != "ACTION"}, action['ACTION'])
             sent_an_action = True
         elif action['ACTION'] in ("REACH_LISTEN", "REACH_CHECK"):  # test d'accessibilité (lib/st_reach.py)
             send({k: v for k, v in action.items() if k != "ACTION"}, action['ACTION'])

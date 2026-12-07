@@ -30,7 +30,7 @@ LEG = "{{CLIENT}} → {{SERVER}}"
 # Ordre de lecture : du général au particulier. Les titres sont numérotés dans cet ordre (le dossier SYNTRAF de
 # Grafana donne déjà le contexte : pas de préfixe « SYNTRAF — » qui allongeait chaque bouton de navigation).
 NAV = (("syntraf-lab", "Vue d'ensemble"), ("syntraf-matrix", "Matrices"), ("syntraf-quality", "Qualité voix et latence"),
-       ("syntraf-tcp", "Tests TCP"), ("syntraf-hubs", "Hubs"), ("syntraf-correlation", "Corrélations"),
+       ("syntraf-tcp", "Tests TCP"), ("syntraf-targets", "Cibles externes"), ("syntraf-hubs", "Hubs"), ("syntraf-correlation", "Corrélations"),
        ("syntraf-health", "Santé de SYNTRAF"))
 LINKS = [{"title": f"{i} · {name}", "type": "link", "url": f"/d/{uid}", "icon": "dashboard", "asDropdown": False,
           "includeVars": True, "keepTime": True, "targetBlank": False, "tooltip": "", "tags": []}
@@ -771,10 +771,46 @@ def health_dashboard():
 
 
 
+TARGET_UNITS = {"ms": "ms", "%": "percent", "Mb/s": "Mbits", "days": "d"}
+TARGET_HELP = ("Tests lancés par les sondes vers des services hors du maillage (page Targets de l'interface) : une "
+               "courbe par cible et par sonde. Une instance synchronisée passe au même instant sur toutes ses sondes.")
+
+
+def targets_dashboard():
+    """Cibles externes (lib/st_targets.py) : échecs sur la période, puis une section par type, un panneau par
+    métrique (SYNTRAF_TARGET_<MÉTRIQUE>, étiquettes TARGET, TYPE, SERVER = la sonde)."""
+    from lib import st_targets
+    sel = 'TARGET=~"$target",TYPE=~"$type",SERVER=~"$server"'
+    m = "SYNTRAF_TARGET_FAILED"
+    variables = [var("target", "TARGET", m, "Cible"), var("type", "TYPE", m, "Type"), var("server", "SERVER", m, "Sonde")]
+    failed = stat(1, "Échecs sur la période", f"sum by (TARGET, SERVER) (sum_over_time({m}{{{sel}}}[$__range]))",
+                  "none", steps(("green", None), ("red", 1)), 0, 0, w=24, h=5,
+                  description="Passes qui n'ont pas abouti (hôte injoignable, pas de réponse, outil absent…), par "
+                              "cible et par sonde. " + TARGET_HELP)
+    failed["targets"][0]["legendFormat"] = "{{TARGET}} · {{SERVER}}"
+    sections, pid = [("Échecs", [failed])], 2
+    for type_def in st_targets.TYPES.values():
+        panels = []
+        for metric in type_def.metrics:
+            loss = "LOSS" in metric and metric.endswith("_PCT")
+            p = timeseries(pid, f"{type_def.name} · {metric}"[:40],
+                           f'SYNTRAF_TARGET_{metric}{{{sel},TYPE="{type_def.name}"}}',
+                           TARGET_UNITS.get(st_targets.unit(metric), "none"), 0, 0, LOSS_AXIS if loss else None,
+                           legend="{{TARGET}} · {{SERVER}}", w=8)
+            p["fieldConfig"]["defaults"]["custom"].update({"spanNulls": True, "showPoints": "always", "pointSize": 4})
+            p["description"] = TARGET_HELP
+            panels.append(p)
+            pid += 1
+        sections.append((type_def.label if len(type_def.label) <= 40 else type_def.name, panels))
+    return dashboard("syntraf-targets", sections, refresh="1m", time_from="now-24h", variables=variables,
+                     banner=False, annotations=False)
+
+
 def all_dashboards():
     """[(nom de fichier, tableau)] dans l'ordre de lecture."""
     return [("syntraf.json", series_dashboard()), ("syntraf-matrix.json", matrix_dashboard()),
             ("syntraf-quality.json", quality_dashboard()), ("syntraf-tcp.json", tcp_dashboard()),
+            ("syntraf-targets.json", targets_dashboard()),
             ("syntraf-hubs.json", hubs_dashboard()), ("syntraf-correlation.json", correlation_dashboard()),
             ("syntraf-health.json", health_dashboard())]
 

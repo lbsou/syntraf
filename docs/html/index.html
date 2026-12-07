@@ -56,7 +56,7 @@
     <li><a href="#quickstart">4. Quick start</a></li>
     <li><a href="#webui">5. Web interface</a>
       <ol><li><a href="#ui-dashboard">Dashboard</a></li><li><a href="#ui-alerts">Alerts</a></li><li><a href="#ui-livemap">Live map</a></li><li><a href="#ui-paths">Paths</a></li><li><a href="#ui-meshgroups">Mesh groups</a></li>
-        <li><a href="#ui-profiles">Profiles</a></li><li><a href="#ui-tcptests">TCP tests</a></li>
+        <li><a href="#ui-profiles">Profiles</a></li><li><a href="#ui-tcptests">TCP tests</a></li><li><a href="#ui-targets">Targets</a></li>
         <li><a href="#ui-clients">Clients</a></li>
         <li><a href="#ui-databases">Databases</a></li><li><a href="#ui-server">Server</a></li>
         <li><a href="#ui-tokens">Tokens</a></li><li><a href="#ui-logs">Logs</a></li>
@@ -473,6 +473,43 @@ is SYNTRAF's continuous latency measurement of the pair; the capacity is the tes
 the smallest <code>MAX_BANDWIDTH</code> declared for the two probes. Without a capacity or a recent RTT, TCP is left
 to the operating system (logged).</p>
 
+<h3 id="ui-targets">Targets</h3>
+<p>Tests run by the probes toward services <strong>outside the mesh</strong>, beside the mesh measurements of the
+same probe. A target instance (<code>[[TARGET]]</code>) has a type, its parameters, a frequency, thresholds, and the
+probes that run it: the members of its mesh groups (a probe added to the group inherits it) plus the probes listed by
+name. A probe that cannot run the type is skipped, with the reason shown in the grid.</p>
+<table>
+  <tr><th>Type</th><th>Measures</th><th>Minimum interval</th></tr>
+  <tr><td>PING</td><td>round trip (average, min, max), jitter, loss (ICMP; size and DSCP)</td><td>30 s</td></tr>
+  <tr><td>TCP_CONNECT</td><td>time to open a TCP connection, share of failed attempts</td><td>30 s</td></tr>
+  <tr><td>DNS</td><td>resolution time, response code, answers, whether the expected address is among them (server of the
+    probe or the one given)</td><td>30 s</td></tr>
+  <tr><td>HTTP</td><td>DNS, connection, TLS, time to first byte, total, status, days before the certificate expires;
+    expected status and text</td><td>60 s</td></tr>
+  <tr><td>STUN</td><td>round trip, jitter, loss and reordering of STUN binding requests (UDP 3478), the public address seen
+    by the relay; the path a Teams call takes toward the Microsoft transport relays
+    (<code>worldaz.tr.teams.microsoft.com</code>). A fixed <code>SOURCE_PORT</code> and <code>DSCP</code> 46 follow the
+    firewall and QoS rules of the real media</td><td>30 s</td></tr>
+  <tr><td>MNAT</td><td>the Microsoft Teams Network Assessment Tool, <strong>Windows only</strong>, installed separately on
+    the probe (the probe announces it): loss, round trip, jitter, reordering, packets</td><td>15 min</td></tr>
+  <tr><td>IPERF3</td><td>throughput to an iperf3 server outside the mesh (TCP or UDP, upload, download or both):
+    bitrate, retransmits, loss, jitter per direction</td><td>5 min</td></tr>
+</table>
+<p><strong>Synchronized</strong> (per instance): every probe runs it in the same time slot, on SYNTRAF's own clock (the
+one the control channel keeps aligned with the server), so the results of the probes compare at the same instant; each
+result carries its slot (<code>SLOT</code>), whether the probe clock was aligned (<code>ALIGNED</code>) and its error
+bound (<code>CLOCK_BOUND_MS</code>). Not synchronized, the probes are spread over the interval. An IPERF3 instance cannot
+be synchronized (an iperf3 server runs one test at a time): its probes are spread over the interval.</p>
+<p>The page has two tabs. <em>Results</em>: one row per target, one column per probe, the latest value and its state
+(within thresholds, beyond a threshold, failed, skipped, not assigned); a cell opens the last 24 hours, the latest
+result in full, <em>Run now</em>, <em>Trace path</em> (toward the target host) and, for a synchronized instance, the
+other probes at the same instant. <em>Configure</em>: create an instance from a template (Teams relay over STUN or
+MNAT, Teams web over HTTPS, public DNS, web site, iperf3 server) or by type; the form shows the parameters of the type and a preview of the probes that will run it.
+The mesh group and client pages list their targets. Three results beyond a threshold open an alert (<em>target</em>
+kind, a path trace is requested at once); three good ones close it; a maintenance window silences it. Results are stored
+as <code>SYNTRAF_TARGET_&lt;METRIC&gt;</code> (labels <code>TARGET</code>, <code>TYPE</code>, <code>SERVER</code> = the
+probe); dashboard <em>5 · External targets</em>.</p>
+
 <h3 id="ui-clients">Clients</h3>
 <figure><img src="img/clients.png" alt="Clients"><figcaption>Security state, address (static, dynamic, behind
 NAT), mesh groups.</figcaption></figure>
@@ -788,7 +825,7 @@ dropped messages and the last error; <em>Send a test message</em> checks the pat
 <h2 id="grafana">13. Grafana dashboards</h2>
 <figure><img src="img/grafana.png" alt="Grafana"><figcaption>Group parameters on top; silence per expected flow; loss,
 bitrate (with the expected bitrate dashed), jitter, lost packets.</figcaption></figure>
-<p>Six dashboards are generated by <code>lab/grafana/build_dashboards.py</code> (VictoriaMetrics data source), in
+<p>Eight dashboards are generated by <code>lab/grafana/build_dashboards.py</code> (VictoriaMetrics data source), in
 the SYNTRAF folder, numbered in reading order and linked to each other (the time range and filters follow). Each is
 split into titled sections. The filters say <em>Source</em> and <em>Destination</em> (the sending and the receiving
 probe); every matrix reads the same way, source in rows, destination in columns, sorted by name, an empty cell
@@ -802,13 +839,15 @@ neither can reach the other, so the pair is never measured (the server publishes
     100 % outage in the same period;</li>
   <li><strong>2 · Matrices</strong>: loss, silence, jitter, bitrate now; average loss and lost packets over the
     displayed range;</li>
-  <li><strong>3 · Voice quality &amp; latency</strong> and <strong>6 · Correlations</strong>: see below;</li>
+  <li><strong>3 · Voice quality &amp; latency</strong> and <strong>7 · Correlations</strong>: see below;</li>
   <li><strong>4 · TCP tests</strong>: the scheduled TCP tests (<a href="#ui-tcptests">TCP tests</a>), read in the
     direction of the data (the probe that sends → the one that receives): latest bitrate, retransmits, TCP round
     trip and failures as matrices; bitrate (logarithmic scale: from a few Mbit/s over radio or satellite to tens of
     Gbit/s), retransmits, round trip and congestion window over time. Configuration changes are hidden by default
     there (toggle on top);</li>
-  <li><strong>5 · Hubs</strong>: spokes × hubs, the link between the hubs, average per hub.</li>
+  <li><strong>5 · External targets</strong>: failures over the period per target and probe, then one section per
+    type with one chart per metric (<a href="#ui-targets">Targets</a>); filters target, type and probe;</li>
+  <li><strong>6 · Hubs</strong>: spokes × hubs, the link between the hubs, average per hub.</li>
   <li><strong>Correlations</strong>: two flow × flow matrices (loss, jitter). Every minute the server computes the
     Pearson correlation of each pair of flows over the last 15 minutes (one point every 10 s) from VictoriaMetrics and
     writes it as <code>SYNTRAF_CORRELATION_LOSS</code> / <code>SYNTRAF_CORRELATION_JITTER</code>
@@ -954,6 +993,13 @@ profile; no effect on the measurements.</p>
 <code>AUTO_PACING</code> (false), <code>ENABLED</code> (true), <code>DESCRIPTION</code>. See
 <a href="#ui-tcptests">TCP tests</a>. Changing them restarts no measurement.</p>
 
+<h3>[[TARGET]]</h3>
+<p><code>UID</code>, <code>TYPE</code>, <code>EVERY</code>, and optionally <code>SYNCHRONIZED</code> (false),
+<code>MESH_GROUP_UID_LIST</code>, <code>CLIENT_UID_LIST</code>, <code>ENABLED</code> (true), <code>DESCRIPTION</code>,
+a <code>[TARGET.PARAMS]</code> table (the parameters of the type) and a <code>[TARGET.THRESHOLDS]</code> table (metric
+= limit). See <a href="#ui-targets">Targets</a> and <code>etc/config_example.toml</code>. Changing them restarts no
+measurement.</p>
+
 <h3>[[SERVER_CLIENT]]</h3>
 <table>
   <tr><th>Key</th><th>Description</th></tr>
@@ -1044,7 +1090,7 @@ live). <code>/healthz</code> needs nothing and answers 200 or 503.</p>
 group « SYNTRAF »), with the same delays as the other alerts: a declared probe disconnected, more than 1000
 measurements waiting on a probe, a database unreachable or more than 10 000 points behind, a server thread stopped,
 more than 10 000 measurements in the server queue. The lab's VictoriaMetrics reads <code>/metrics</code> every 15 s
-(<code>lab/victoriametrics/scrape.yml</code>); dashboard <em>7 · SYNTRAF health</em>.</p>
+(<code>lab/victoriametrics/scrape.yml</code>); dashboard <em>8 · SYNTRAF health</em>.</p>
 <p><strong>Zabbix</strong> (6.0 or later): import <code>contrib/zabbix/syntraf_by_http.json</code> (Data collection ›
 Templates › Import), link the template <em>SYNTRAF by HTTP</em> to a host, set <code>{$SYNTRAF.URL}</code> (e.g.
 <code>https://syntraf.example.com:5000</code>), and either add the Zabbix server or proxy to the collectors allowed or

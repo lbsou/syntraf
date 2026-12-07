@@ -60,7 +60,7 @@ def test_a_first_deployment_creates_the_datasource_the_folder_and_every_dashboar
     r = gd.deploy(SETTINGS, http=g)
     assert r["datasource"] == "created" and r["folder"] == "created"
     assert g.ds["syntraf-vm"]["url"] == "http://vm.example.com:8428" and g.ds["syntraf-vm"]["type"] == "prometheus"
-    assert len(r["dashboards"]) == 7 and all(d["status"] == "deployed" for d in r["dashboards"])
+    assert len(r["dashboards"]) == 8 and all(d["status"] == "deployed" for d in r["dashboards"])
     sample = next(iter(g.dashboards.values()))
     assert sample["folderUid"] == "syntraf" and sample["overwrite"] is True and sample["dashboard"].get("id") is None
 

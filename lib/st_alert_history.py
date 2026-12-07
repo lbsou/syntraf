@@ -92,7 +92,7 @@ class AlertHistory:
             os.replace(tmp, self.path)
 
     def query(self, since=None, until=None, kind="", text="", metric="", limit=500, book=""):
-        """Alertes refermées, les plus récentes d'abord. kind : "health" (SYNTRAF), "flow" (hors baseline) ou tout ;
+        """Alertes refermées, les plus récentes d'abord. kind : "health" (SYNTRAF), "flow" (hors baseline), "target" (cibles externes) ou tout ;
         text : mots (tous requis, sans casse) dans le groupe, le flux, la sonde, la métrique ou l'explication."""
         words = (text or "").lower().split()
         out, older = [], 0
@@ -119,7 +119,7 @@ class AlertHistory:
                         break
                     continue
                 older = 0
-                if kind and (a.get("KIND") == "health") != (kind == "health"):
+                if kind and (a.get("KIND") if a.get("KIND") in ("health", "target") else "flow") != kind:
                     continue
                 if book and a.get("BOOK") != book:
                     continue

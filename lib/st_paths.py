@@ -266,11 +266,14 @@ class PathStore:
         except OSError as exc:
             log.warning(f"PATHS NOT SAVED: {exc}")
 
-    def request(self, source, destination, reason, now=None, alert=None):
+    def request(self, source, destination, reason, now=None, alert=None, address=None):
+        """address : adresse d'une destination qui n'est pas une sonde (cible externe, lib/st_targets_server.py)."""
         now = now if now is not None else time.time()
         rec = {"id": f"{int(now)}-{secrets.token_hex(3)}", "requested_at": now, "source": source,
                "destination": destination, "reason": reason, "alert": alert, "status": "pending", "address": None,
                "sent_at": None, "finished_at": None, "tool": None, "reached": None, "hops": [], "error": None}
+        if address:
+            rec["target_address"] = str(address)
         with self.lock:
             self.records = (self.records + [rec])[-self.keep:]
             self._save()
@@ -343,9 +346,12 @@ def tick(dict_of_clients, declared, commands, path_store=None, now=None):
         if src is None or getattr(src, "status", "") != "CONNECTED":
             path_store.update(rec["id"], status="failed", error="source probe not connected", finished_at=now)
             continue
-        dst = dict_of_clients.get(rec["destination"])
-        address = (getattr(dst, "ip_address", None) if dst is not None else None) or \
-            (declared.get(rec["destination"]) or {}).get("IP_ADDRESS")
+        if rec.get("target_address"):  # cible externe : adresse donnée avec la demande
+            address = rec["target_address"]
+        else:
+            dst = dict_of_clients.get(rec["destination"])
+            address = (getattr(dst, "ip_address", None) if dst is not None else None) or \
+                (declared.get(rec["destination"]) or {}).get("IP_ADDRESS")
         if not address or address == "0.0.0.0" or not HOST_RE.match(str(address)):
             path_store.update(rec["id"], status="failed", error="destination address unknown", finished_at=now)
             continue

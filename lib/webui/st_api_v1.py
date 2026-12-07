@@ -378,6 +378,57 @@ def tcp_tests_status():
     return jsonify(ops.tcp_tests_status(_state()))
 
 
+@st_api_v1.get("/config/targets")
+def list_targets():
+    return jsonify(ops.list_targets(_state()))
+
+
+@st_api_v1.post("/config/targets")
+def create_target():
+    return _created(ops.create_target(_state(), _body(), _actor(), _dry_run()))
+
+
+@st_api_v1.post("/config/targets/preview")
+def preview_target():
+    return jsonify(ops.target_preview(_state(), _body()))
+
+
+@st_api_v1.put("/config/targets/<uid>")
+def update_target(uid):
+    return jsonify(ops.update_target(_state(), uid, _body(), _actor(), _dry_run()))
+
+
+@st_api_v1.delete("/config/targets/<uid>")
+def delete_target(uid):
+    return jsonify(ops.delete_target(_state(), uid, _actor(), _dry_run()))
+
+
+@st_api_v1.post("/config/targets/<uid>/run")
+def run_target(uid):
+    return jsonify(ops.run_target_now(_state(), uid, _actor()))
+
+
+@st_api_v1.get("/targets/types")
+def target_types():
+    return jsonify(ops.target_types())
+
+
+@st_api_v1.get("/targets/status")
+def targets_status():
+    return jsonify(off_loop(ops.targets_status, _state()))
+
+
+@st_api_v1.post("/targets/<uid>/trace")
+def trace_target(uid):
+    return jsonify(ops.trace_target(_state(), uid, _body().get("client"), _actor()))
+
+
+@st_api_v1.get("/targets/<uid>/history")
+def target_history(uid):
+    return jsonify(off_loop(ops.target_history, _state(), uid, request.args.get("client"),
+                            request.args.get("from"), request.args.get("to")))
+
+
 @st_api_v1.post("/clients/<uid>/pause")
 def pause_client(uid):
     return jsonify(ops.set_client_paused(_state(), uid, True, _actor(), _dry_run()))
@@ -623,12 +674,12 @@ def alerts():
 @st_api_v1.get("/alerts/history")
 def alerts_history():
     """Alertes refermées, gardées sur disque (lib/st_alert_history.py) : since / until (15m, 6h, 7d ou ISO),
-    kind (flow, health), metric, q (mots), limit (500 par défaut, 5000 au plus)."""
+    kind (flow, health, target), metric, q (mots), limit (500 par défaut, 5000 au plus)."""
     from lib import st_alert_history
     since, until = _when(request.args.get("since")), _when(request.args.get("until"))
     kind = request.args.get("kind", "")
-    if kind not in ("", "flow", "health"):
-        raise ops.OpError(400, f"Invalid kind '{kind}' (flow or health)")
+    if kind not in ("", "flow", "health", "target"):
+        raise ops.OpError(400, f"Invalid kind '{kind}' (flow, health or target)")
     alerts = off_loop(st_alert_history.history().query, since=since.timestamp() if since else None,
                       until=until.timestamp() if until else None, kind=kind, metric=request.args.get("metric", ""),
                       text=request.args.get("q", ""),
@@ -961,6 +1012,25 @@ OPENAPI = {
                                            "delete": _op("Delete a TCP test", False, True, ("uid",))},
         "/api/v1/config/tcp_tests/{uid}/run": {"post": _op("Run a TCP test now (queued)", params=("uid",))},
         "/api/v1/tcp_tests/status": {"get": _op("Queued TCP tests and the latest results")},
+        "/api/v1/config/targets": {"get": _op("External targets tested by the probes: ping, TCP connect, DNS, HTTP "
+                                              "and HTTPS, STUN, MNAT, iperf3 server"),
+                                   "post": _op("Create an external target (UID, TYPE, EVERY, SYNCHRONIZED, ENABLED, "
+                                               "DESCRIPTION, MESH_GROUP_UID_LIST, CLIENT_UID_LIST, PARAMS, THRESHOLDS)",
+                                               False, True)},
+        "/api/v1/config/targets/{uid}": {"put": _op("Update an external target", False, True, ("uid",)),
+                                         "delete": _op("Delete an external target", False, True, ("uid",))},
+        "/api/v1/config/targets/{uid}/run": {"post": _op("Run an external target now on its connected probes",
+                                                         params=("uid",))},
+        "/api/v1/config/targets/preview": {"post": _op("Preview a target: probes that run it, probes left out and why, "
+                                                       "load warning, iperf3 traffic; nothing is written")},
+        "/api/v1/targets/types": {"get": _op("Target types (parameters, platforms, metrics, default thresholds) and "
+                                             "templates")},
+        "/api/v1/targets/status": {"get": _op("Targets × probes: latest result of each, or why it does not run")},
+        "/api/v1/targets/{uid}/trace": {"post": _op("Trace the path from one of its probes (body: client) to the "
+                                                    "host of a target", params=("uid",))},
+        "/api/v1/targets/{uid}/history": {"get": _op("Main metric and failures of a target per probe (?client=, "
+                                                     "?from=, ?to= in Unix seconds; 60 s step, 31 days at most)",
+                                                     params=("uid",))},
         "/api/v1/paths": {"get": _op("Path traces (traceroute, like MTR), newest first; ?source=, ?destination=, "
                                      "?both=1 for both directions, ?limit="),
                           "post": _op("Trace the path from probe SOURCE to probe DESTINATION now (the source probe "
@@ -1001,7 +1071,7 @@ OPENAPI = {
         "/api/v1/logging/syslog/test": {"post": _op("Send a test message to the syslog collector")},
         "/api/v1/config/logging": {"get": _op("Logging settings (levels, file size and count, retention in days)"),
                                    "put": _op("Update logging settings", False, True)},
-        "/api/v1/alerts/history": {"get": _op("Closed alerts kept on disk (since, until, kind=flow|health, metric, q, "
+        "/api/v1/alerts/history": {"get": _op("Closed alerts kept on disk (since, until, kind=flow|health|target, metric, q, "
                                               "limit)")},
         "/api/v1/paths/compare": {"get": _op("Two path traces side by side, hop by hop (?a=&b=): same route, first "
                                              "difference, round trip and loss at the end, largest jump")},

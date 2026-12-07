@@ -1,0 +1,461 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_header, crud_table, crud_modal %}
+{% block title %}Targets{% endblock %}
+{% block head %}<script src="{{ url_for('static', filename='js/st_crud.js') }}"></script>
+<style>
+.st-grid td, .st-grid th { white-space: nowrap; text-align: center; vertical-align: middle; }
+.st-grid th.st-target, .st-grid td.st-target { text-align: left; }
+.st-cell { cursor: pointer; }
+.st-cell.ok { color: #3fb950; } .st-cell.warn { color: #d29922; } .st-cell.failed { color: #f85149; }
+.st-cell.muted { color: rgba(255,255,255,.4); }
+.st-type-card { cursor: pointer; } .st-type-card:hover, .st-type-card:focus { border-color: #0d6efd; }
+</style>{% endblock %}
+{% block content %}
+{{ page_header("Targets", "Tests run by the probes toward services outside the mesh: ping, TCP connect, DNS, HTTP(S), STUN to a Teams relay, Microsoft's network assessment tool, an iperf3 server. Assign a target to mesh groups (all their probes inherit it) or to chosen probes.") }}
+
+<ul class="nav nav-tabs mb-3" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link active" id="tab-results" data-bs-toggle="tab" data-bs-target="#pane-results" type="button" role="tab" aria-controls="pane-results" aria-selected="true">
+            <i class="fas fa-th me-1"></i>Results</button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link" id="tab-configure" data-bs-toggle="tab" data-bs-target="#pane-configure" type="button" role="tab" aria-controls="pane-configure" aria-selected="false">
+            <i class="fas fa-cog me-1"></i>Configure</button>
+    </li>
+</ul>
+
+<div class="tab-content">
+<div class="tab-pane fade show active" id="pane-results" role="tabpanel" aria-labelledby="tab-results">
+    <div class="row g-2 align-items-end mb-2">
+        <div class="col-sm-4 col-lg-3">
+            <label for="f_group" class="form-label small mb-1">Mesh group</label>
+            <select class="form-select form-select-sm" id="f_group"><option value="">All</option></select>
+        </div>
+        <div class="col-sm-4 col-lg-3">
+            <label for="f_type" class="form-label small mb-1">Type</label>
+            <select class="form-select form-select-sm" id="f_type"><option value="">All</option></select>
+        </div>
+        <div class="col-sm-4 col-lg-3 pb-1">
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="f_problems">
+                <label class="form-check-label small" for="f_problems">Problems only</label>
+            </div>
+        </div>
+    </div>
+    <p class="small text-white-50 mb-2"><span class="st-cell ok">●</span> within thresholds · <span class="st-cell warn">▲</span> over threshold · <span class="st-cell failed">✖</span> failed · <span class="st-cell muted">—</span> not assigned · <span class="st-cell muted">skipped</span> cannot run on this probe · <i class="fas fa-stopwatch"></i> synchronized. Refreshed every 30 s.</p>
+    <div class="table-responsive"><table class="table table-sm table-hover st-grid" id="grid"></table></div>
+    <p id="grid_empty" class="text-white-50" hidden>No target yet. Create one in the Configure tab.</p>
+
+    <div class="card mt-3" id="panel" hidden>
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <strong id="panel_title"></strong>
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-sm btn-outline-light st-admin-only" id="panel_run"><i class="fas fa-play me-1"></i>Run now</button>
+                <button type="button" class="btn btn-sm btn-outline-light st-admin-only" id="panel_trace"><i class="fas fa-route me-1"></i>Trace path</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="panel_close" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+        </div>
+        <div class="card-body">
+            <div id="panel_history" class="mb-3"></div>
+            <div id="panel_body"></div>
+        </div>
+    </div>
+</div>
+
+<div class="tab-pane fade" id="pane-configure" role="tabpanel" aria-labelledby="tab-configure">
+{{ crud_table("Target") }}
+</div>
+</div>
+
+{% call crud_modal() %}
+    <div id="t_chooser">
+        <p class="mb-2">Choose a type of test, or start from a template.</p>
+        <div class="row g-2 mb-3" id="t_types"></div>
+        <h6 class="mt-2">Templates</h6>
+        <div class="row g-2" id="t_templates"></div>
+    </div>
+    <div id="t_form" hidden>
+        <p class="mb-2"><span class="badge bg-secondary" id="t_type_label"></span> <span class="small text-white-50" id="t_type_desc"></span></p>
+        <div class="row">
+            <div class="col-md-6 mb-3">
+                <label for="t_uid" class="form-label">Name</label>
+                <input class="form-control" id="t_uid" data-field="UID" type="text" maxlength="50" required aria-describedby="t_uid_help">
+                <div id="t_uid_help" class="form-text">1 to 50 characters: letters, digits, '_' or '-'.</div>
+                <div class="invalid-feedback" data-feedback="UID"></div>
+            </div>
+            <div class="col-md-6 mb-3">
+                <label for="t_description" class="form-label">Description <span class="text-white-50">(optional)</span></label>
+                <input class="form-control" id="t_description" data-field="DESCRIPTION" type="text" maxlength="200">
+                <div class="invalid-feedback" data-feedback="DESCRIPTION"></div>
+            </div>
+        </div>
+        <h6>Parameters</h6>
+        <div class="row" id="t_params"></div>
+        <h6>Schedule</h6>
+        <div class="row">
+            <div class="col-md-6 mb-3">
+                <label for="t_every" class="form-label">Every</label>
+                <input class="form-control" id="t_every" data-field="EVERY" type="text" required aria-describedby="t_every_help">
+                <div id="t_every_help" class="form-text"></div>
+                <div class="invalid-feedback" data-feedback="EVERY"></div>
+            </div>
+            <div class="col-md-6 mb-3 pt-md-4">
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" id="t_sync" data-field="SYNCHRONIZED" aria-describedby="t_sync_help">
+                    <label class="form-check-label" for="t_sync"><i class="fas fa-stopwatch me-1"></i>Synchronized</label>
+                </div>
+                <div id="t_sync_help" class="form-text">All probes run this test at the same instant, to compare them.</div>
+                <div class="invalid-feedback d-block" data-feedback="SYNCHRONIZED"></div>
+            </div>
+        </div>
+        <h6>Assign to</h6>
+        <div class="row" data-field="ASSIGN">
+            <div class="col-md-6 mb-2"><div class="small text-white-50 mb-1">Mesh groups (all their probes)</div><div id="t_groups"></div></div>
+            <div class="col-md-6 mb-2"><div class="small text-white-50 mb-1">Probes</div><div id="t_probes" style="max-height: 12rem; overflow-y: auto"></div></div>
+        </div>
+        <div class="invalid-feedback d-block mb-2" data-feedback="ASSIGN"></div>
+        <div class="alert alert-secondary py-2 small" id="t_preview" role="status" aria-live="polite"></div>
+        <details class="mb-3">
+            <summary>Alert thresholds</summary>
+            <p class="small text-white-50 mt-2 mb-2">An alert opens after 3 results in a row over a threshold, and closes after 3 good ones. Empty: no alert on this metric.</p>
+            <div class="row" id="t_thresholds"></div>
+        </details>
+        <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="t_enabled" checked>
+            <label class="form-check-label" for="t_enabled">Enabled</label>
+        </div>
+    </div>
+{% endcall %}
+
+<script>
+const el = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const STATES = {ok: ["●", "ok", "Within thresholds"], warn: ["▲", "warn", "Over threshold"], failed: ["✖", "failed", "Failed"],
+                unassigned: ["—", "muted", "Not assigned"], pending: ["…", "muted", "Waiting for the first result"],
+                disabled: ["off", "muted", "Disabled"], skipped: ["skipped", "muted", ""]};
+let TYPES = {}, TEMPLATES = [], GROUPS = [], CLIENTS = [], grid = null, chosenType = null, prefill = null, panel = null;
+
+const fmt = (v, unit) => v === undefined || v === null ? "" : `${Number(v).toLocaleString(undefined, {maximumFractionDigits: 1})}${unit ? " " + unit : ""}`;
+const when = t => t ? new Date(t * 1000).toLocaleString() : "";
+
+async function loadRegistry() {
+    const [t, g, c] = await Promise.all([st.api("GET", "/api/v1/targets/types"), st.api("GET", "/api/v1/mesh-groups"),
+                                         st.api("GET", "/api/v1/config/clients")]);
+    if (t.ok) { TYPES = t.data.types; TEMPLATES = t.data.templates; }
+    if (g.ok) GROUPS = g.data;
+    if (c.ok) CLIENTS = c.data.map(x => x.UID).sort();
+    el("f_group").append(...GROUPS.map(x => new Option(x.UID, x.UID)));
+    el("f_type").append(...Object.entries(TYPES).map(([k, v]) => new Option(v.label, k)));
+}
+
+// ------------------------------------------------------------------------------------------------ résultats
+async function refreshGrid() {
+    const r = await st.api("GET", "/api/v1/targets/status");
+    if (!r.ok) return;
+    grid = r.data;
+    drawGrid();
+    if (panel) openPanel(panel.target, panel.client, false);
+}
+
+function drawGrid() {
+    const group = GROUPS.find(g => g.UID === el("f_group").value);
+    const probes = grid.probes.filter(p => !group || (group.MEMBER_UIDS || []).includes(p.uid));
+    let targets = grid.targets.filter(t => !el("f_type").value || t.type === el("f_type").value);
+    if (el("f_problems").checked)
+        targets = targets.filter(t => t.error || probes.some(p => ["warn", "failed"].includes((grid.cells[`${t.uid}|${p.uid}`] || {}).state)));
+    el("grid_empty").hidden = grid.targets.length > 0;
+    const head = `<thead><tr><th class="st-target">Target</th>${probes.map(p =>
+        `<th title="${st.esc(p.connected ? "Connected" : "Not connected")}">${st.esc(p.uid)}${p.connected ? "" : ' <i class="fas fa-plug text-white-50"></i>'}</th>`).join("")}</tr></thead>`;
+    const rows = targets.map(t => {
+        const name = `<button type="button" class="btn btn-link btn-sm p-0 text-start st-target-name" data-target="${st.esc(t.uid)}">${st.esc(t.uid)}</button>`
+            + (t.synchronized ? ' <i class="fas fa-stopwatch text-info" title="Synchronized"></i>' : "")
+            + `<div class="small text-white-50">${st.esc((TYPES[t.type] || {}).label || t.type)} · ${st.esc(t.target || "")} · ${st.esc(t.every || "")}</div>`
+            + (t.error ? `<div class="small text-danger">${st.esc("Invalid in the configuration file:")} ${st.esc(Object.values(t.error).join("; "))}</div>` : "")
+            + (t.no_probe ? `<div class="small text-warning"><i class="fas fa-exclamation-triangle"></i> <span>No probe runs this target: assign it a mesh group or a probe</span></div>` : "")
+            + (t.warning ? `<div class="small text-warning"><i class="fas fa-exclamation-triangle"></i> ${st.esc(t.warning)}</div>` : "");
+        const cells = probes.map(p => {
+            const c = grid.cells[`${t.uid}|${p.uid}`] || {state: "unassigned"};
+            const [sym, cls, label] = STATES[c.state] || STATES.pending;
+            const title = c.state === "skipped" ? c.reason : label;
+            const value = ["ok", "warn"].includes(c.state) ? ` <span class="small">${st.esc(fmt(c.value, c.unit))}</span>` : "";
+            return `<td class="st-cell ${cls}" data-target="${st.esc(t.uid)}" data-client="${st.esc(p.uid)}" title="${st.esc(title)}" tabindex="0">${st.esc(sym)}${value}</td>`;
+        }).join("");
+        return `<tr><td class="st-target">${name}</td>${cells}</tr>`;
+    }).join("");
+    el("grid").innerHTML = head + `<tbody>${rows}</tbody>`;
+}
+
+el("grid").addEventListener("click", e => {
+    const cell = e.target.closest("td.st-cell"), name = e.target.closest(".st-target-name");
+    if (cell && cell.dataset.client) openPanel(cell.dataset.target, cell.dataset.client, true);
+    else if (name) openCompare(name.dataset.target);
+});
+el("grid").addEventListener("keydown", e => {
+    const cell = e.target.closest("td.st-cell");
+    if (cell && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openPanel(cell.dataset.target, cell.dataset.client, true); }
+});
+["f_group", "f_type", "f_problems"].forEach(id => el(id).addEventListener("change", () => grid && drawGrid()));
+el("panel_close").addEventListener("click", () => { el("panel").hidden = true; panel = null; });
+
+function fieldsTable(fields, detail) {
+    const rows = Object.entries(fields || {}).filter(([k]) => k !== "DETAIL")
+        .map(([k, v]) => `<tr><td><code>${st.esc(k)}</code></td><td>${st.esc(String(v))}</td></tr>`);
+    const extra = [["error", "Error"], ["public_ip", "Public IP"], ["relay", "Relay"], ["resolved", "Resolved address"],
+                   ["status", "Status"], ["answers", "Answers"]]
+        .filter(([k]) => detail && detail[k] !== undefined)
+        .map(([k, label]) => `<tr><td>${st.esc(label)}</td><td>${st.esc(Array.isArray(detail[k]) ? detail[k].join(", ") : String(detail[k]))}</td></tr>`);
+    return `<table class="table table-sm mb-0"><tbody>${extra.join("")}${rows.join("")}</tbody></table>`;
+}
+
+async function openPanel(target, client, fetchHistory) {
+    panel = {target, client};
+    const t = grid.targets.find(x => x.uid === target) || {};
+    const c = grid.cells[`${target}|${client}`] || {state: "unassigned"};
+    el("panel").hidden = false;
+    el("panel_title").textContent = `${target} · ${client}`;
+    el("panel_run").hidden = el("panel_trace").hidden = c.state === "unassigned";
+    let body = `<p class="mb-2"><span>${st.esc(c.state === "skipped" ? c.reason : (STATES[c.state] || STATES.pending)[2])}</span>${c.at ? ` · ${st.esc(when(c.at))}` : ""}</p>`;
+    if (c.fields) body += fieldsTable(c.fields, c.detail);
+    el("panel_body").innerHTML = body;
+    if (fetchHistory) {
+        el("panel").scrollIntoView({behavior: "smooth", block: "nearest"});
+        drawHistory(target, client, t.main_metric);
+    }
+}
+
+async function drawHistory(target, client, metric) {
+    const box = el("panel_history");
+    box.textContent = "Loading the last 24 hours…";
+    const r = await st.api("GET", `/api/v1/targets/${encodeURIComponent(target)}/history?${new URLSearchParams({client})}`);
+    if (!r.ok) { box.textContent = r.error.message; return; }
+    const main = r.data.series.find(s => s.metric === metric), failed = r.data.series.find(s => s.metric === "FAILED");
+    if (!main || !main.values.length) { box.textContent = "No measurement in the last 24 hours."; return; }
+    const W = 600, H = 120, xs = main.values.map(v => v[0]), ys = main.values.map(v => v[1]);
+    // axe du temps : de la première mesure (fenêtre plus courte que 24 h) à maintenant
+    const x0 = Math.max(r.data.from, xs[0] - 60), x1 = Math.max(r.data.to, x0 + 60), ymax = Math.max(...ys, 1);
+    const X = x => (x - x0) / (x1 - x0) * W, Y = y => H - 4 - y / ymax * (H - 8);
+    const line = main.values.map(([x, y]) => `${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join(" ");
+    const fails = (failed ? failed.values : []).filter(v => v[1] > 0)
+        .map(([x]) => `<line x1="${X(x).toFixed(1)}" x2="${X(x).toFixed(1)}" y1="0" y2="${H}" stroke="#f85149" stroke-opacity=".5"/>`).join("");
+    box.innerHTML = `<div class="small text-white-50">${st.esc(metric)} (${st.esc(r.data.unit || "")}) · <span>${st.esc("last 24 hours; red: failed")}</span> · max ${st.esc(fmt(Math.max(...ys)))}</div>
+        <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="none" role="img" aria-label="${st.esc("History")}">
+        ${fails}<polyline fill="none" stroke="#58a6ff" stroke-width="1.5" points="${line}"/></svg>`;
+}
+
+function openCompare(target) {
+    const t = grid.targets.find(x => x.uid === target);
+    if (!t) return;
+    panel = null;
+    el("panel").hidden = false;
+    el("panel_title").textContent = target;
+    el("panel_run").hidden = false;
+    el("panel_trace").hidden = true;
+    el("panel_history").innerHTML = "";
+    const cells = grid.probes.map(p => [p.uid, grid.cells[`${target}|${p.uid}`]]).filter(([, c]) => c && c.fields);
+    if (!t.synchronized || !cells.length) {
+        el("panel_body").innerHTML = `<p class="mb-0">${st.esc(t.synchronized ? "No result yet." : "Not synchronized: each probe runs at its own instant. Click a cell for its details.")}</p>`;
+        panel = {target, client: null};
+        return;
+    }
+    const slot = Math.max(...cells.map(([, c]) => c.fields.SLOT || 0));
+    const same = cells.filter(([, c]) => c.fields.SLOT === slot);
+    const metrics = (TYPES[t.type] || {}).metrics || [];
+    el("panel_body").innerHTML = `<p class="small text-white-50"><span>${st.esc("Same instant on every probe:")}</span> ${st.esc(when(slot))} (${same.length}/${cells.length})</p>
+        <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Probe</th>${metrics.map(m => `<th>${st.esc(m)}</th>`).join("")}<th>Clock bound</th></tr></thead><tbody>
+        ${same.map(([uid, c]) => `<tr><td>${st.esc(uid)}</td>${metrics.map(m => `<td>${st.esc(fmt(c.fields[m]))}</td>`).join("")}<td>${st.esc(c.fields.ALIGNED ? fmt(c.fields.CLOCK_BOUND_MS, "ms") : "not aligned")}</td></tr>`).join("")}
+        </tbody></table></div>`;
+    panel = {target, client: null};
+}
+
+el("panel_run").addEventListener("click", () => panel && runNow(panel.target));
+el("panel_trace").addEventListener("click", async () => {
+    if (!panel || !panel.client) return;
+    const r = await st.api("POST", `/api/v1/targets/${encodeURIComponent(panel.target)}/trace`, {client: panel.client});
+    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    st.toast(`Path trace requested: ${panel.client} → ${r.data.target_address}.`, "success");
+    location.href = `/paths.html?${new URLSearchParams({source: panel.client, destination: panel.target})}`;
+});
+
+async function runNow(uid) {
+    const r = await st.api("POST", `/api/v1/config/targets/${encodeURIComponent(uid)}/run`);
+    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    st.toast(r.data.probes.length ? `“${uid}” started on ${r.data.probes.length} probe(s); results within a minute.`
+                                  : `No connected probe can run “${uid}” now.`, r.data.probes.length ? "success" : "warning");
+}
+
+// ------------------------------------------------------------------------------------------- configuration
+function paramInput(p, value) {
+    const id = `tp_${p.name}`, v = value === undefined || value === null ? "" : value;
+    const help = p.help ? `<div class="form-text">${st.esc(p.help)}</div>` : "";
+    const fb = `<div class="invalid-feedback" data-feedback="PARAMS.${st.esc(p.name)}"></div>`;
+    if (p.kind === "bool")
+        return `<div class="col-md-6 mb-3 pt-md-4"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="${id}" data-field="PARAMS.${st.esc(p.name)}" data-param="${st.esc(p.name)}"${(v === "" ? p.default : v) ? " checked" : ""}><label class="form-check-label" for="${id}">${st.esc(p.help || p.name)}</label></div>${fb}</div>`;
+    const label = `<label for="${id}" class="form-label">${st.esc(p.name)}${p.required ? "" : ' <span class="text-white-50">(optional)</span>'}</label>`;
+    if (p.kind === "choice")
+        return `<div class="col-md-6 mb-3">${label}<select class="form-select" id="${id}" data-field="PARAMS.${st.esc(p.name)}" data-param="${st.esc(p.name)}">${
+            p.choices.map(c => `<option value="${st.esc(c)}"${String(v === "" ? p.default : v) === c ? " selected" : ""}>${st.esc(c)}</option>`).join("")}</select>${help}${fb}</div>`;
+    const type = p.kind === "int" ? "number" : "text";
+    const range = p.kind === "int" ? ` min="${p.low ?? ""}" max="${p.high ?? ""}"` : "";
+    const ph = p.default !== null && p.default !== "" ? ` placeholder="${st.esc(String(p.default))}"` : "";
+    return `<div class="col-md-6 mb-3">${label}<input class="form-control" id="${id}" type="${type}"${range}${ph} data-field="PARAMS.${st.esc(p.name)}" data-param="${st.esc(p.name)}" value="${st.esc(String(v))}">${help}${fb}</div>`;
+}
+
+function checks(container, prefix, values, selected) {
+    container.innerHTML = values.length ? values.map((v, i) => `<div class="form-check"><input class="form-check-input" type="checkbox" id="${prefix}${i}" value="${st.esc(v)}"${selected.includes(v) ? " checked" : ""}>
+        <label class="form-check-label" for="${prefix}${i}">${st.esc(v)}</label></div>`).join("") : `<span class="text-white-50">${st.esc("None")}</span>`;
+}
+const checked = container => [...container.querySelectorAll("input:checked")].map(i => i.value);
+
+function showForm(typeName, row) {
+    chosenType = typeName;
+    const t = TYPES[typeName];
+    el("t_chooser").hidden = true;
+    el("t_form").hidden = false;
+    el("t_type_label").textContent = t.label;
+    el("t_type_desc").innerHTML = `<span>${st.esc(t.description)}</span>` +
+        (t.platforms.includes("windows") ? ` <span class="badge bg-warning text-dark">${st.esc("Windows only")}</span>` : "");
+    const given = (row && row.PARAMS) || {};
+    el("t_params").innerHTML = t.params.length ? t.params.map(p => paramInput(p, given[p.name])).join("")
+        : `<p class="small text-white-50">${st.esc("No parameter: the tool's own settings are used.")}</p>`;
+    el("t_every_help").textContent = `30s, 5m, 1h, 1d… (at least ${t.min_every_s} s for this type).`;
+    el("t_every").value = row && row.EVERY ? row.EVERY : (t.min_every_s >= 300 ? "1h" : "1m");
+    el("t_sync").checked = !!(row && row.SYNCHRONIZED);
+    el("t_sync").disabled = typeName === "IPERF3";
+    el("t_description").value = row ? (row.DESCRIPTION || "") : "";
+    el("t_enabled").checked = !row || row.ENABLED !== false;
+    checks(el("t_groups"), "tg_", GROUPS.map(g => g.UID), (row && row.MESH_GROUP_UID_LIST) || []);
+    checks(el("t_probes"), "tc_", CLIENTS, (row && row.CLIENT_UID_LIST) || []);
+    const th = (row && row.THRESHOLDS) || {};
+    el("t_thresholds").innerHTML = Object.entries(t.thresholds).map(([m, [op, def]]) => {
+        const v = m in th ? th[m] : (def ?? "");
+        return `<div class="col-md-4 mb-2"><label for="tt_${m}" class="form-label small">${st.esc(m)} ${st.esc(op)} (${st.esc(t.units[m] || "")})</label>
+            <input class="form-control form-control-sm" id="tt_${m}" type="number" step="any" data-field="THRESHOLDS.${st.esc(m)}" data-threshold="${st.esc(m)}" value="${st.esc(String(v))}">
+            <div class="invalid-feedback" data-feedback="THRESHOLDS.${st.esc(m)}"></div></div>`;
+    }).join("");
+    preview();
+}
+
+function chooser() {
+    el("t_chooser").hidden = false;
+    el("t_form").hidden = true;
+    el("t_types").innerHTML = Object.entries(TYPES).map(([k, t]) => `<div class="col-md-4"><div class="card h-100 st-type-card" tabindex="0" data-type="${st.esc(k)}">
+        <div class="card-body p-2"><strong>${st.esc(t.label)}</strong>${t.platforms.includes("windows") ? ` <span class="badge bg-warning text-dark">${st.esc("Windows only")}</span>` : ""}
+        <div class="small text-white-50">${st.esc(t.description)}</div></div></div></div>`).join("");
+    el("t_templates").innerHTML = TEMPLATES.map((m, i) => `<div class="col-md-4"><div class="card h-100 st-type-card" tabindex="0" data-template="${i}">
+        <div class="card-body p-2"><strong>${st.esc(m.label)}</strong><div class="small text-white-50">${st.esc((TYPES[m.TYPE] || {}).label || m.TYPE)} · ${st.esc(m.EVERY)}</div></div></div></div>`).join("");
+}
+
+function pick(e) {
+    const card = e.target.closest(".st-type-card");
+    if (!card || (e.type === "keydown" && !["Enter", " "].includes(e.key))) return;
+    e.preventDefault();
+    if (card.dataset.type) showForm(card.dataset.type, null);
+    else { const m = TEMPLATES[+card.dataset.template]; showForm(m.TYPE, {EVERY: m.EVERY, SYNCHRONIZED: m.SYNCHRONIZED, PARAMS: m.PARAMS}); }
+    el("t_uid").focus();
+}
+el("t_chooser").addEventListener("click", pick);
+el("t_chooser").addEventListener("keydown", pick);
+
+function readForm() {
+    const out = {UID: el("t_uid").value.trim(), TYPE: chosenType, DESCRIPTION: el("t_description").value.trim(),
+                 EVERY: el("t_every").value.trim(), SYNCHRONIZED: el("t_sync").checked, ENABLED: el("t_enabled").checked,
+                 MESH_GROUP_UID_LIST: checked(el("t_groups")), CLIENT_UID_LIST: checked(el("t_probes")), PARAMS: {}, THRESHOLDS: {}};
+    el("t_params").querySelectorAll("[data-param]").forEach(i => {
+        const v = i.type === "checkbox" ? i.checked : i.value.trim();
+        if (v !== "") out.PARAMS[i.dataset.param] = v;
+    });
+    el("t_thresholds").querySelectorAll("[data-threshold]").forEach(i => { out.THRESHOLDS[i.dataset.threshold] = i.value.trim(); });
+    return out;
+}
+
+let previewTimer = null;
+function preview() {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(async () => {
+        if (!chosenType) return;
+        const r = await st.api("POST", "/api/v1/config/targets/preview", readForm());
+        const box = el("t_preview");
+        if (!r.ok) { box.textContent = r.error.message; return; }
+        const d = r.data, skipped = Object.entries(d.skipped);
+        const reasons = [...new Set(skipped.map(([, why]) => why))].join(", ");
+        box.innerHTML = `<span>Runs on ${d.runs_on.length} probes</span>` +
+            (skipped.length ? ` · <span>skipped on ${skipped.length} (${st.esc(reasons)})</span>` : "") + (d.traffic ? `<div>${st.esc("iperf3 traffic:")} ${st.esc(d.traffic)}</div>` : "")
+            + (d.load_warning ? `<div class="text-warning"><i class="fas fa-exclamation-triangle me-1"></i>${st.esc(d.load_warning)}</div>` : "")
+            + (d.errors && d.errors.EVERY ? `<div class="text-danger">${st.esc(d.errors.EVERY)}</div>` : "");
+    }, 300);
+}
+el("t_form").addEventListener("input", preview);
+el("t_form").addEventListener("change", preview);
+
+function addButton(id, icon, text, handler) {
+    const b = document.createElement("button");
+    b.id = id; b.type = "button"; b.className = "btn btn-outline-light st-admin-only"; b.disabled = true;
+    b.innerHTML = `<i class="fas ${icon} me-1"></i>${st.esc(text)}`;
+    b.addEventListener("click", handler);
+    el("toolbar").appendChild(b);
+    return b;
+}
+const selectedRow = () => $("#table").bootstrapTable("getSelections")[0];
+const dupBtn = addButton("btn_duplicate", "fa-copy", "Duplicate", () => {
+    const row = selectedRow();
+    prefill = Object.assign({}, row, {UID: row.UID + "_COPY"});
+    el("btn_new").click();
+});
+const runBtn = addButton("btn_run", "fa-play", "Run now", () => runNow(selectedRow().UID));
+$("#table").on("check.bs.table uncheck.bs.table check-all.bs.table uncheck-all.bs.table post-body.bs.table",
+    () => { dupBtn.disabled = runBtn.disabled = $("#table").bootstrapTable("getSelections").length !== 1; });
+
+const ASSIGNED = row => [...(row.MESH_GROUP_UID_LIST || []), ...(row.CLIENT_UID_LIST || [])].join(", ");
+const crud = st.crud({
+    listUrl: "/api/v1/config/targets",
+    itemUrl: uid => `/api/v1/config/targets/${encodeURIComponent(uid)}`,
+    idField: "UID",
+    emptyText: "No target yet. Create one to test a service outside the mesh from the probes.",
+    titleNew: "New target",
+    titleEdit: uid => `Edit target “${uid}”`,
+    deleteTitle: uid => `Delete target “${uid}”?`,
+    deleteWarning: "Its open alerts close; its past results stay in the databases.",
+    columns: [
+        {field: "UID", title: "Name", sortable: true},
+        {field: "TYPE", title: "Type", sortable: true, formatter: v => st.esc((TYPES[v] || {}).label || v)},
+        {field: "PARAMS", title: "Target", formatter: (v, row) => st.esc(((grid && grid.targets.find(t => t.uid === row.UID)) || {}).target || "")},
+        {field: "EVERY", title: "Every"},
+        {field: "SYNCHRONIZED", title: "Synchronized", formatter: v => v ? '<i class="fas fa-stopwatch text-info"></i>' : ""},
+        {field: "MESH_GROUP_UID_LIST", title: "Assigned to", formatter: (v, row) => st.esc(ASSIGNED(row))},
+        {field: "ENABLED", title: "Enabled", formatter: v => v === false ? `<span class="text-white-50">${st.esc("No")}</span>` : st.esc("Yes")},
+    ],
+    async fill(row) {
+        if (!Object.keys(TYPES).length) await loadRegistry();
+        chosenType = null;
+        el("t_preview").textContent = "";
+        const source = row || prefill;
+        prefill = null;
+        const typeName = source ? String(source.TYPE || "").trim().toUpperCase() : "";
+        if (source && TYPES[typeName]) {   // TYPE écrit à la main dans le fichier : « ping » accepté par le serveur
+            showForm(typeName, source);
+            el("t_uid").value = source.UID;
+        } else if (source) {               // type inconnu : choisir un type plutôt qu'un formulaire en erreur
+            chooser();
+            el("t_uid").value = source.UID;
+            st.toast(`Unknown type “${source.TYPE}”: choose the type of this target.`, "warning");
+        } else {
+            chooser();
+            el("t_uid").value = "";
+        }
+        el("t_uid").readOnly = !!row;
+    },
+    read: readForm,
+    onLoad: () => refreshGrid(),
+});
+
+(async () => {
+    await loadRegistry();
+    await refreshGrid();
+    if (params.get("target")) {
+        if (params.get("client")) openPanel(params.get("target"), params.get("client"), true);
+        else openCompare(params.get("target"));
+    }
+    setInterval(refreshGrid, 30000);
+})();
+</script>
+{% endblock %}

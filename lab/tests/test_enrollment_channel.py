@@ -86,6 +86,37 @@ def test_client_falls_back_to_the_shared_token_after_a_refusal(tmp_path, monkeyp
     assert sent == ["old-own", "shared"]
 
 
+def test_a_stale_own_token_is_forgotten_once_the_shared_one_is_accepted(tmp_path, monkeypatch):
+    # Serveur restauré sans le jeton propre de la sonde : refusé une fois, pas à chaque redémarrage de la sonde
+    token_file = tmp_path / "syntraf_client_token"
+    token_file.write_text("old-own")
+    sent = []
+    monkeypatch.setattr(st_mesh, "sock_send", lambda s, p, c: sent.append(p["TOKEN"]))
+
+    def process(*answers):                                         # un processus de la sonde (état en mémoire neuf)
+        cfg = {"CLIENT": {"TOKEN": "shared", "CLIENT_UID": "NODE_A", "PUBLIC_KEY": KEY, "_TOKEN_FILE": str(token_file)}}
+        it = iter(answers)
+        monkeypatch.setattr(st_mesh, "sock_rcv", lambda s, *a, **k: next(it))
+        return [st_mesh.client_send_auth(cfg, 0, None) for _ in answers]
+    ok = {"COMMAND": "AUTHENTICATION SUCCESSFUL"}
+    assert process({"COMMAND": "AUTH_FAILED", "PAYLOAD": "INVALID TOKEN"}, ok) == [False, True]
+    assert not token_file.exists()
+    assert process(ok) == [True]                                    # après la bascule de release : plus de refus
+    assert sent == ["old-own", "shared", "shared"]
+
+
+def test_a_refused_shared_token_keeps_the_own_token_file(tmp_path, monkeypatch):
+    token_file = tmp_path / "syntraf_client_token"
+    token_file.write_text("old-own")
+    cfg = {"CLIENT": {"TOKEN": "shared", "CLIENT_UID": "NODE_A", "PUBLIC_KEY": KEY, "_TOKEN_FILE": str(token_file)}}
+    monkeypatch.setattr(st_mesh, "sock_send", lambda s, p, c: None)
+    refused = {"COMMAND": "AUTH_FAILED", "PAYLOAD": "INVALID TOKEN"}
+    answers = iter([refused, refused])
+    monkeypatch.setattr(st_mesh, "sock_rcv", lambda s, *a, **k: next(answers))
+    assert st_mesh.client_send_auth(cfg, 0, None) is False and st_mesh.client_send_auth(cfg, 0, None) is False
+    assert token_file.read_text() == "old-own"                     # rien ne prouve qu'il est périmé
+
+
 # ---------------------------------------------------------------------------------- preuve de la clé du client
 
 @pytest.fixture

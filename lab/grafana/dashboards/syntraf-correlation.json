@@ -1,6 +1,6 @@
 {
   "uid": "syntraf-correlation",
-  "title": "6 · Corrélations",
+  "title": "7 · Corrélations",
   "tags": [
     "syntraf",
     "lab"
@@ -64,7 +64,19 @@
       "tags": []
     },
     {
-      "title": "5 · Hubs",
+      "title": "5 · Cibles externes",
+      "type": "link",
+      "url": "/d/syntraf-targets",
+      "icon": "dashboard",
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "tooltip": "",
+      "tags": []
+    },
+    {
+      "title": "6 · Hubs",
       "type": "link",
       "url": "/d/syntraf-hubs",
       "icon": "dashboard",
@@ -76,7 +88,7 @@
       "tags": []
     },
     {
-      "title": "6 · Corrélations",
+      "title": "7 · Corrélations",
       "type": "link",
       "url": "/d/syntraf-correlation",
       "icon": "dashboard",
@@ -88,7 +100,7 @@
       "tags": []
     },
     {
-      "title": "7 · Santé de SYNTRAF",
+      "title": "8 · Santé de SYNTRAF",
       "type": "link",
       "url": "/d/syntraf-health",
       "icon": "dashboard",

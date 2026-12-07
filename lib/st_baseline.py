@@ -498,6 +498,8 @@ PROBE_BACKLOG = 1000      # mesures en attente chez une sonde (elles n'arrivent 
 DATABASE_BACKLOG = 10000  # points en attente d'écriture dans une base
 SERVER_QUEUE = 10000      # mesures reçues que le serveur n'a pas encore transmises
 HEALTH_BOOK = AlertBook()
+# Cibles externes (lib/st_targets_server.py) : seuils fixes jugés à chaque résultat reçu
+TARGET_BOOK = AlertBook(open_after=OPEN_AFTER, close_after=CLOSE_AFTER)
 
 
 _PERSIST_TRIED = False
@@ -515,6 +517,7 @@ def persist_alerts(history=None):
         history = history or st_alert_history.history()
         BOOK.persist(history, "flow")
         HEALTH_BOOK.persist(history, "health")
+        TARGET_BOOK.persist(history, "targets")
     except Exception as exc:  # noqa: BLE001 - les alertes continuent en mémoire
         log.warning(f"ALERT HISTORY UNAVAILABLE, ALERTS KEPT IN MEMORY ONLY: {type(exc).__name__}: {exc}")
 
@@ -650,9 +653,12 @@ class HealthPublisher:
 HEALTH = HealthPublisher()
 
 
-def summary(book=BOOK, health_book=HEALTH_BOOK):
-    alerts = sorted(health_book.open() + book.open(), key=lambda a: a["opened_at"], reverse=True)
-    recent = sorted(health_book.recent() + book.recent(), key=lambda a: a.get("closed_at") or 0, reverse=True)
+def summary(book=BOOK, health_book=HEALTH_BOOK, target_book=None):
+    target_book = TARGET_BOOK if target_book is None else target_book
+    alerts = sorted(health_book.open() + book.open() + target_book.open(), key=lambda a: a["opened_at"],
+                    reverse=True)
+    recent = sorted(health_book.recent() + book.recent() + target_book.recent(),
+                    key=lambda a: a.get("closed_at") or 0, reverse=True)
     return {"open": alerts, "recent": recent[:50], **STATUS}
 
 

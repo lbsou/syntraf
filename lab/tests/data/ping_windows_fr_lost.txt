@@ -1,0 +1,7 @@
+
+Envoi d'une requˆte 'Ping'  192.0.2.1 avec 32 octets de donn‚esÿ:
+D‚lai d'attente de la demande d‚pass‚.
+D‚lai d'attente de la demande d‚pass‚.
+
+Statistiques Ping pour 192.0.2.1:
+    Paquetsÿ: envoy‚s = 2, re‡us = 0, perdus = 2 (perte 100%),

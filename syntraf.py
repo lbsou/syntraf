@@ -317,6 +317,8 @@ def run():
                            _dict_by_node_generated_config)
             # Traces du chemin demandées (interface, API, ouverture d'alerte) : envoyées aux sondes sources
             paths_tick(config, dict_of_clients, dict_of_commands_for_network_clients)
+            # Cibles externes : liste de chaque sonde envoyée quand elle change ou à la reconnexion
+            targets_tick(config, dict_of_clients, dict_of_commands_for_network_clients, cli_parameters.config_file)
             # Releases signées sur GitHub (chaque jour) ; une release du serveur démarrée devient définitive
             server_update_tick(config)
             # Accessibilité entrante des sondes (NAT, pare-feu) : tests demandés ou automatiques
@@ -359,6 +361,15 @@ def paths_tick(config, dict_of_clients, commands):
         st_paths.tick(dict_of_clients, declared, commands)
     except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la surveillance
         log.warning(f"PATH TRACES NOT SENT: {type(exc).__name__}:{exc}")
+
+
+def targets_tick(config, dict_of_clients, commands, config_path=None):
+    try:
+        from lib import st_targets_server, st_baseline
+        st_targets_server.tick(config, dict_of_clients, commands, book=st_baseline.TARGET_BOOK,
+                               target_store=st_targets_server.store(), config_path=config_path)
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la surveillance
+        log.warning(f"TARGETS NOT SENT: {type(exc).__name__}:{exc}")
 
 
 def reach_tick(config, dict_of_clients, generated, commands):
