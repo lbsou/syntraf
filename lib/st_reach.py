@@ -499,6 +499,9 @@ def target_address(tester_uid, target_uid, declared, generated, dict_of_clients)
     override = ((declared.get(tester_uid) or {}).get("OVERRIDE_DST_NODE_IP") or {}).get(target_uid)
     if override:
         return str(override)
+    preferred = (declared.get(target_uid) or {}).get("PREFERRED_ADDRESS")
+    if preferred:
+        return str(preferred)
     ip = (declared.get(target_uid) or {}).get("IP_ADDRESS")
     if ip and ip != "0.0.0.0":
         return str(ip)

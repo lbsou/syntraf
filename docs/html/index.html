@@ -887,6 +887,9 @@ profile; no effect on the measurements.</p>
   <tr><td><code>MESH_LISTENERS_PORT_RANGE</code></td><td>Overrides the server range for this client</td></tr>
   <tr><td><code>EXCLUDED_CLIENT_UID</code>, <code>INCLUDE_ONLY_CLIENT_UID</code></td><td>Per group, exclude or restrict pairs: <code>{ WAN = ["OTHER_UID"] }</code></td></tr>
   <tr><td><code>OVERRIDE_DST_NODE_IP</code></td><td>Address to use to reach another client: <code>{ OTHER_UID = "203.0.113.5" }</code></td></tr>
+  <tr><td><code>PREFERRED_ADDRESS</code></td><td>Address every peer uses to reach this client, peers added later too,
+    e.g. <code>"10.2.82.154"</code>: a client with two interfaces that answers UDP by only one of them. An
+    <code>OVERRIDE_DST_NODE_IP</code> of a peer wins over it; ignored while a dynamic client is disconnected</td></tr>
   <tr><td><code>PUBLIC_KEY_SHA256</code>, <code>TOKEN</code>, <code>PREVIOUS_UIDS</code></td><td>Managed by SYNTRAF (pinned key, own token, former names)</td></tr>
 </table>
 

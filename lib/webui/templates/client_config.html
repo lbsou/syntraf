@@ -57,7 +57,7 @@
     </fieldset>
     <fieldset class="mb-3" id="c_addr" hidden>
         <legend class="form-label fs-6">Addresses, and how each peer reaches this client</legend>
-        <div class="form-text mt-0 mb-2">Learned at each connection: its interfaces, and the address the server sees. A peer that shares a network with it uses its address on that network, otherwise the address above. Add an address it does not know itself (a public address mapped by a firewall); force the address of one peer if needed. Applied live: only the peers concerned get their new configuration.</div>
+        <div class="form-text mt-0 mb-2">Learned at each connection: its interfaces, and the address the server sees. A peer that shares a network with it uses its address on that network, otherwise the address above. Add an address it does not know itself (a public address mapped by a firewall). A preferred address is used by every peer, those added later too (a client with two interfaces that answers by only one of them); force the address of one peer if needed, it wins over the preferred one. Applied live: only the peers concerned get their new configuration.</div>
         <table class="table table-sm small mb-2" id="c_addr_known" aria-label="Known addresses"></table>
         <div class="input-group input-group-sm mb-1" style="max-width: 30rem">
             <input class="form-control" id="c_addr_new" placeholder="198.51.100.9, 10.9.0.5/24 or a host name" aria-label="Address to add">
@@ -65,6 +65,10 @@
         </div>
         <div class="small text-danger mb-2" id="c_addr_error" aria-live="polite"></div>
         <div class="small text-info mb-2" id="c_addr_nat" hidden><i class="fas fa-info-circle me-1"></i>Behind a NAT or a firewall: its peers do not connect to it, it connects to them. These addresses are not used.</div>
+        <div class="input-group input-group-sm mb-2" style="max-width: 30rem">
+            <label class="input-group-text" for="c_addr_pref">Preferred address (every peer)</label>
+            <select class="form-select" id="c_addr_pref" aria-label="Preferred address"></select>
+        </div>
         <table class="table table-sm small mb-2" id="c_addr_peers" aria-label="Address used by each peer"></table>
         <button type="button" class="btn btn-sm btn-primary" id="c_addr_save" disabled>Review address changes…</button>
         <span class="small text-white-50 ms-2" id="c_addr_status" aria-live="polite"></span>
@@ -88,8 +92,8 @@ const el = id => document.getElementById(id);
 const ADVANCED = ["EXCLUDED_CLIENT_UID", "OVERRIDE_DST_NODE_IP", "PUBLIC_KEY"];
 
 // ---- Adresses de la sonde : apprises, ajoutées à la main, et celle par laquelle chaque pair la joint
-const addr = {uid: null, data: null, manual: [], forced: {}};
-const REASON = {forced: "forced", same_network: "same network", declared: "declared address", unknown: "not connected (dynamic)"};
+const addr = {uid: null, data: null, manual: [], forced: {}, preferred: ""};
+const REASON = {forced: "forced", preferred: "preferred address", same_network: "same network", declared: "declared address", unknown: "not connected (dynamic)"};
 
 async function loadAddresses(uid) {
     addr.uid = uid;
@@ -100,13 +104,14 @@ async function loadAddresses(uid) {
     if (!r.ok) { el("c_addr_status").textContent = r.error.message; return; }
     addr.data = r.data;
     addr.manual = [...r.data.manual];
+    addr.preferred = r.data.preferred || "";
     addr.forced = Object.fromEntries(r.data.peers.map(p => [p.peer, p.forced || ""]));
     renderAddresses();
 }
 
 function addressesDirty() {
     const d = addr.data;
-    return !!d && (JSON.stringify(addr.manual) !== JSON.stringify(d.manual)
+    return !!d && (JSON.stringify(addr.manual) !== JSON.stringify(d.manual) || addr.preferred !== (d.preferred || "")
         || d.peers.some(p => (addr.forced[p.peer] || "") !== (p.forced || "")));
 }
 
@@ -123,6 +128,9 @@ function renderAddresses() {
     el("c_addr_nat").hidden = !d.behind_nat;
     const choices = [...new Set([d.current, ...d.learned.map(a => a.address), ...addr.manual.map(a => a.split("/")[0])]
         .filter(a => a && a !== "0.0.0.0"))];
+    const pref = addr.preferred, prefOptions = [...new Set(pref ? [...choices, pref] : choices)];
+    el("c_addr_pref").innerHTML = `<option value=""${pref ? "" : " selected"}>None</option>` +
+        prefOptions.map(a => `<option value="${st.esc(a)}"${a === pref ? " selected" : ""}>${st.esc(a)}</option>`).join("");
     el("c_addr_peers").innerHTML = d.peers.length
         ? `<thead><tr><th scope="col">Peer</th><th scope="col">Reaches it by</th><th scope="col">Why</th><th scope="col">Force</th></tr></thead><tbody>` +
           d.peers.map(p => {
@@ -148,6 +156,10 @@ el("c_addr_peers").addEventListener("change", e => {
     addr.forced[e.target.dataset.peer] = e.target.value;
     el("c_addr_save").disabled = !addressesDirty();
 });
+el("c_addr_pref").addEventListener("change", e => {
+    addr.preferred = e.target.value;
+    el("c_addr_save").disabled = !addressesDirty();
+});
 el("c_addr_add").addEventListener("click", () => {
     const v = el("c_addr_new").value.trim();
     el("c_addr_error").textContent = "";
@@ -161,7 +173,7 @@ el("c_addr_new").addEventListener("keydown", e => { if (e.key === "Enter") { e.p
 el("c_addr_save").addEventListener("click", async () => {
     const url = `/api/v1/config/clients/${encodeURIComponent(addr.uid)}/addresses`;
     const changed = addr.data.peers.filter(p => (addr.forced[p.peer] || "") !== (p.forced || ""));
-    const body = {EXTRA_ADDRESSES: addr.manual, FORCED: Object.fromEntries(changed.map(p => [p.peer, addr.forced[p.peer] || ""]))};
+    const body = {EXTRA_ADDRESSES: addr.manual, PREFERRED: addr.preferred, FORCED: Object.fromEntries(changed.map(p => [p.peer, addr.forced[p.peer] || ""]))};
     el("c_addr_error").textContent = "";
     const preview = await st.api("PUT", url + "?dry_run=1", body);
     if (!preview.ok) { el("c_addr_error").textContent = preview.error.message + " " + Object.values(preview.error.fields || {}).join(" "); return; }

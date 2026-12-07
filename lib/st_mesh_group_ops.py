@@ -1031,8 +1031,9 @@ CLIENT_DESCRIPTION_MAX = 500
 METADATA_CLIENT_KEYS = {"DEPLOYMENT_GROUP", "DESCRIPTION"}
 # Clés d'un client dont le changement ne demande pas de reconnexion : descriptives, ou qui ne jouent que sur les flux
 # générés (une sonde qui sait recevoir sa configuration en direct la reçoit sans être déconnectée)
-# EXTRA_ADDRESSES, OVERRIDE_DST_NODE_IP : seule l'adresse de quelques flux change (lib/st_addresses.py)
-LIVE_CLIENT_KEYS = METADATA_CLIENT_KEYS | {"PAUSED", "EXTRA_ADDRESSES", "OVERRIDE_DST_NODE_IP"}
+# EXTRA_ADDRESSES, OVERRIDE_DST_NODE_IP, PREFERRED_ADDRESS : seule l'adresse de quelques flux change
+# (lib/st_addresses.py)
+LIVE_CLIENT_KEYS = METADATA_CLIENT_KEYS | {"PAUSED", "EXTRA_ADDRESSES", "OVERRIDE_DST_NODE_IP", "PREFERRED_ADDRESS"}
 LIVE_CONFIG = "LIVE_CONFIG"  # capacité annoncée par la sonde à sa connexion
 
 
@@ -1108,7 +1109,8 @@ def client_addresses(state, uid):
     if c is None:
         raise OpError(404, f"Client '{uid}' not found")
     live = {x["UID"]: x for x in state["config"].get("SERVER_CLIENT", [])}
-    me = dict(live.get(uid) or c, EXTRA_ADDRESSES=c.get("EXTRA_ADDRESSES") or [])
+    me = dict(live.get(uid) or c, EXTRA_ADDRESSES=c.get("EXTRA_ADDRESSES") or [],
+              PREFERRED_ADDRESS=c.get("PREFERRED_ADDRESS") or "")
     entry = st_addresses.LEARNED.get(uid)
     learned = []
     if entry:
@@ -1127,11 +1129,13 @@ def client_addresses(state, uid):
     return {"uid": uid, "declared": declared, "dynamic": declared == st_addresses.DYNAMIC,
             "current": str(me.get("IP_ADDRESS") or ""), "behind_nat": bool(c.get("BEHIND_NAT")),
             "learned": learned, "manual": list(c.get("EXTRA_ADDRESSES") or []),
+            "preferred": str(c.get("PREFERRED_ADDRESS") or ""),
             "peers": sorted(peers, key=lambda x: x["peer"])}
 
 
 def update_client_addresses(state, uid, values, actor, dry_run=False):
-    """Adresses ajoutées à la main (EXTRA_ADDRESSES : la liste complète) et adresse forcée par pair (FORCED :
+    """Adresses ajoutées à la main (EXTRA_ADDRESSES : la liste complète), adresse préférée pour tous les pairs
+    (PREFERRED : une adresse, ou "" pour la retirer ; absente = inchangée) et adresse forcée par pair (FORCED :
     {pair: adresse, ou "" pour revenir au choix automatique}). Appliqué en direct : seuls les pairs dont un flux
     change d'adresse reçoivent leur nouvelle configuration."""
     cfg = read_disk(state)
@@ -1146,6 +1150,11 @@ def update_client_addresses(state, uid, values, actor, dry_run=False):
         bad = [x for x in extras if not _valid_address(x, allow_prefix=True)]
         if bad:
             errors["EXTRA_ADDRESSES"] = f"Not an IPv4 address (optionally /prefix) or a host name: {', '.join(bad)}"
+    preferred = None
+    if "PREFERRED" in values:
+        preferred = str(values.get("PREFERRED") or "").strip()
+        if preferred and not _valid_address(preferred):
+            errors["PREFERRED"] = "An IPv4 address or a host name"
     forced = values.get("FORCED") or {}
     if not isinstance(forced, dict):
         raise OpError(400, "FORCED must be an object {peer: address}", {"FORCED": "Expected {peer: address}"})
@@ -1162,6 +1171,11 @@ def update_client_addresses(state, uid, values, actor, dry_run=False):
             c["EXTRA_ADDRESSES"] = extras
         else:
             c.pop("EXTRA_ADDRESSES", None)
+    if preferred is not None:
+        if preferred:
+            c["PREFERRED_ADDRESS"] = preferred
+        else:
+            c.pop("PREFERRED_ADDRESS", None)
     for peer, address in forced.items():
         address = str(address or "").strip()
         overrides = peers[peer].setdefault("OVERRIDE_DST_NODE_IP", {})

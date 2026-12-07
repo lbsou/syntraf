@@ -3,9 +3,11 @@ celles ajoutées à la main (SERVER_CLIENT.EXTRA_ADDRESSES), et l'adresse par la
 
 Choix, pour un pair A qui se connecte à la sonde B (une seule adresse par paire) :
   1. forcée : A.OVERRIDE_DST_NODE_IP[B] ;
-  2. même réseau : une adresse de B dans un sous-réseau où A a lui-même une adresse (B a une patte dans le réseau
+  2. préférée : B.PREFERRED_ADDRESS, pour tous les pairs de B, sauf si B est une sonde dynamique déconnectée (une
+     sonde à deux interfaces qui ne répond en UDP que par l'une d'elles, W34650 en production) ;
+  3. même réseau : une adresse de B dans un sous-réseau où A a lui-même une adresse (B a une patte dans le réseau
      interne de A : A passe par là plutôt que par Internet) ;
-  3. sinon l'adresse déclarée de B (IP_ADDRESS : fixe, ou celle vue par le serveur pour une sonde dynamique).
+  4. sinon l'adresse déclarée de B (IP_ADDRESS : fixe, ou celle vue par le serveur pour une sonde dynamique).
 Ne comptent jamais comme réseau commun : la boucle locale, les adresses lien-local, les ponts de conteneurs et de
 machines virtuelles (docker0 est souvent 172.17.0.1/16 sur deux hôtes sans lien), ni une adresse que A a lui-même
 (un même LAN privé recopié sur deux sites).
@@ -139,7 +141,7 @@ def candidates(client, store=None):
 
 
 def choose(src, dst, store=None):
-    """(adresse, raison) par laquelle src joint dst : forced, same_network, declared ou unknown."""
+    """(adresse, raison) par laquelle src joint dst : forced, preferred, same_network, declared ou unknown."""
     store = store or LEARNED
     forced = (src.get("OVERRIDE_DST_NODE_IP") or {}).get(dst["UID"])
     if forced:
@@ -147,6 +149,9 @@ def choose(src, dst, store=None):
     declared = str(dst.get("IP_ADDRESS") or "")
     if declared in ("", DYNAMIC):
         return DYNAMIC, "unknown"  # sonde dynamique déconnectée : ses pairs ne la cherchent pas
+    preferred = str(dst.get("PREFERRED_ADDRESS") or "").strip()
+    if preferred:
+        return preferred, "preferred"
     nets, own = _networks(src, store), _own(src, store)
     for address, _net, _source in candidates(dst, store):
         if address in own or not _usable(address):

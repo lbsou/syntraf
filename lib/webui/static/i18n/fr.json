@@ -521,7 +521,7 @@
  "Latency UDP": "Latence UDP",
  "Latency: UDP port of the probes": "Latence : port UDP des sondes",
  "Latest results": "Derniers résultats",
- "Learned at each connection: its interfaces, and the address the server sees. A peer that shares a network with it uses its address on that network, otherwise the address above. Add an address it does not know itself (a public address mapped by a firewall); force the address of one peer if needed. Applied live: only the peers concerned get their new configuration.": "Apprises à chaque connexion : ses interfaces, et l'adresse que voit le serveur. Un pair qui partage un réseau avec lui utilise son adresse sur ce réseau, sinon l'adresse ci-dessus. Ajoutez une adresse qu'il ne connaît pas lui-même (une adresse publique redirigée par un pare-feu) ; forcez au besoin l'adresse d'un pair. Appliqué en direct : seuls les pairs concernés reçoivent leur nouvelle configuration.",
+ "Learned at each connection: its interfaces, and the address the server sees. A peer that shares a network with it uses its address on that network, otherwise the address above. Add an address it does not know itself (a public address mapped by a firewall). A preferred address is used by every peer, those added later too (a client with two interfaces that answers by only one of them); force the address of one peer if needed, it wins over the preferred one. Applied live: only the peers concerned get their new configuration.": "Apprises à chaque connexion : ses interfaces, et l'adresse que voit le serveur. Un pair qui partage un réseau avec lui utilise son adresse sur ce réseau, sinon l'adresse ci-dessus. Ajoutez une adresse qu'il ne connaît pas lui-même (une adresse publique redirigée par un pare-feu). Une adresse préférée est utilisée par tous les pairs, y compris ceux ajoutés plus tard (un client à deux interfaces qui ne répond que par l'une d'elles) ; forcez au besoin l'adresse d'un pair, elle l'emporte sur l'adresse préférée. Appliqué en direct : seuls les pairs concernés reçoivent leur nouvelle configuration.",
  "Legend": "Légende",
  "Level": "Niveau",
  "Levels, size and retention of the server and client logs. Search them on the": "Niveaux, taille et rétention des journaux du serveur et des clients. Pour les consulter, voir la page",
@@ -1392,5 +1392,9 @@
  "Waiting for the update of probe {0}: {1}": "En attente de la mise à jour de la sonde {0} : {1}",
  "Mesh groups must be names": "Les mesh groups doivent être des noms",
  "This pair is not measured in mesh group: {0}": "Cette paire n'est pas mesurée dans le mesh group : {0}",
- "Nothing to change": "Rien à changer"
+ "Nothing to change": "Rien à changer",
+ "Preferred address (every peer)": "Adresse préférée (tous les pairs)",
+ "Preferred address": "Adresse préférée",
+ "preferred address": "adresse préférée",
+ "None": "Aucune"
 }

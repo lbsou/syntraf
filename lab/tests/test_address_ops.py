@@ -90,6 +90,39 @@ def test_an_address_can_be_added_and_forced_for_one_peer_live(state):
     assert destination(state, "DISTANT", "X") == "203.0.113.7"
 
 
+def test_a_preferred_address_applies_to_every_peer_live(state):
+    r = ops.update_client_addresses(state, "X", {"PREFERRED": "198.51.100.9"}, "admin")
+    assert r["reconnected_clients"] == [] and set(r["reconfigured_clients"]) == {"INTERNE", "DISTANT"}
+    by = {c["UID"]: c for c in toml.load(state["config_file_path"])["SERVER_CLIENT"]}
+    assert by["X"]["PREFERRED_ADDRESS"] == "198.51.100.9"
+    assert "OVERRIDE_DST_NODE_IP" not in by["INTERNE"] and "OVERRIDE_DST_NODE_IP" not in by["DISTANT"]
+    assert destination(state, "INTERNE", "X") == "198.51.100.9"
+    assert destination(state, "DISTANT", "X") == "198.51.100.9"
+    a = ops.client_addresses(state, "X")
+    assert a["preferred"] == "198.51.100.9"
+    assert {p["peer"]: (p["address"], p["reason"]) for p in a["peers"]} == {
+        "INTERNE": ("198.51.100.9", "preferred"), "DISTANT": ("198.51.100.9", "preferred")}
+
+    ops.update_client_addresses(state, "X", {"PREFERRED": ""}, "admin")
+    by = {c["UID"]: c for c in toml.load(state["config_file_path"])["SERVER_CLIENT"]}
+    assert "PREFERRED_ADDRESS" not in by["X"] and ops.client_addresses(state, "X")["preferred"] == ""
+    assert destination(state, "INTERNE", "X") == "10.0.0.5"
+    assert destination(state, "DISTANT", "X") == "203.0.113.7"
+
+
+def test_a_request_without_preferred_keeps_it(state):
+    ops.update_client_addresses(state, "X", {"PREFERRED": "198.51.100.9"}, "admin")
+    ops.update_client_addresses(state, "X", {"EXTRA_ADDRESSES": ["10.9.0.5/24"]}, "admin")
+    by = {c["UID"]: c for c in toml.load(state["config_file_path"])["SERVER_CLIENT"]}
+    assert by["X"]["PREFERRED_ADDRESS"] == "198.51.100.9"
+
+
+def test_an_invalid_preferred_address_is_a_field_error(state):
+    with pytest.raises(ops.OpError) as e:
+        ops.update_client_addresses(state, "X", {"PREFERRED": "10.0.0.5/24"}, "admin")
+    assert e.value.status == 400 and set(e.value.fields) == {"PREFERRED"}
+
+
 def test_a_preview_changes_nothing(state):
     before = Path(state["config_file_path"]).read_text()
     r = ops.update_client_addresses(state, "X", {"EXTRA_ADDRESSES": ["10.9.0.5/24"], "FORCED": {}}, "admin",

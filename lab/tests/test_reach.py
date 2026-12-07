@@ -142,6 +142,12 @@ def test_address_is_the_one_the_tester_uses_for_its_flows():
     assert sr.target_address("A", "B", declared, generated, clients) == "10.0.0.2"  # dynamique : adresse vue
 
 
+def test_without_a_connector_the_preferred_address_of_the_target_is_used():
+    declared = {c["UID"]: c for c in config()["SERVER_CLIENT"]}
+    declared["A"] = dict(declared["A"], PREFERRED_ADDRESS="10.9.9.9")
+    assert sr.target_address("C", "A", declared, {}, probes("A", "C")) == "10.9.9.9"
+
+
 def test_a_test_goes_to_the_probe_and_its_testers_then_gets_a_verdict(tmp_path):
     store = sr.ReachStore(tmp_path / "reach.json")
     rec = store.request("A", "manual", now=1000)

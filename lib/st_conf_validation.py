@@ -1074,6 +1074,12 @@ def config_validation_server(_config, parameters):
                     f"IS 'SERVER_CLIENT' OVERRIDE_DST_NODE_IP VALUE VALID FOR SERVER_CLIENT '{server_client['UID']}' : PARAMETER NOT FOUND")
 
 
+            # Adresse préférée : celle par laquelle tous ses pairs la joignent (lib/st_addresses.py)
+            if not validate_preferred_address(server_client):
+                log.error(
+                    f"IS 'SERVER_CLIENT' PREFERRED_ADDRESS VALUE '{server_client['PREFERRED_ADDRESS']}' VALID FOR SERVER_CLIENT '{server_client['UID']}' : NO")
+                return False, None, None
+
             # Validate MAX_BANDWIDTH (optional parameter)
             if 'MAX_BANDWIDTH' in server_client:
                 if not validate_bandwidth(server_client['MAX_BANDWIDTH']) >= 0:
@@ -1248,6 +1254,14 @@ def validate_override_dst_node_ip(server_client, _config):
             log.debug(
                 f"IS {override_ip_client_uid} CLIENT UID IN OVERRIDE_DST_NODE_IP IN SERVER_CLIENT '{server_client['UID']}' EXIST : YES")
     return validation_ok
+
+
+def validate_preferred_address(server_client):
+    """PREFERRED_ADDRESS (facultative) : une adresse IPv4 ou un nom d'hôte, sans /préfixe."""
+    if 'PREFERRED_ADDRESS' not in server_client:
+        return True
+    value = server_client['PREFERRED_ADDRESS']
+    return isinstance(value, str) and "/" not in value and FQDN(value.strip()).is_valid
 
 
 #################################################################################
