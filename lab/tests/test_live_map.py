@@ -401,3 +401,64 @@ def test_capped_is_a_field_so_a_change_of_state_leaves_no_stale_series():
     assert 'CAPPED="' not in lm.QUERIES["pmtu"] + lm.QUERIES["pmtu_capped"]
     assert "SYNTRAF_PMTU_BYTES" not in lm.QUERIES["pmtu_capped"]
     assert lm.QUERIES["pmtu_capped"].count("== 1") == 1
+
+
+# --------------------------------------------------- latence aller simple (tâche 5)
+
+class _OwdVm:
+    """Deux mesures de la paire A ↔ B (sans NAT : chaque sonde mesure les deux sens), marges différentes."""
+    SERIES = {  # (CLIENT = pair, SERVER = sonde qui mesure) → valeurs
+        ("B", "A"): {"FWD": 40.0, "REV": 5.0, "ERR": 0.8, "REL": 1},   # mesurée par A : A → B = 40, B → A = 5
+        ("A", "B"): {"FWD": 6.0, "REV": 41.0, "ERR": 0.3, "REL": 1},   # mesurée par B : B → A = 6, A → B = 41
+        ("C", "A"): {"FWD": 12.0, "REV": 8.0, "ERR": 9.0, "REL": 0},
+    }
+
+    def query(self, expr, time=None):
+        for name, key in (("OWD_FWD_MS", "FWD"), ("OWD_REV_MS", "REV"), ("OWD_ERR_MS", "ERR"), ("OWD_RELIABLE", "REL")):
+            if f"SYNTRAF_LATENCY_{name}" in expr:
+                return [{"metric": {"CLIENT": c, "SERVER": s}, "value": [0, str(v[key])]}
+                        for (c, s), v in self.SERIES.items()]
+        return []
+
+
+def test_one_way_keeps_the_smallest_error_per_direction():
+    m = lm.one_way(_OwdVm())
+    assert m["owd"][("A", "B")] == 41.0 and m["owd_err"][("A", "B")] == 0.3
+    assert m["owd"][("B", "A")] == 6.0 and m["owd_reliable"][("B", "A")] is True
+    assert m["owd"][("A", "C")] == 12.0 and m["owd_reliable"][("A", "C")] is False
+    assert lm.read_metrics(_OwdVm())["owd"][("C", "A")] == 8.0
+
+
+class _HalfReliableVm(_OwdVm):
+    SERIES = {("B", "A"): {"FWD": 40.0, "REV": 5.0, "ERR": 0.5, "REL": 0},   # mesurée par A : marge faible, non fiable
+              ("A", "B"): {"FWD": 6.0, "REV": 41.0, "ERR": 2.0, "REL": 1}}   # mesurée par B : fiable
+
+
+def test_a_reliable_measure_wins_over_an_unreliable_one_with_a_smaller_margin():
+    """Chasse (P3-2) : la plus petite marge l'emportait même non fiable ; le sens restait « nodata » alors que l'autre
+    sonde en donnait une mesure fiable."""
+    m = lm.one_way(_HalfReliableVm())
+    assert m["owd_reliable"][("A", "B")] is True and m["owd"][("A", "B")] == 41.0
+    assert m["owd_reliable"][("B", "A")] is True and m["owd"][("B", "A")] == 6.0
+
+
+def test_each_direction_shows_its_one_way_delay_with_its_margin():
+    metrics = dict(METRICS, owd={("A", "B"): 41.0, ("B", "A"): 6.0}, owd_err={("A", "B"): 0.3, ("B", "A"): 9.0},
+                   owd_reliable={("A", "B"): True, ("B", "A"): False})
+    link = [l for l in lm.build(FLOWS, CLIENTS, metrics)["links"] if {l["a"], l["b"]} == {"A", "B"}][0]
+    d = {(x["from"], x["to"]): x for x in link["directions"]}
+    assert (d[("A", "B")]["owd_ms"], d[("A", "B")]["owd_err_ms"], d[("A", "B")]["owd_reliable"]) == (41.0, 0.3, True)
+    assert d[("A", "B")]["grade"]["owd"] == "green"
+    assert d[("B", "A")]["owd_reliable"] is False and d[("B", "A")]["grade"]["owd"] == "nodata"  # jamais coloré
+    assert lm.GRADES["owd"] == (50, 100, 150)
+
+
+def test_the_one_way_delay_is_hidden_when_the_echo_is_disabled():
+    metrics = dict(METRICS, owd={("A", "B"): 41.0}, owd_err={("A", "B"): 0.3}, owd_reliable={("A", "B"): True})
+    disabled = {("G", "A", "B"): {"tests": ["echo"], "pending": []}}
+    link = [l for l in lm.build(FLOWS, CLIENTS, metrics, disabled=disabled)["links"] if {l["a"], l["b"]} == {"A", "B"}][0]
+    assert [x["owd_ms"] for x in link["directions"] if (x["from"], x["to"]) == ("A", "B")] == [None]
+
+
+def test_the_timeline_has_the_worst_one_way_delay():
+    assert "OWD_FWD_MS" in lm.TIMELINE["owd"] and "OWD_REV_MS" in lm.TIMELINE["owd"]

@@ -116,3 +116,79 @@ def test_measurements_received_by_the_server_get_their_mos():
     q.enrich(points, CONFIG)
     assert points[0]["tags"]["CODEC"] == "G729" and points[0]["fields"]["RX_MOS"] < 4.2
     assert "RX_MOS" not in points[1]["fields"]
+
+
+# --------------------------------------------------- latence aller simple : MOS par sens (tâche 4)
+
+def _latency(me, peer, fwd, rev, err, reliable=1):
+    return {"measurement": "SYNTRAF_LATENCY", "tags": {"MESH_GROUP": "G_VOICE", "CLIENT": peer, "SERVER": me},
+            "fields": {"RTT_MS": fwd + rev, "LOSS_PCT": 0.0, "OWD_FWD_MS": fwd, "OWD_REV_MS": rev,
+                       "OWD_ERR_MS": err, "OWD_RELIABLE": reliable}}
+
+
+def _flow(src, dst):
+    return {"measurement": "SYNTRAF", "tags": {"MESH_GROUP": "G_VOICE", "CLIENT": src, "SERVER": dst},
+            "fields": {"RX_PCT_LOSS": 0.0, "RX_JITTER": 1.0}}
+
+
+@pytest.fixture(autouse=False)
+def clean_latency(monkeypatch):
+    monkeypatch.setattr(q, "LATENCY", {})
+    monkeypatch.setattr(q, "ONE_WAY", {})
+
+
+def test_the_mos_uses_the_reliable_one_way_delay_of_the_flow_direction(clean_latency):
+    points = [_latency("A", "B", 40.0, 5.0, 0.4), _flow("A", "B"), _flow("B", "A")]
+    q.enrich(points, CONFIG)
+    assert points[1]["fields"]["RX_LATENCY_MS"] == 40.0 and points[2]["fields"]["RX_LATENCY_MS"] == 5.0
+
+
+def test_the_mos_falls_back_to_half_the_round_trip_when_not_reliable(clean_latency):
+    points = [_latency("A", "B", 40.0, 5.0, 9.0, reliable=0), _flow("A", "B")]
+    q.enrich(points, CONFIG)
+    assert points[1]["fields"]["RX_LATENCY_MS"] == 22.5
+
+
+def test_an_unreliable_measure_withdraws_the_earlier_reliable_one(clean_latency):
+    q.enrich([_latency("A", "B", 40.0, 5.0, 0.4)], CONFIG)
+    points = [_latency("A", "B", 40.0, 5.0, 9.0, reliable=0), _flow("A", "B")]
+    q.enrich(points, CONFIG)
+    assert points[1]["fields"]["RX_LATENCY_MS"] == 22.5
+
+
+def test_of_two_measures_of_a_direction_the_smallest_error_wins(clean_latency):
+    # paire sans NAT : A et B mesurent chacune les deux sens
+    q.enrich([_latency("A", "B", 40.0, 5.0, 0.8), _latency("B", "A", 6.0, 41.0, 0.3)], CONFIG)
+    assert q.latest_one_way("A", "B") == 41.0 and q.latest_one_way("B", "A") == 6.0
+    assert q.latest_one_way("A", "C") is None
+
+
+def test_two_dscp_series_of_a_pair_do_not_withdraw_each_other(clean_latency):
+    good = _latency("A", "B", 40.0, 5.0, 0.4)
+    good["tags"]["UID"] = "B__TO__A__ON__DSCP0"
+    bad = _latency("A", "B", 40.0, 5.0, 9.0, reliable=0)
+    bad["tags"]["UID"] = "B__TO__A__ON__DSCP46"
+    q.enrich([good, bad], CONFIG)
+    assert q.latest_one_way("A", "B") == 40.0
+
+
+def test_the_mos_takes_the_one_way_delay_of_its_own_mesh_group(clean_latency):
+    """Chasse (mineur) : la plus petite marge l'emportait, même mesurée avec le DSCP d'un autre mesh group."""
+    voice = _latency("A", "B", 40.0, 5.0, 0.8)
+    voice["tags"]["UID"] = "B__TO__A__ON__DSCP46"
+    data = _latency("A", "B", 70.0, 5.0, 0.3)
+    data["tags"].update(MESH_GROUP="G_DATA", UID="B__TO__A__ON__DSCP0")
+    points = [voice, data, _flow("A", "B")]
+    q.enrich(points, CONFIG)
+    assert points[2]["fields"]["RX_LATENCY_MS"] == 40.0
+    assert q.latest_one_way("A", "B") == 70.0   # sans mesh group : la plus petite marge
+
+
+def test_stale_one_way_delays_are_forgotten(clean_latency, monkeypatch):
+    """Chasse (mineur) : la table n'était jamais purgée (une entrée par série jamais revue)."""
+    import time
+    start = time.monotonic()
+    q.enrich([_latency("A", "B", 40.0, 5.0, 0.4)], CONFIG)
+    monkeypatch.setattr(time, "monotonic", lambda: start + q.LATENCY_MAX_AGE_S + 1)
+    q.enrich([_latency("C", "D", 40.0, 5.0, 0.4)], CONFIG)
+    assert {k[:2] for k in q.ONE_WAY} == {("C", "D"), ("D", "C")}

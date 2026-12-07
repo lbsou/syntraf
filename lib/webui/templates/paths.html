@@ -196,7 +196,8 @@ const trend = v => v > 1 ? "up" : (v < -1 ? "down" : "");
 const lossBadge = v => v >= 10 ? "bg-danger" : "bg-warning text-dark";
 const params = new URLSearchParams(location.search);
 const STATUS = {pending: "Waiting to be sent", running: "Tracing…", done: "Done", failed: "Failed"};
-const METRICS = {loss: "Loss", jitter: "Jitter", rtt: "Round trip", mos: "Voice score (MOS)", tcp: "TCP bitrate"};
+const METRICS = {loss: "Loss", jitter: "Jitter", rtt: "Round trip", mos: "Voice score (MOS)", tcp: "TCP bitrate",
+                 owd_fwd: "One-way delay", owd_rev: "One-way delay"};
 let rows = [], byId = {}, timer = null;
 const pdModal = new bootstrap.Modal(el("pd_modal")), pcModal = new bootstrap.Modal(el("pc_modal"));
 

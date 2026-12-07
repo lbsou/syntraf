@@ -12,6 +12,25 @@ import re
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 UID_RE = re.compile(r"^[A-Za-z0-9_-]{4,50}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+LOCAL_TZ = None   # fuseau des heures des fenêtres : None = celui du serveur (les tests en imposent un)
+
+
+def _local(now):
+    """Heure murale (naïve) du serveur à l'instant now."""
+    if LOCAL_TZ is None:
+        return dt.datetime.fromtimestamp(now)
+    return dt.datetime.fromtimestamp(now, LOCAL_TZ).replace(tzinfo=None)
+
+
+def _instant(wall):
+    """Instant (secondes) de l'heure murale wall ; une heure qui n'existe pas (heure sautée au passage à l'heure
+    d'été) donne la première minute qui existe après elle, la fin du saut. Heure répétée : la première."""
+    for i in range(0, 181):
+        candidate = wall + dt.timedelta(minutes=i)
+        ts = candidate.timestamp() if LOCAL_TZ is None else candidate.replace(tzinfo=LOCAL_TZ).timestamp()
+        if _local(ts) == candidate:
+            return ts
+    return wall.timestamp()
 
 
 def _minutes(text):
@@ -33,17 +52,28 @@ def enabled(w):
 def active(w, now):
     if not enabled(w):
         return False
-    t = dt.datetime.fromtimestamp(now)
+    t = _local(now)
     if (w.get("MODE") or "once") == "once":
         start, end = _when(w.get("START")), _when(w.get("END"))
         return bool(start and end and start <= t < end)
     days = {d.lower()[:3] for d in (w.get("DAYS") or [])}
-    start, end, minute = _minutes(w.get("FROM", "00:00")), _minutes(w.get("TO", "00:00")), t.hour * 60 + t.minute
-    today, yesterday = DAYS[t.weekday()], DAYS[(t.weekday() - 1) % 7]
-    if start <= end:
-        return today in days and start <= minute < end
-    # passe minuit : le soir du jour prévu, ou le petit matin qui suit
-    return (today in days and minute >= start) or (yesterday in days and minute < end)
+    start, end = _minutes(w.get("FROM", "00:00")), _minutes(w.get("TO", "00:00"))
+    if start == end:
+        return False
+    # Fenêtre en instants réels, pour le jour prévu (aujourd'hui, ou hier pour une plage qui passe minuit) : la nuit
+    # du passage à l'heure d'été, une fenêtre logée dans l'heure sautée s'ouvre à la fin du saut pour sa durée, au
+    # lieu de ne jamais s'ouvrir
+    for back in (1, 0):
+        day = dt.datetime.combine(t.date() - dt.timedelta(days=back), dt.time())
+        if DAYS[day.weekday()] not in days:
+            continue
+        opens = _instant(day + dt.timedelta(minutes=start))
+        closes = _instant(day + dt.timedelta(minutes=end + (1440 if end < start else 0)))
+        if closes <= opens:
+            closes = opens + ((end - start) % 1440) * 60
+        if opens <= now < closes:
+            return True
+    return False
 
 
 class Maintenance:

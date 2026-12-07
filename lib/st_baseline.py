@@ -53,10 +53,31 @@ METRICS = {
     # paire NAT est plafonné tant qu'il vaut l'aller : sa baisse doit pouvoir alerter) ; le sens est SRC → DST ;
     # marge de 4 octets : 1500 → 1492 (PPPoE) alerte
     "mtu": Spec("mtu", "Path MTU", " B", "SYNTRAF_PMTU_BYTES", "down", 4.0, 0.0, "MESH_GROUP,SRC,DST", "30m"),
+    # Latence aller simple (lib/st_twamp.py, horloge SYNTRAF) : jugée contre le passé du même sens, un biais constant
+    # d'horloge s'annule (pas besoin de OWD_RELIABLE) ; mêmes marges que le RTT. Aller : SERVER → CLIENT.
+    "owd_fwd": Spec("owd_fwd", "One-way delay", " ms", "SYNTRAF_LATENCY_OWD_FWD_MS", "up", 10.0, 0.25,
+                    "MESH_GROUP,CLIENT,SERVER", "5m"),
+    "owd_rev": Spec("owd_rev", "One-way delay", " ms", "SYNTRAF_LATENCY_OWD_REV_MS", "up", 10.0, 0.25,
+                    "MESH_GROUP,CLIENT,SERVER", "5m"),
 }
 # Métriques dont les étiquettes de flux ne sont pas CLIENT (émetteur) / SERVER (récepteur) : leur correspondance,
 # pour l'affichage des alertes et les fenêtres de maintenance
-FLOW_LABELS = {"mtu": ("SRC", "DST")}
+FLOW_LABELS = {"mtu": ("SRC", "DST"), "owd_fwd": ("SERVER", "CLIENT")}
+# Latence d'un sens : seuls les points dont la marge d'erreur ne dépasse pas la marge de l'alerte sont jugés (une
+# correction d'horloge plus grande que la marge pourrait à elle seule ouvrir une alerte) ; sous-requête pour garder
+# le filtre dans la fenêtre
+OWD_ALERT_MAX_ERR_MS = 10.0
+GUARDS = {"owd_fwd": f"SYNTRAF_LATENCY_OWD_ERR_MS <= {OWD_ALERT_MAX_ERR_MS:g}",
+          "owd_rev": f"SYNTRAF_LATENCY_OWD_ERR_MS <= {OWD_ALERT_MAX_ERR_MS:g}"}
+GUARD_RESOLUTION = "30s"
+
+
+def _range(spec, window):
+    """Sélecteur de plage de la métrique d'une alerte, filtré par sa garde s'il y en a une."""
+    guard = GUARDS.get(spec.name)
+    if guard is None:
+        return f"{spec.metric}[{window}]"
+    return f"({spec.metric} and {guard})[{window}:{GUARD_RESOLUTION}]"
 FRAGMENTATION_HEADERS = 28   # en-têtes IPv4 + UDP : paquet IP = PACKET_SIZE (charge UDP d'iperf3) + 28
 FRAGMENTATION_MAX = 1500     # au-delà, la MTU sondée plafonne : pas de jugement
 
@@ -244,7 +265,7 @@ def history(vm, spec, now):
     if spec.name == "mtu":  # un point toutes les 10 min : chaque pas de 5 min prend le dernier sondage de 10 min
         q = f"max by ({spec.keys}) (max_over_time({spec.metric}[{2 * STEP_S}s]))"
     elif spec.name != "tcp":
-        q = f"avg by ({spec.keys}) (avg_over_time({spec.metric}[{STEP_S}s]))"
+        q = f"avg by ({spec.keys}) (avg_over_time({_range(spec, f'{STEP_S}s')}))"
     else:
         q = f"last_over_time({spec.metric}[{STEP_S}s])"
     out = {}
@@ -262,7 +283,7 @@ def current(vm, spec):
         q = (f'max by ({spec.keys}) (last_over_time({spec.metric}{{CAPPED!="1"}}[{spec.window}]) '
              f'unless on (MESH_GROUP, SERVER, CLIENT, SRC, DST) (last_over_time(SYNTRAF_PMTU_CAPPED[{spec.window}]) == 1))')
     elif spec.name != "tcp":
-        q = f"avg by ({spec.keys}) (avg_over_time({spec.metric}[{RECENT_S}s]))"
+        q = f"avg by ({spec.keys}) (avg_over_time({_range(spec, f'{RECENT_S}s')}))"
     else:
         q = f"last_over_time({spec.metric}[{spec.window}])"
     return {_key(spec, s["metric"]): float(s["value"][1]) for s in vm.query(q)}
@@ -317,6 +338,9 @@ class Settings:
                 value = _number(g.get(key), None, 0, 100 if metric == "tcp" else None)
                 if value is not None:
                     margins[metric] = value
+        if "rtt" in margins:  # la latence d'un sens suit la marge réglée pour le RTT
+            margins.setdefault("owd_fwd", margins["rtt"])
+            margins.setdefault("owd_rev", margins["rtt"])
         profiles = {p.get("UID"): p for p in (config or {}).get("IPERF3_PROFILE", []) or []}
         k_by_group = {}
         for group in (config or {}).get("MESH_GROUP", []) or []:

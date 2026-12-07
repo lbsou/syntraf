@@ -345,3 +345,34 @@ def test_the_path_mtu_panels_show_the_worst_mesh_group_not_the_best():
 def test_the_quality_dashboard_plots_the_path_mtu_of_each_direction():
     p = quality_panel("MTU du chemin par sens")
     assert "SYNTRAF_PMTU_BYTES" in p["targets"][0]["expr"] and 'SRC=~"$client"' in p["targets"][0]["expr"]
+
+
+def test_per_flow_takes_a_field_suffix():
+    expr = bd.per_flow("OWD", "avg_over_time", "avg", suffix="_MS")
+    assert "SYNTRAF_LATENCY_OWD_REV_MS{" in expr and "SYNTRAF_LATENCY_OWD_FWD_MS{" in expr
+    assert bd.per_flow("DUP", "sum_over_time") == bd.per_flow("DUP", "sum_over_time", suffix="")
+
+
+def test_the_quality_dashboard_shows_the_one_way_delay():
+    panels = {p.get("title"): p for p in bd.quality_dashboard()["panels"]}
+    matrix = panels["Latence aller simple · 1 min"]
+    assert "OWD_FWD_MS" in matrix["targets"][0]["expr"] and "OWD_REV_MS" in matrix["targets"][0]["expr"]
+    assert "min_over_time" in panels["Variation par sens (vs minimum 1 h)"]["targets"][0]["expr"]
+    assert "OWD_ERR_MS" in panels["Marge d'erreur (±) par paire"]["targets"][0]["expr"]
+    ids = [p["id"] for p in bd.quality_dashboard()["panels"]]
+    assert len(ids) == len(set(ids))
+
+
+def test_the_one_way_values_are_hidden_beyond_the_alert_margin():
+    """Chasse (P4-4) : la valeur d'un sens s'affichait quelle que soit sa marge (Starlink : 30 ± 27 ms) ; la règle des
+    alertes (marge ≤ 10 ms) vaut aussi pour la matrice et les courbes. La variation, juste même avec une grande
+    marge, reste affichée."""
+    panels = {p.get("title"): p for p in bd.quality_dashboard()["panels"]}
+    for title in ("Latence aller simple · 1 min", "Latence aller simple par sens"):
+        expr = panels[title]["targets"][0]["expr"]
+        # chaque sens (aller, retour) filtré, autant de fois que l'expression le lit
+        n = expr.count("SYNTRAF_LATENCY_OWD_FWD_MS") + expr.count("SYNTRAF_LATENCY_OWD_REV_MS")
+        assert n >= 2 and expr.count("SYNTRAF_LATENCY_OWD_ERR_MS") == expr.count("<= 10") == n, title
+    assert "OWD_ERR_MS" not in panels["Variation par sens (vs minimum 1 h)"]["targets"][0]["expr"]
+    from lib import st_baseline
+    assert bd.OWD_SHOWN_MAX_ERR_MS == st_baseline.OWD_ALERT_MAX_ERR_MS

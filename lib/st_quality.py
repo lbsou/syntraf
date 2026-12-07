@@ -91,6 +91,39 @@ def _pair(tags):
     return frozenset((tags.get("CLIENT"), tags.get("SERVER")))
 
 
+# Latence fiable de chaque sens (lib/st_twamp.py, OWD_RELIABLE = 1) : {(émetteur, récepteur, sonde qui a mesuré,
+# série UID — un DSCP par mesh group) : (ms, marge, t, mesh group)} ; une paire sans NAT a deux mesures de chaque
+# sens, la plus petite marge l'emporte (celles du mesh group du flux d'abord)
+ONE_WAY = {}
+
+
+def _keep_one_way(tags, fields, now):
+    me, peer, uid, group = tags.get("SERVER"), tags.get("CLIENT"), tags.get("UID"), tags.get("MESH_GROUP")
+    try:
+        fwd, rev, err = float(fields["OWD_FWD_MS"]), float(fields["OWD_REV_MS"]), float(fields["OWD_ERR_MS"])
+    except (KeyError, TypeError, ValueError):
+        return
+    with _LATENCY_LOCK:
+        for k in [k for k, v in ONE_WAY.items() if now - v[2] > LATENCY_MAX_AGE_S]:  # séries disparues
+            del ONE_WAY[k]
+        if fields.get("OWD_RELIABLE") == 1:
+            ONE_WAY[(me, peer, me, uid)], ONE_WAY[(peer, me, me, uid)] = (fwd, err, now, group), (rev, err, now, group)
+        else:  # plus fiable : la mesure précédente de cette série ne compte plus
+            ONE_WAY.pop((me, peer, me, uid), None)
+            ONE_WAY.pop((peer, me, me, uid), None)
+
+
+def latest_one_way(src, dst, now=None, mesh_group=None):
+    """Latence fiable du sens src → dst (ms) de plus petite marge, ou None ; mesurée avec le DSCP de mesh_group si
+    une telle mesure existe."""
+    import time
+    now = now if now is not None else time.monotonic()
+    with _LATENCY_LOCK:
+        found = [v for k, v in ONE_WAY.items() if k[:2] == (src, dst) and now - v[2] <= LATENCY_MAX_AGE_S]
+    found = [v for v in found if v[3] == mesh_group] or found
+    return min(found, key=lambda v: v[1])[0] if found else None
+
+
 def latest_rtt(tags, now=None):
     import time
     now = now if now is not None else time.monotonic()
@@ -108,11 +141,18 @@ def enrich(points, config):
         if isinstance(p, dict) and p.get("measurement") == "SYNTRAF_LATENCY" and "RTT_MS" in p.get("fields", {}):
             with _LATENCY_LOCK:
                 LATENCY[_pair(p.get("tags", {}))] = (float(p["fields"]["RTT_MS"]), now)
+            if "OWD_FWD_MS" in p["fields"]:
+                _keep_one_way(p.get("tags", {}), p["fields"], now)
     codecs = codec_by_group(config or {})
     for p in points:
         if isinstance(p, dict) and p.get("measurement") == "SYNTRAF":
-            rtt = latest_rtt(p.get("tags", {}), now)
-            add_mos(p, codecs.get(p.get("tags", {}).get("MESH_GROUP")), latency_ms=None if rtt is None else rtt / 2)
+            tags = p.get("tags", {})
+            # sens du flux, s'il est fiable, de préférence mesuré avec le DSCP de son mesh group
+            latency = latest_one_way(tags.get("CLIENT"), tags.get("SERVER"), now, tags.get("MESH_GROUP"))
+            if latency is None:
+                rtt = latest_rtt(tags, now)
+                latency = None if rtt is None else rtt / 2
+            add_mos(p, codecs.get(tags.get("MESH_GROUP")), latency_ms=latency)
     return points
 
 

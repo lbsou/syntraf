@@ -15,7 +15,7 @@
       <select class="form-select form-select-sm" id="lm_metric">
         <option value="loss">Loss</option><option value="mos">Voice quality (MOS)</option>
         <option value="rtt">Latency (round trip)</option><option value="jitter">Jitter</option>
-        <option value="ooo">Out of order</option>
+        <option value="ooo">Out of order</option><option value="owd">One-way delay</option>
       </select>
     </div>
     <div>
@@ -173,8 +173,8 @@ const STATUS = {CONNECTED: "#00bc8c", DISCONNECTED: "#e74c3c", NEVER_SEEN: "#777
 // Relecture : null = en direct ; sinon l'instant affiché (secondes Unix), pris dans la frise
 const replay = {at: null, timeline: null, index: 0, playing: null, debounce: null};
 const LABELS = {loss: v => `${v.toFixed(1)} %`, mos: v => v.toFixed(2), rtt: v => `${v.toFixed(1)} ms`, jitter: v => `${v.toFixed(1)} ms`,
-    ooo: v => `${v.toFixed(1)} %`};
-const FIELD = {loss: "loss_pct", mos: "mos", rtt: "rtt_ms", jitter: "jitter_ms", ooo: "ooo_pct"};
+    ooo: v => `${v.toFixed(1)} %`, owd: v => `${v.toFixed(1)} ms`};
+const FIELD = {loss: "loss_pct", mos: "mos", rtt: "rtt_ms", jitter: "jitter_ms", ooo: "ooo_pct", owd: "owd_ms"};
 let cy = null, last = null;
 const SAVED = () => `st-live-map-positions:${el("lm_group").value || "*"}`;
 
@@ -366,7 +366,7 @@ function stopFlow() {
 function legend(grades, metric) {
     const [a, b, c] = grades[metric];
     const better = metric === "mos" ? "≥" : "<", worse = metric === "mos" ? "<" : "≥";
-    const unit = {loss: " %", mos: "", rtt: " ms", jitter: " ms", ooo: " %"}[metric];
+    const unit = {loss: " %", mos: "", rtt: " ms", jitter: " ms", ooo: " %", owd: " ms"}[metric];
     el("lm_legend").innerHTML = [["green", `${better} ${a}${unit}`], ["yellow", `${better} ${b}${unit}`],
         ["orange", `${better} ${c}${unit}`], ["red", `${worse} ${c}${unit}`], ["nodata", "no data"]]
         .map(([g, t]) => `<span class="me-2"><span class="d-inline-block align-middle me-1" style="width:1.4rem;height:.3rem;background:${COLORS[g]}"></span>${st.esc(t)}</span>`).join("");
@@ -500,6 +500,7 @@ function showLink(l, dir) {
                 <span><span class="text-white-50">MOS</span> ${fmt(d.mos, v => v.toFixed(2))}</span>
                 <span><span class="text-white-50">Out of order</span> ${fmt(d.ooo_pct, v => v.toFixed(1) + " %")}</span>
                 <span><span class="text-white-50">Path MTU</span> ${fmt(d.pmtu_bytes, v => (d.pmtu_capped ? "≥ " : "") + v + " B")}</span>
+                <span${d.owd_reliable === false ? ' class="text-white-50"' : ""}><span class="text-white-50">One-way delay</span> ${fmt(d.owd_ms, v => `${v.toFixed(1)} ms ± ${(d.owd_err_ms || 0).toFixed(1)} ms`)}${d.owd_reliable === false && d.owd_ms !== null && d.owd_ms !== undefined ? ` <span class="ms-1">clock uncertain</span>` : ""}</span>
             </div>${disabledDetail(l, d)}</div>`).join("")}`;
 }
 

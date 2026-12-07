@@ -272,7 +272,10 @@ async function update_system_stats() {
                 const gap = Math.abs(offMs) < 1000 ? Math.round(Math.abs(offMs)) + " ms" : (Math.abs(offMs) / 1000).toFixed(1) + " s";
                 clock.title = (off === null || off === undefined ? `${Math.round(data['clock_skew_in_seconds'])} seconds`
                     : offMs > 0 ? `Behind the server by ${gap}` : `Ahead of the server by ${gap}`) +
-                    (drift !== null && drift !== undefined ? `, drift ${drift} ppm` : "");
+                    (drift !== null && drift !== undefined ? `, drift ${drift} ppm` : "") +
+                    // horloge SYNTRAF de la sonde (latence aller simple) : sa marge, ou « non synchronisée »
+                    (data['syntraf_clock_synced'] === true ? `, SYNTRAF clock ±${data['syntraf_clock_bound_ms']} ms`
+                        : data['syntraf_clock_synced'] === false ? `, SYNTRAF clock not synchronized` : "");
                 clock.innerHTML = '<i class="fa fa-clock" aria-hidden="true"></i>';
                 if (Math.abs(offMs) >= 1000 || (drift !== null && drift !== undefined && Math.abs(drift) > 15)){
                     clock.className = "text-danger";

@@ -344,7 +344,7 @@
       "id": 1,
       "type": "table",
       "title": "MOS · 1 min",
-      "description": "Note de qualité d'une voix sur chaque flux (1 à 4.5), modèle E de l'UIT-T G.107, pour le codec du profil du mesh group (G.711 par défaut) : pertes, gigue (tampon), délai du codec et latence, mesurée par écho (RTT / 2), quand elle est disponible. Vert : très satisfaisant ; jaune : satisfaisant ; orange : certains insatisfaits ; rouge : mauvais. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "description": "Note de qualité d'une voix sur chaque flux (1 à 4.5), modèle E de l'UIT-T G.107, pour le codec du profil du mesh group (G.711 par défaut) : pertes, gigue (tampon), délai du codec et latence, mesurée par écho (latence du sens si elle est fiable, sinon RTT / 2), quand elle est disponible. Vert : très satisfaisant ; jaune : satisfaisant ; orange : certains insatisfaits ; rouge : mauvais. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
       "datasource": {
         "type": "prometheus",
         "uid": "syntraf-vm"
@@ -575,7 +575,7 @@
       "id": 3,
       "type": "table",
       "title": "RTT · 1 min",
-      "description": "Aller-retour entre les deux sondes (TWAMP-Light, 10 échos par intervalle, avec le DSCP du mesh group), le même dans les deux sens. Une sonde derrière un NAT mesure toujours elle-même. Sert au MOS (latence d'un sens = RTT / 2). Rouge : au-delà de 300 ms (150 ms dans un sens, G.114). « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "description": "Aller-retour entre les deux sondes (TWAMP-Light, 10 échos par intervalle, avec le DSCP du mesh group), le même dans les deux sens. Une sonde derrière un NAT mesure toujours elle-même. Sert au MOS (latence d'un sens = RTT / 2) quand la latence aller simple n'est pas fiable. Rouge : au-delà de 300 ms (150 ms dans un sens, G.114). « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
       "datasource": {
         "type": "prometheus",
         "uid": "syntraf-vm"
@@ -855,7 +855,7 @@
     {
       "id": 202,
       "type": "row",
-      "title": "Rafales de pertes · 15 min",
+      "title": "Latence aller simple",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -868,6 +868,343 @@
     {
       "id": 6,
       "type": "table",
+      "title": "Latence aller simple · 1 min",
+      "description": "Par sens (émetteur en ligne, récepteur en colonne) : latence d'un seul sens, mesurée par l'écho horodaté à l'horloge SYNTRAF des deux sondes (synchronisée sur le serveur par le canal de contrôle). Aller + retour = RTT. La marge d'erreur est sur sa propre courbe : une sonde dont le trajet vers le serveur est asymétrique (Starlink, LTE) a une horloge décalée de la moitié de cette asymétrie, et la valeur d'un sens n'est alors fiable qu'à cette marge près ; au-delà de ± 10 ms elle n'est pas affichée (ni alertée), sa variation, elle, reste juste et affichée. Moyenne des deux mesures d'une paire sans NAT. Rouge : au-delà de 150 ms (G.114). Vide : sonde ou serveur plus ancien, horloge pas encore synchronisée, ou marge de plus de 10 ms. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "sort_by_label(label_del(((avg by (CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_OWD_REV_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) and avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) <= 10) or label_replace(label_replace(label_replace((avg_over_time(SYNTRAF_LATENCY_OWD_FWD_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) and avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) <= 10), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"))) or ((max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[90s])) * 0 + -2) unless on(CLIENT, SERVER) (avg by (CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_OWD_REV_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) and avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) <= 10) or label_replace(label_replace(label_replace((avg_over_time(SYNTRAF_LATENCY_OWD_FWD_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) and avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) <= 10), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"))))), \"__name__\"), \"SERVER\", \"CLIENT\")",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "SERVER",
+            "rowField": "CLIENT",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "decimals": 1,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 50
+              },
+              {
+                "color": "orange",
+                "value": 100
+              },
+              {
+                "color": "red",
+                "value": 150
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "no data",
+                  "color": "red",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "—",
+                  "color": "transparent",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "-2": {
+                  "text": "NAT ↔ NAT",
+                  "color": "transparent",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "custom": {
+            "align": "center",
+            "minWidth": 70,
+            "cellOptions": {
+              "type": "color-background",
+              "mode": "basic"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CLIENT\\SERVER"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "De ↓  Vers →"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "unit",
+                "value": "string"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "De ↓  Vers →",
+            "desc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Latence aller simple par sens",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 37,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "avg by (CLIENT, SERVER) ((avg_over_time(SYNTRAF_LATENCY_OWD_REV_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) and avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) <= 10) or label_replace(label_replace(label_replace((avg_over_time(SYNTRAF_LATENCY_OWD_FWD_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) and avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) <= 10), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"))",
+          "legendFormat": "{{CLIENT}} → {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Variation par sens (vs minimum 1 h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "(avg by (CLIENT, SERVER) (avg_over_time(SYNTRAF_LATENCY_OWD_REV_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) or label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_OWD_FWD_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\"))) - min_over_time((avg by (CLIENT, SERVER) (avg_over_time(SYNTRAF_LATENCY_OWD_REV_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]) or label_replace(label_replace(label_replace(avg_over_time(SYNTRAF_LATENCY_OWD_FWD_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]), \"PEER\", \"$1\", \"CLIENT\", \"(.*)\"), \"CLIENT\", \"$1\", \"SERVER\", \"(.*)\"), \"SERVER\", \"$1\", \"PEER\", \"(.*)\")))[1h:1m])",
+          "legendFormat": "{{CLIENT}} → {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Marge d'erreur (±) par paire",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 47,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "max by (CLIENT, SERVER) (avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{MESH_GROUP=~\"$mesh_group\",CLIENT=~\"$client\",SERVER=~\"$server\"}[1m]))",
+          "legendFormat": "{{CLIENT}} → {{SERVER}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 203,
+      "type": "row",
+      "title": "Rafales de pertes · 15 min",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
       "title": "Ratio de rafale",
       "description": "Sur les 15 dernières minutes, à la seconde (iperf3 ne donne pas le détail par paquet). Une rafale est une suite de secondes à au moins 10 % de pertes. Ratio de rafale : 1 = ces mauvaises secondes tombent au hasard, plus de 1 = elles se regroupent (bien plus gênant pour la voix). 0 : aucune rafale. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
       "datasource": {
@@ -876,7 +1213,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 37,
+        "y": 57,
         "w": 12,
         "h": 10
       },
@@ -1029,7 +1366,7 @@
       }
     },
     {
-      "id": 7,
+      "id": 11,
       "type": "table",
       "title": "Plus longue rafale",
       "description": "Sur les 15 dernières minutes, à la seconde (iperf3 ne donne pas le détail par paquet). Une rafale est une suite de secondes à au moins 10 % de pertes. Ratio de rafale : 1 = ces mauvaises secondes tombent au hasard, plus de 1 = elles se regroupent (bien plus gênant pour la voix). 0 : aucune rafale. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -1039,7 +1376,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 37,
+        "y": 57,
         "w": 12,
         "h": 10
       },
@@ -1192,7 +1529,7 @@
       }
     },
     {
-      "id": 8,
+      "id": 12,
       "type": "table",
       "title": "Pertes en secondes lourdes (≥ 20 %)",
       "description": "Sur les 15 dernières minutes, à la seconde (iperf3 ne donne pas le détail par paquet). Une rafale est une suite de secondes à au moins 10 % de pertes. Ratio de rafale : 1 = ces mauvaises secondes tombent au hasard, plus de 1 = elles se regroupent (bien plus gênant pour la voix). 0 : aucune rafale. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -1202,7 +1539,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 47,
+        "y": 67,
         "w": 12,
         "h": 10
       },
@@ -1355,20 +1692,20 @@
       }
     },
     {
-      "id": 203,
+      "id": 204,
       "type": "row",
       "title": "Marquage DSCP",
       "collapsed": false,
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 57,
+        "y": 77,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 9,
+      "id": 13,
       "type": "table",
       "title": "DSCP conservé · 1 min",
       "description": "Par flux (émetteur en ligne, récepteur en colonne), vérifié sur l'écho de latence, qui porte le DSCP du mesh group : part des paquets arrivés avec ce DSCP, et la valeur reçue. Moins de 100 % : un équipement ou un opérateur réécrit le marquage, la priorité de service est perdue sur ce chemin. Chaque sens est vérifié seul (le réflecteur répond avec le DSCP voulu, pas celui reçu). Vide : sonde sous Windows ou version plus ancienne. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -1378,7 +1715,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 58,
+        "y": 78,
         "w": 12,
         "h": 10
       },
@@ -1531,7 +1868,7 @@
       }
     },
     {
-      "id": 10,
+      "id": 14,
       "type": "table",
       "title": "DSCP réécrit en",
       "description": "« intact » : chaque écho est arrivé avec le DSCP de son groupe. Une valeur (en rouge) : le DSCP devenu, sur ce sens du chemin, celui d'au moins un groupe ; le DSCP envoyé est dans le bandeau du haut (filtrer sur un groupe quand plusieurs relient la paire). « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -1541,7 +1878,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 58,
+        "y": 78,
         "w": 12,
         "h": 10
       },
@@ -1692,20 +2029,20 @@
       }
     },
     {
-      "id": 204,
+      "id": 205,
       "type": "row",
       "title": "Ordre des paquets",
       "collapsed": false,
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 68,
+        "y": 88,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 11,
+      "id": 15,
       "type": "table",
       "title": "Hors d'ordre UDP · 1 min",
       "description": "Par flux (émetteur en ligne, récepteur en colonne), sur le flux UDP mesuré par iperf3 : part des paquets arrivés après un paquet envoyé plus tard, ou dupliqués (iperf3 compte aussi un paquet reçu deux fois), moyenne sur 1 min ; pire des mesh groups de la paire. Publié à chaque intervalle par iperf3v 3.22.1-v4 ou plus récent ; case vide : binaire iperf3 plus ancien sur la sonde qui reçoit. Les matrices Réordonnés et Dupliqués (écho) séparent les deux, sur 10 échos espacés de 20 ms. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -1715,7 +2052,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 69,
+        "y": 89,
         "w": 12,
         "h": 10
       },
@@ -1868,7 +2205,7 @@
       }
     },
     {
-      "id": 12,
+      "id": 16,
       "type": "table",
       "title": "Réordonnés (écho) · 1 min",
       "description": "Par flux (émetteur en ligne, récepteur en colonne), mesuré par l'écho de latence : 10 paquets espacés de 20 ms comme la voix, avec le DSCP du mesh group. Réordonné : arrivé après un paquet envoyé plus tard (RFC 4737). Dupliqué : reçu deux fois. Pour le flux UDP mesuré lui-même, voir la matrice Hors d'ordre UDP. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -1878,7 +2215,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 69,
+        "y": 89,
         "w": 12,
         "h": 10
       },
@@ -2031,7 +2368,7 @@
       }
     },
     {
-      "id": 13,
+      "id": 17,
       "type": "table",
       "title": "Dupliqués · 15 min",
       "description": "Par flux (émetteur en ligne, récepteur en colonne), mesuré par l'écho de latence : 10 paquets espacés de 20 ms comme la voix, avec le DSCP du mesh group. Réordonné : arrivé après un paquet envoyé plus tard (RFC 4737). Dupliqué : reçu deux fois. Pour le flux UDP mesuré lui-même, voir la matrice Hors d'ordre UDP. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -2041,7 +2378,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 79,
+        "y": 99,
         "w": 12,
         "h": 10
       },
@@ -2194,20 +2531,20 @@
       }
     },
     {
-      "id": 205,
+      "id": 206,
       "type": "row",
       "title": "MTU du chemin",
       "collapsed": false,
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 89,
+        "y": 109,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 14,
+      "id": 18,
       "type": "table",
       "title": "MTU du chemin · 30 min",
       "description": "Par sens (émetteur en ligne, récepteur en colonne) : plus grand paquet IP qui traverse le chemin sans être fragmenté, sondé toutes les 10 min par l'écho (bit « ne pas fragmenter », 576 à 1500 octets). Vert : 1500 ; orange : moins (tunnel, PPPoE, VPN sur le chemin) ; rouge : moins de 1280. Une alerte signale une baisse, et une autre les flux fragmentés quand la MTU est plus petite que les paquets du mesh group (PACKET_SIZE + 28). Sens retour d'une paire NAT : mesuré par les réponses, il ne peut pas dépasser l'aller ; quand il l'atteint, la valeur est une borne basse (la vraie MTU peut être plus grande ; la carte en direct l'affiche avec « ≥ », cette matrice ne le peut pas). Pire des mesh groups de la paire. Vide : sonde plus ancienne, ou écho désactivé. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -2217,7 +2554,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 90,
+        "y": 110,
         "w": 12,
         "h": 10
       },
@@ -2366,7 +2703,7 @@
       }
     },
     {
-      "id": 15,
+      "id": 19,
       "type": "timeseries",
       "title": "MTU du chemin par sens",
       "datasource": {
@@ -2375,7 +2712,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 90,
+        "y": 110,
         "w": 12,
         "h": 9
       },

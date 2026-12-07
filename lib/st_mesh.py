@@ -109,10 +109,15 @@ def client_rcv(ssl_conn):
 #################################################################################
 ###  SOCKET SENDALL
 #################################################################################
-def sock_send(sckt, payload, command):
+def sock_send(sckt, payload, command, clock_t2=None):
+    """clock_t2 (serveur, réponse à AWAITING_COMMAND) : joint les instants de réception (T2) et de réponse (T3, lu
+    juste avant la sérialisation) et l'époque du serveur, dont la sonde tire son horloge SYNTRAF (lib/st_clock.py)."""
     try:
-        encoded_payload = json.dumps({'COMMAND': command, 'PAYLOAD': payload}, ensure_ascii=False, default=str).encode(
-            "utf-8")
+        message = {'COMMAND': command, 'PAYLOAD': payload}
+        if clock_t2 is not None:
+            from lib import st_clock
+            message['CLOCK'] = {"T2": clock_t2, "T3": st_clock.server_now(), "EPOCH": st_clock.SERVER_EPOCH}
+        encoded_payload = json.dumps(message, ensure_ascii=False, default=str).encode("utf-8")
         data_size = struct.pack(">l", len(encoded_payload))
 
         # Une seule écriture : en deux, Nagle retient la seconde jusqu'à l'accusé différé du pair (~40 ms par échange)
@@ -997,14 +1002,18 @@ def client_awaiting_command(ssl_conn):
         #client_log.debug(f"BEFORE ASKING FOR COMMAND TO THE SERVER")
         # Horodaté : le serveur en tire l'écart de notre horloge (lib/st_clock.py)
         from lib import st_clock
-        t1 = time.time()
+        t1, m1 = time.time(), time.monotonic()
         sock_send(ssl_conn, st_clock.CLIENT.request(t1), "AWAITING_COMMAND")
         #client_log.debug(f"AFTER ASKING FOR COMMAND TO THE SERVER")
 
         # Receiving the answer
         #client_log.debug(f"BEFORE RECEIVING COMMAND OR NOP FROM THE SERVER")
         received_data = client_rcv(ssl_conn)
+        m4 = time.monotonic()
         st_clock.CLIENT.replied(t1, time.time())
+        clock = received_data.get('CLOCK') if isinstance(received_data, dict) else None
+        if isinstance(clock, dict):  # serveur récent : instants de sa référence (horloge SYNTRAF, lib/st_clock.py)
+            st_clock.SYNC.add(m1, clock.get('T2'), clock.get('T3'), m4, clock.get('EPOCH'))
         #client_log.debug(f"AFTER RECEIVING COMMAND OR NOP FROM THE SERVER")
     except Exception as exc:
         raise exc
@@ -1798,13 +1807,19 @@ def server_save_logs(_config, client_uid, received_data):
         server_log.error(f"server_save_logs:{type(exc).__name__}:{exc}")
 
 
-def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, sckt, generated=None, _config=None):
+def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, sckt, generated=None, _config=None,
+                             clock_t2=None):
     """
     Read a dictionary of pending command and send them to the client
     :param client_uid: The uid of the client we are serving
     :param dict_of_commands_for_network_clients: A dictionary of all the pending command. It's organized by client_uid and each command are a sub dictionnary that contain mandatorily the key "ACTION"
     :param sckt: The current socket connected to the client
     """
+    def send(payload, command):  # instants du serveur joints à chaque réponse (horloge SYNTRAF des sondes)
+        if clock_t2 is None:
+            return sock_send(sckt, payload, command)
+        return sock_send(sckt, payload, command, clock_t2=clock_t2)
+
     # The client reads exactly one answer per AWAITING_COMMAND: hand out at most one action, the oldest.
     # The others stay queued for the next polls.
     sent_an_action = False
@@ -1812,37 +1827,37 @@ def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, s
     if action is not None:
         server_log.info(f"SENDING THE ACTION '{action['ACTION']}' TO THE CLIENT {client_uid}")  # jamais le contenu (jeton)
         if action['ACTION'] == "RECONNECT_CLIENT":
-            sock_send(sckt, "", "RECONNECT_CLIENT")
+            send("", "RECONNECT_CLIENT")
             sent_an_action = True
         elif action['ACTION'] == "RESTART_CLIENT":
-            sock_send(sckt, "", "RESTART_CLIENT")
+            send("", "RESTART_CLIENT")
             sent_an_action = True
         elif action['ACTION'] == "UPDATE":
             update = {k: action[k] for k in ("RELEASE", "SHA256", "SIZE", "FORCE") if k in action}
             update["SIGNATURE"] = server_sign_release(None, update)
             if action.get("IPERF3V"):  # bundle iperf3v de la plateforme de la sonde, déjà signé (ignoré si ancienne)
                 update["IPERF3V"] = action["IPERF3V"]
-            sock_send(sckt, update, "UPDATE")
+            send(update, "UPDATE")
             sent_an_action = True
         elif action['ACTION'] == "SET_TOKEN":
-            sock_send(sckt, {"TOKEN": action['TOKEN']}, "SET_TOKEN")
+            send({"TOKEN": action['TOKEN']}, "SET_TOKEN")
             sent_an_action = True
         elif action['ACTION'] == "SET_UID":
-            sock_send(sckt, {"UID": action['UID']}, "SET_UID")
+            send({"UID": action['UID']}, "SET_UID")
             sent_an_action = True
         elif action['ACTION'] == "TCP_TEST":  # test TCP planifié (lib/st_tcp_tests.py)
-            sock_send(sckt, {k: v for k, v in action.items() if k != "ACTION"}, "TCP_TEST")
+            send({k: v for k, v in action.items() if k != "ACTION"}, "TCP_TEST")
             sent_an_action = True
         elif action['ACTION'] == "NEWCONFIG":  # flux changés : la configuration du moment, sans reconnexion
             sent_an_action = generated is not None and _config is not None and                 send_config(generated, client_uid, sckt, _config)
         elif action['ACTION'] == "PATH_TRACE":  # trace du chemin vers une autre sonde (lib/st_paths.py)
-            sock_send(sckt, {k: v for k, v in action.items() if k != "ACTION"}, "PATH_TRACE")
+            send({k: v for k, v in action.items() if k != "ACTION"}, "PATH_TRACE")
             sent_an_action = True
         elif action['ACTION'] in ("REACH_LISTEN", "REACH_CHECK"):  # test d'accessibilité (lib/st_reach.py)
-            sock_send(sckt, {k: v for k, v in action.items() if k != "ACTION"}, action['ACTION'])
+            send({k: v for k, v in action.items() if k != "ACTION"}, action['ACTION'])
             sent_an_action = True
         elif action['ACTION'] == "UPDATED_CONFIG" and action.get('ELEMENT') == "CLIENT_IP":
-            sock_send(sckt, action, "DIFFCONFIG")
+            send(action, "DIFFCONFIG")
             sent_an_action = True
         else:
             server_log.warning(f"CONTEXT: {client_uid} - UNKNOWN ACTION DROPPED: {guard.clean(action.get('ACTION'))}")
@@ -1850,7 +1865,7 @@ def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, s
     # The client is waiting for a command, if we don't have any, we should send a NOP to unblock it.
     if not sent_an_action:
         server_log.debug(f"CONTEXT: {client_uid} - SENDING A NOP")
-        sock_send(sckt, "", "NOP")
+        send("", "NOP")
         server_log.debug(f"CONTEXT: {client_uid} - NOP SENT")
 
 
@@ -1866,6 +1881,7 @@ def server_track_clock(obj_client, payload, t2):
     try:
         from lib import st_clock
         st_clock.tracker(obj_client).exchange(payload, t2, time.time())
+        st_clock.keep_sync_state(obj_client, payload)
         est = st_clock.estimate_of(obj_client)
         if est is not None:
             obj_client.clock_skew_in_seconds = est["offset_ms"] / 1000.0
@@ -2064,8 +2080,10 @@ class Handler(StreamRequestHandler):
 
                     elif received_data['COMMAND'] == "AWAITING_COMMAND":
                         t2 = time.time()
+                        from lib import st_clock
                         server_awaiting_commands(obj.client_uid, dict_of_commands_for_network_clients,
-                                                 sckt, _dict_by_node_generated_config, _config)
+                                                 sckt, _dict_by_node_generated_config, _config,
+                                                 clock_t2=st_clock.server_now())
                         server_track_clock(obj, received_data.get('PAYLOAD'), t2)
 
                     elif received_data['COMMAND'] == "GET_RELEASE_CHUNK":

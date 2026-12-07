@@ -84,9 +84,8 @@ v1.1 - See further aka LENS (finish what is started)
  [X] Remote updates deliver iperf3v too (bundle per platform, in the folder of each release, catch-up at connection)
  [X] iperf3v 3.22.1-v5: two ESnet fixes from after 3.22.1 (RSA token that fails to decrypt, unterminated cookie)
  [X] Path MTU discovery, alert when it drops (echo with DF, both directions; drop and fragmentation alerts)
- [~] One-way latency: probes keep a SYNTRAF clock synchronized on the server, the echo timestamps with it
-     (done when: each direction is in Grafana and on the live map with its error bound, and the MOS uses the latency
-     of its own direction instead of half the round trip)
+ [X] One-way latency: probes keep a SYNTRAF clock synchronized on the server, the echo timestamps with it;
+     each direction with its error bound in Grafana and on the live map, alerts, MOS from its own direction
 
 v1.2 - Find the cause aka STETHOSCOPE
  [X] Detect a probe that answers by another interface: the reachability test sees UDP received by the probe whose

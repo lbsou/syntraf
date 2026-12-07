@@ -116,3 +116,10 @@ def test_untrusted_text_cannot_forge_log_lines():
     forged = "X\n 2026-11-22 10:00:00+0000 - CRITICAL - st_mesh (a,1) - fake"
     cleaned = guard.clean(forged)
     assert "\n" not in cleaned and len(guard.clean("A" * 500)) <= guard.CLEAN_MAX + 1
+
+
+def test_the_one_way_delay_fields_of_a_latency_point_are_kept():
+    p = {"measurement": "SYNTRAF_LATENCY", "tags": {"MESH_GROUP": "G", "CLIENT": "NODE_C", "SERVER": "NODE_B"},
+         "fields": {"RTT_MS": 10.0, "OWD_FWD_MS": 7.0, "OWD_REV_MS": 3.0, "OWD_ERR_MS": 0.4, "OWD_RELIABLE": 1}}
+    kept, dropped = guard.authorized_points([p], "NODE_B")
+    assert dropped == 0 and kept[0]["fields"]["OWD_FWD_MS"] == 7.0

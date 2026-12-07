@@ -43,3 +43,6 @@ client_status.txt
 real_thread_status.txt
 thread_status.txt
 threads.txt
+
+# Données locales du contrôleur de quotas (QA/scripts/quota_governor.py)
+QA/.usage/

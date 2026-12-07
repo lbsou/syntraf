@@ -424,3 +424,51 @@ def test_the_ppoe_drop_alerts_and_a_few_bytes_do_not():
         book = bl.AlertBook()
         run(PmtuVm(value), book)
         assert len([a for a in book.open() if a["METRIC"] == "mtu"]) == alerts, value
+
+
+# --------------------------------------------------- latence aller simple : alertes par sens (tâche 4)
+
+def test_each_one_way_direction_has_its_baseline_alert():
+    fwd, rev = bl.METRICS["owd_fwd"], bl.METRICS["owd_rev"]
+    assert (fwd.metric, rev.metric) == ("SYNTRAF_LATENCY_OWD_FWD_MS", "SYNTRAF_LATENCY_OWD_REV_MS")
+    for spec in (fwd, rev):
+        assert (spec.worse, spec.abs_margin, spec.rel_margin, spec.keys, spec.window) == \
+            ("up", 10.0, 0.25, "MESH_GROUP,CLIENT,SERVER", "5m")
+    # l'aller va de la sonde qui mesure (SERVER) vers son pair (CLIENT) ; le retour, l'inverse
+    assert bl.FLOW_LABELS["owd_fwd"] == ("SERVER", "CLIENT")
+    assert bl.FLOW_LABELS.get("owd_rev", ("CLIENT", "SERVER")) == ("CLIENT", "SERVER")
+
+
+def test_the_one_way_alerts_follow_the_round_trip_margin_setting():
+    s = bl.Settings.from_config({"GLOBAL": {"BASELINE_MARGIN_RTT": "25"}})
+    assert s.margin("owd_fwd") == 25 and s.margin("owd_rev") == 25
+    assert bl.Settings.from_config({}).margin("owd_fwd") == 10.0
+
+
+# --------------------------------------------------- relecture opus : alertes d'un sens gardées par la marge
+
+class _CaptureVm:
+    def __init__(self):
+        self.queries = []
+
+    def query(self, q, **kw):
+        self.queries.append(q)
+        return []
+
+    def query_range(self, q, *a, **kw):
+        self.queries.append(q)
+        return []
+
+
+def test_one_way_alerts_ignore_the_points_whose_margin_exceeds_the_alert_margin():
+    vm = _CaptureVm()
+    for name in ("owd_fwd", "owd_rev"):
+        bl.history(vm, bl.METRICS[name], 1_800_000_000)
+        bl.current(vm, bl.METRICS[name])
+    assert len(vm.queries) == 4
+    for q in vm.queries:
+        assert "and SYNTRAF_LATENCY_OWD_ERR_MS <= 10" in q, q
+    vm = _CaptureVm()
+    bl.history(vm, bl.METRICS["rtt"], 1_800_000_000)
+    bl.current(vm, bl.METRICS["rtt"])
+    assert not any("OWD_ERR" in q for q in vm.queries)   # le RTT ne change pas

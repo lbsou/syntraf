@@ -58,9 +58,20 @@ const BADGES = {
     UP_TO_DATE: ["bg-success", "up to date"], OUTDATED: ["bg-warning text-dark", "outdated"],
     SWITCHING: ["bg-info text-dark", "installed, switching…"], FAILED: ["bg-danger", "failed"],
     ROLLED_BACK: ["bg-danger", "rolled back"], OFFLINE: ["bg-secondary", "offline"],
-    NOT_SUPPORTED: ["bg-secondary", "not supported"],
+    NOT_SUPPORTED: ["bg-secondary", "not supported"], QUEUED: ["bg-info text-dark", "queued"],
 };
 const UPDATABLE = ["OUTDATED", "FAILED", "ROLLED_BACK"];
+// Hors ligne mais release connue (déjà vue depuis le démarrage du serveur) : la demande lui est remise à sa reconnexion
+let releases = {};
+const updatable = u => UPDATABLE.includes(stages[u]) || (["OFFLINE", "QUEUED"].includes(stages[u]) && !!releases[u]);
+// Compte rendu d'une demande : envoyées, en attente de reconnexion, ignorées
+function sentToast(data) {
+    const skipped = Object.entries(data.skipped).map(([u, why]) => `${u}: ${why}`);
+    st.toast(`Update sent to ${data.queued.length} client(s).`
+             + (data.deferred.length ? ` Sent when they reconnect: ${data.deferred.join(", ")}.` : "")
+             + (skipped.length ? ` Skipped: ${skipped.join("; ")}.` : ""),
+             skipped.length ? "warning" : "success");
+}
 // Pourquoi un client coché ne sera pas mis à jour (même texte que l'état affiché)
 function reason(uid) {
     const stage = stages[uid];
@@ -145,6 +156,7 @@ async function load() {
             <td><span class="badge ${cls}">${label}</span></td><td class="small text-white-50">${st.esc(c.detail)}</td></tr>`;
     }).join("") || '<tr><td colspan="7" class="st-empty"><i class="fas fa-network-wired"></i>No client declared.</td></tr>';
     stages = Object.fromEntries(r.data.clients.map(c => [c.uid, c.stage]));
+    releases = Object.fromEntries(r.data.clients.map(c => [c.uid, c.release]));
     syncSelection();
 }
 
@@ -175,7 +187,7 @@ el("select_all").addEventListener("change", () => {
 });
 el("select_outdated").addEventListener("click", () => {
     el("rows").querySelectorAll("input[data-uid]").forEach(b => {
-        b.checked = UPDATABLE.includes(stages[b.dataset.uid]);
+        b.checked = updatable(b.dataset.uid);
         b.checked ? selected.add(b.dataset.uid) : selected.delete(b.dataset.uid);
     });
     syncSelection();
@@ -188,14 +200,12 @@ el("groups").addEventListener("click", async e => {
     if (!await st.confirm({title: `Update deployment group “${group}”?`, body: `Its connected clients that are not up to date download this server's release, install it and restart. Their measurements stop for a few seconds.`, confirmText: "Update"})) return;
     const r = await st.api("POST", "/api/v1/updates", {GROUPS: [group], FORCE: el("force").checked});
     if (!r.ok) { st.toast(r.error.message, "danger"); return; }
-    const skipped = Object.entries(r.data.skipped).map(([u, why]) => `${u}: ${why}`);
-    st.toast(`Update sent to ${r.data.queued.length} client(s).` + (skipped.length ? ` Skipped: ${skipped.join("; ")}.` : ""),
-             skipped.length ? "warning" : "success");
+    sentToast(r.data);
     load();
 });
 el("update").addEventListener("click", async () => {
     const clients = [...selected];
-    const ready = clients.filter(u => UPDATABLE.includes(stages[u]) && (stages[u] !== "ROLLED_BACK" || el("force").checked));
+    const ready = clients.filter(u => updatable(u) && (stages[u] !== "ROLLED_BACK" || el("force").checked));
     const left = clients.filter(u => !ready.includes(u));
     if (!ready.length) {
         st.toast(`None of the selected clients can be updated now: ${left.map(u => `${u} (${reason(u)})`).join(", ")}.`, "warning");
@@ -206,9 +216,7 @@ el("update").addEventListener("click", async () => {
     if (!await st.confirm({title: `Update ${ready.length} client(s)?`, body, confirmText: "Update"})) return;
     const r = await st.api("POST", "/api/v1/updates", {CLIENTS: ready, FORCE: el("force").checked});
     if (!r.ok) { st.toast(r.error.message, "danger"); return; }
-    const skipped = Object.entries(r.data.skipped).map(([u, why]) => `${u}: ${why}`);
-    st.toast(`Update sent to ${r.data.queued.length} client(s).` + (skipped.length ? ` Skipped: ${skipped.join("; ")}.` : ""),
-             skipped.length ? "warning" : "success");
+    sentToast(r.data);
     selected.clear();
     load();
 });

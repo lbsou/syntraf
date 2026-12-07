@@ -43,6 +43,17 @@ DSCP_MARK = 0xD5
 # Test d'accessibilité (lib/st_reach.py) : un paquet portant, à cet endroit du bourrage, le jeton d'un test en cours
 # est admis quelle que soit sa source, jusqu'à la fin du test
 NONCE_OFFSET, NONCE_LEN = 16, 16
+# Latence aller simple (lib/st_clock.py, horloge SYNTRAF) : un émetteur synchronisé l'annonce dans son bourrage, avec
+# la borne d'erreur de son horloge (µs) ; un réflecteur synchronisé horodate alors réception et renvoi à son horloge
+# SYNTRAF et rapporte sa propre borne. Positions libres : DSCP 14-15, jeton 16-31, MTU 34-35 (requête) et 41-42, 44-45
+# (réponse). Sans repère des deux côtés : pas de latence d'un sens, le RTT seul.
+# (repère, borne en µs, étiquette de l'époque du serveur) : deux horloges de deux époques ne se comparent pas
+_CLOCK_FIELD = struct.Struct("!BII")
+CLOCK_MARK = 0xC7
+CLOCK_REQUEST_AT = 36
+CLOCK_REPLY_AT = 46
+OWD_RELIABLE_FLOOR_MS = 1.0                    # marge jugée sûre quelle que soit la latence
+OWD_RELIABLE_SHARE = 0.10                      # ou au plus 10 % du plus petit des deux sens
 _TEST_NONCES = {}
 _TEST_LOCK = threading.Lock()
 
@@ -72,13 +83,31 @@ def from_ntp(v):
     return (v >> 32) - NTP_OFFSET + (v & 0xFFFFFFFF) / (1 << 32)
 
 
-def sender_packet(seq, t, dscp=None, nonce=None):
+def _put_clock(pkt, at, bound_ms, epoch):
+    """Repère d'horloge SYNTRAF à la position at, s'il tient dans pkt (bytes) ; sinon pkt inchangé."""
+    if bound_ms is None or epoch is None or len(pkt) < at + _CLOCK_FIELD.size:
+        return pkt
+    out = bytearray(pkt)
+    _CLOCK_FIELD.pack_into(out, at, CLOCK_MARK, min(max(int(round(float(bound_ms) * 1000)), 0), 0xFFFFFFFF),
+                           int(epoch) & 0xFFFFFFFF)
+    return bytes(out)
+
+
+def _get_clock(pkt, at):
+    """(borne en ms, étiquette d'époque) du repère d'horloge à la position at, ou (None, None) sans repère."""
+    if len(pkt) < at + _CLOCK_FIELD.size:
+        return None, None
+    mark, bound_us, epoch = _CLOCK_FIELD.unpack_from(pkt, at)
+    return (bound_us / 1000.0, epoch) if mark == CLOCK_MARK else (None, None)
+
+
+def sender_packet(seq, t, dscp=None, nonce=None, clock_bound_ms=None, clock_epoch=None):
     head = _SENDER.pack(seq & 0xFFFFFFFF, to_ntp(t), ERROR_ESTIMATE)
     if dscp is not None:
         head += _DSCP_FIELD.pack(DSCP_MARK, int(dscp) & 0x3F)
     if nonce is not None:  # test d'accessibilité (lib/st_reach.py) : jeton dans le bourrage
         head = head.ljust(NONCE_OFFSET, b"\0") + bytes(nonce)
-    return head.ljust(PACKET_SIZE, b"\0")
+    return _put_clock(head.ljust(PACKET_SIZE, b"\0"), CLOCK_REQUEST_AT, clock_bound_ms, clock_epoch)
 
 
 def parse_sender(pkt):
@@ -87,10 +116,11 @@ def parse_sender(pkt):
     if len(pkt) >= _SENDER.size + _DSCP_FIELD.size:
         mark, value = _DSCP_FIELD.unpack_from(pkt, _SENDER.size)
         dscp = value & 0x3F if mark == DSCP_MARK else None
-    return {"seq": seq, "ts": from_ntp(ts), "error": err, "dscp": dscp}
+    bound, epoch = _get_clock(pkt, CLOCK_REQUEST_AT)
+    return {"seq": seq, "ts": from_ntp(ts), "error": err, "dscp": dscp, "clock_bound_ms": bound, "clock_epoch": epoch}
 
 
-def reflect(pkt, received, sent, seq, ttl=255, received_tos=None):
+def reflect(pkt, received, sent, seq, ttl=255, received_tos=None, clock_bound_ms=None, clock_epoch=None):
     from lib import st_pmtu
     s = parse_sender(pkt)
     body = _REPLY.pack(seq & 0xFFFFFFFF, to_ntp(sent), ERROR_ESTIMATE, 0, to_ntp(received), s["seq"],
@@ -101,8 +131,9 @@ def reflect(pkt, received, sent, seq, ttl=255, received_tos=None):
         # MTU du sens retour (lib/st_pmtu.py) : réponse de la taille exacte de la requête, jamais plus
         full = bytearray(body.ljust(len(pkt), b"\0"))
         st_pmtu.mark_full_reply(full)
-        return bytes(full)
-    return body.ljust(min(len(pkt), PACKET_SIZE), b"\0")  # jamais plus grande que la requête (voir acceptable())
+        return _put_clock(bytes(full), CLOCK_REPLY_AT, clock_bound_ms, clock_epoch)
+    # jamais plus grande que la requête (voir acceptable()) ; le repère d'horloge seulement s'il y tient
+    return _put_clock(body.ljust(min(len(pkt), PACKET_SIZE), b"\0"), CLOCK_REPLY_AT, clock_bound_ms, clock_epoch)
 
 
 def reply_tos(sender, received_tos):
@@ -119,8 +150,9 @@ def parse_reply(pkt):
     if len(pkt) >= _REPLY.size + _DSCP_FIELD.size:
         tos, mark = _DSCP_FIELD.unpack_from(pkt, _REPLY.size)
         received_dscp = tos >> 2 if mark == DSCP_MARK else None
+    bound, epoch = _get_clock(pkt, CLOCK_REPLY_AT)
     return {"seq": seq, "sent": from_ntp(sent), "received": from_ntp(received), "sender_seq": sseq,
-            "sender_ts": from_ntp(sts), "received_dscp": received_dscp}
+            "sender_ts": from_ntp(sts), "received_dscp": received_dscp, "clock_bound_ms": bound, "clock_epoch": epoch}
 
 
 def dscp_stats(sent, forward, reverse):
@@ -147,6 +179,21 @@ def stats(sent, rtts):
         return {"LOSS_PCT": 100.0}
     return {"RTT_MS": round(sum(rtts) / len(rtts), 2), "RTT_MIN_MS": round(min(rtts), 2),
             "RTT_MAX_MS": round(max(rtts), 2), "LOSS_PCT": loss}
+
+
+def owd_stats(samples):
+    """Latence de chaque sens sur un intervalle. samples : [(aller ms, retour ms, erreur ms)] des échos horodatés aux
+    deux horloges SYNTRAF. Aller : de la sonde qui mesure (SERVER) vers son pair (CLIENT) ; retour : l'inverse. Une
+    valeur négative reste telle quelle (l'erreur d'horloge la dépasse ; aller + retour = RTT)."""
+    if not samples:
+        return {}
+    fwd, rev, err = [s[0] for s in samples], [s[1] for s in samples], max(s[2] for s in samples)
+    mf, mr = sum(fwd) / len(fwd), sum(rev) / len(rev)
+    # plus négatif que la marge : impossible physiquement, les deux horloges ne sont pas comparables
+    reliable = min(mf, mr) >= -err and err <= max(OWD_RELIABLE_FLOOR_MS, OWD_RELIABLE_SHARE * min(mf, mr))
+    return {"OWD_FWD_MS": round(mf, 3), "OWD_FWD_MIN_MS": round(min(fwd), 3), "OWD_FWD_MAX_MS": round(max(fwd), 3),
+            "OWD_REV_MS": round(mr, 3), "OWD_REV_MIN_MS": round(min(rev), 3), "OWD_REV_MAX_MS": round(max(rev), 3),
+            "OWD_ERR_MS": round(err, 3), "OWD_RELIABLE": 1 if reliable else 0}
 
 
 def order_stats(replies, sent):
@@ -225,8 +272,11 @@ def _tos_socket(dscp):
     return s
 
 
-def measure_once(target, port, count=COUNT, timeout=TIMEOUT_S):
-    """Un intervalle de mesure : count échos espacés sur l'intervalle, puis attente des réponses en retard."""
+def measure_once(target, port, count=COUNT, timeout=TIMEOUT_S, clock=None):
+    """Un intervalle de mesure : count échos espacés sur l'intervalle, puis attente des réponses en retard.
+    clock : horloge SYNTRAF (lib/st_clock.py ; celle de la sonde par défaut) pour la latence de chaque sens."""
+    from lib import st_clock
+    clock = clock if clock is not None else st_clock.SYNC
     s = _tos_socket(target["dscp"])
     recv_tos = hasattr(socket, "IP_RECVTOS") and hasattr(s, "recvmsg")  # DSCP du retour (pas sous Windows)
     if recv_tos:
@@ -235,6 +285,7 @@ def measure_once(target, port, count=COUNT, timeout=TIMEOUT_S):
         except OSError:
             recv_tos = False
     sent_at, rtts, replies, reverse = {}, [], [], []
+    owd = (clock, {}, [])  # (horloge, {numéro: (T1, borne, époque)}, [(aller, retour, erreur)])
     try:  # socket connectée : le système écarte tout paquet venu d'ailleurs que du réflecteur (réponses forgées)
         s.connect((target["address"], int(port)))
     except OSError:  # adresse injoignable ou introuvable : tout est perdu, comme un envoi raté
@@ -242,7 +293,7 @@ def measure_once(target, port, count=COUNT, timeout=TIMEOUT_S):
         return stats(count, [])
 
     def collect(until):
-        _collect(s, sent_at, rtts, until, replies, reverse if recv_tos else None)
+        _collect(s, sent_at, rtts, until, replies, reverse if recv_tos else None, owd)
     spacing = min(TRAIN_SPACING_S, max(float(target["interval"]) / count, 0.005))
     try:
         s.setblocking(False)
@@ -251,8 +302,12 @@ def measure_once(target, port, count=COUNT, timeout=TIMEOUT_S):
         for i in range(count):
             n = (seq + i) & 0xFFFFFFFF
             sent_at[n] = time.monotonic()
+            t1, bound, epoch = clock.read(sent_at[n]) or (None, None, None)
+            if t1 is not None:
+                owd[1][n] = (t1, bound, epoch)
             try:
-                s.send(sender_packet(n, time.time(), target["dscp"]))
+                s.send(sender_packet(n, time.time() if t1 is None else t1, target["dscp"], clock_bound_ms=bound,
+                                     clock_epoch=epoch))
             except OSError:
                 pass
             collect(time.monotonic() + spacing)
@@ -267,6 +322,7 @@ def measure_once(target, port, count=COUNT, timeout=TIMEOUT_S):
         fields.update(order_stats(replies, count))
         forward = [r["received_dscp"] for r in replies if r["received_dscp"] is not None]
         fields.update(dscp_stats(target["dscp"], forward, reverse))
+    fields.update(owd_stats(owd[2]))
     return fields
 
 
@@ -398,7 +454,7 @@ def confirmed_pmtu(target, port, previous, stop=None):
     return out, inn, capped
 
 
-def _collect(s, sent_at, rtts, until, replies=None, reverse=None):
+def _collect(s, sent_at, rtts, until, replies=None, reverse=None, owd=None):
     import select
     while True:
         left = until - time.monotonic()
@@ -427,6 +483,15 @@ def _collect(s, sent_at, rtts, until, replies=None, reverse=None):
         start = sent_at.pop(r["sender_seq"], None)
         if start is not None:
             rtts.append(rtt_ms(start, now, r["received"], r["sent"]))
+        if owd is not None and r["clock_bound_ms"] is not None:  # les deux horloges SYNTRAF : chaque sens
+            clock, synced_sent, samples = owd
+            first = synced_sent.pop(r["sender_seq"], None)
+            # même époque du serveur à l'envoi, chez le réflecteur et à la réception
+            mine = clock.read(now) if first is not None else None
+            if mine is not None and r["clock_epoch"] == first[2] == mine[2]:
+                t1, bound, _ = first
+                t4 = mine[0]
+                samples.append(((r["received"] - t1) * 1000.0, (t4 - r["sent"]) * 1000.0, bound + r["clock_bound_ms"]))
 
 
 MAX_PACKET = 1500
@@ -516,6 +581,7 @@ class Reflector:
         self._sockets_lock = threading.Lock()
         self._stop = threading.Event()
         self._seq = 0
+        self.clock = None  # horloge SYNTRAF (lib/st_clock.py) ; None : celle de la sonde
         # le sondage de MTU (paquets plus longs que l'écho) a son propre seau : il ne fait jamais refuser un écho
         self._limiter = RateLimiter()
         self._probe_limiter = RateLimiter()
@@ -548,6 +614,10 @@ class Reflector:
     def start(self):
         self.thread.start()
         return self
+
+    def _clock(self):
+        from lib import st_clock
+        return self.clock if self.clock is not None else st_clock.SYNC
 
     def set_allowed(self, addresses):
         self._allowed = frozenset(addresses)
@@ -612,11 +682,12 @@ class Reflector:
                 tos = None
         except OSError:
             return  # Windows : ICMP « port injoignable » remonté en erreur sur la socket ; ou socket fermée
-        received = time.time()
+        received, received_mono = time.time(), time.monotonic()
         allowed = self._allowed
         if not acceptable(data) or (allowed is not None and addr[0] not in allowed and not test_admitted(data))                 or not (self._probe_limiter if len(data) > PACKET_SIZE else self._limiter).allow(addr[0]):
             return
-        out_tos = reply_tos(parse_sender(data), tos)
+        sender = parse_sender(data)
+        out_tos = reply_tos(sender, tos)
         if out_tos is not None and out_tos != tos_now.get(s):
             try:
                 s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, out_tos)
@@ -624,8 +695,16 @@ class Reflector:
             except OSError:
                 pass
         self._seq += 1
+        bound = None
+        mine = self._clock().read(received_mono) if sender["clock_bound_ms"] is not None else None
+        if mine is not None and sender["clock_epoch"] == mine[2]:  # horloge SYNTRAF des deux côtés, même époque
+            received, bound = mine[0], mine[1]
         try:
-            s.sendto(reflect(data, received, time.time(), self._seq, received_tos=tos), addr)
+            # horloge SYNTRAF : une seule lecture, le temps passé ici à la monotone (un changement d'époque entre
+            # deux lectures fausserait le RTT de ce paquet)
+            sent = received + (time.monotonic() - received_mono) if bound is not None else time.time()
+            extra = {} if bound is None else {"clock_bound_ms": bound, "clock_epoch": sender["clock_epoch"]}
+            s.sendto(reflect(data, received, sent, self._seq, received_tos=tos, **extra), addr)
         except OSError:
             pass
 

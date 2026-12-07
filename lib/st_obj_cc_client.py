@@ -53,6 +53,7 @@ class cc_client:
         from lib import st_clock
         est = st_clock.estimate_of(self) or {}
         j_dump['clock_offset_ms'], j_dump['clock_drift_ppm'] = est.get("offset_ms"), est.get("drift_ppm")
+        j_dump.update(st_clock.sync_state_of(self))  # horloge SYNTRAF de la sonde (latence aller simple)
         j_dump['syntraf_version'] = self._syntraf_version
 
         # Not connected client

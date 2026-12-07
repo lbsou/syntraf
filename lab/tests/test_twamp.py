@@ -543,3 +543,177 @@ def test_the_first_sweep_after_a_start_is_confirmed_when_low(monkeypatch):
     monkeypatch.setattr(tw.PMTU_SERVER_ACCEPTS, "is_set", lambda: True)
     tw.Manager._pmtu_loop(dict(PMTU_TARGET, bidir=True), 1, stop, {}, lambda q, p: None)
     assert seen == [(st_pmtu.MAX_IP, st_pmtu.MAX_IP)]
+
+
+# --------------------------------------------------- latence aller simple : écho à l'horloge SYNTRAF (tâche 3)
+
+def synced_clock(offset_s=0.0):
+    """Horloge SYNTRAF synchronisée à l'instant : écart offset_s, trajet nul (borne 0,05 ms)."""
+    from lib import st_clock
+    c = st_clock.SyntrafClock()
+    m = time.monotonic()
+    c.add(m, m + offset_s, m + offset_s, m, "e0")
+    return c
+
+
+def test_the_clock_field_roundtrips_in_the_request_and_the_reply():
+    pkt = tw.sender_packet(7, time.time(), 46, clock_bound_ms=0.321, clock_epoch=1)
+    assert tw.parse_sender(pkt)["clock_bound_ms"] == pytest.approx(0.321)
+    assert tw.parse_sender(tw.sender_packet(7, time.time(), 46))["clock_bound_ms"] is None
+    rep = tw.reflect(pkt, 10.0, 10.001, 3, clock_bound_ms=0.2, clock_epoch=1)
+    assert tw.parse_reply(rep)["clock_bound_ms"] == pytest.approx(0.2) and len(rep) <= len(pkt)
+    assert tw.parse_reply(tw.reflect(pkt, 10.0, 10.001, 3))["clock_bound_ms"] is None
+
+
+def test_the_reply_carries_the_clock_only_when_it_fits():
+    pkt = tw.sender_packet(7, time.time(), 46, clock_bound_ms=0.3, clock_epoch=1)[:41]   # requête minimale
+    rep = tw.reflect(pkt, 10.0, 10.001, 3, clock_bound_ms=0.2, clock_epoch=1)
+    assert len(rep) <= 41 and tw.parse_reply(rep)["clock_bound_ms"] is None
+
+
+def test_the_clock_field_does_not_collide_with_the_other_marks():
+    from lib import st_pmtu
+    fields = sorted([(14, 16), (tw.NONCE_OFFSET, tw.NONCE_OFFSET + tw.NONCE_LEN),
+                     (st_pmtu.REQUEST_MARK_AT, st_pmtu.REQUEST_MARK_AT + 2),
+                     (tw.CLOCK_REQUEST_AT, tw.CLOCK_REQUEST_AT + tw._CLOCK_FIELD.size)])
+    assert all(a[1] <= b[0] for a, b in zip(fields, fields[1:])) and fields[-1][1] <= tw.PACKET_SIZE
+    reply = sorted([(41, 43), (st_pmtu.REPLY_MARK_AT, st_pmtu.REPLY_MARK_AT + 2),
+                    (tw.CLOCK_REPLY_AT, tw.CLOCK_REPLY_AT + tw._CLOCK_FIELD.size)])
+    assert all(a[1] <= b[0] for a, b in zip(reply, reply[1:])) and reply[-1][1] <= tw.PACKET_SIZE
+
+
+def _owd_echo(sender_clock, reflector_clock, count=5):
+    reflector = tw.Reflector(0, host="127.0.0.1", allowed=None)
+    reflector.clock = reflector_clock
+    reflector.start()
+    try:
+        target = {"peer": "B", "me": "A", "address": "127.0.0.1", "dscp": 0, "mesh_group": "G", "interval": 0.5}
+        return tw.measure_once(target, reflector.port, count=count, clock=sender_clock)
+    finally:
+        reflector.stop()
+
+
+def test_one_way_delays_from_two_shifted_syntraf_clocks():
+    f = _owd_echo(synced_clock(0.0), synced_clock(0.004))   # horloge du réflecteur en avance de 4 ms
+    assert f["OWD_FWD_MS"] == pytest.approx(4.0, abs=1.0) and f["OWD_REV_MS"] == pytest.approx(-4.0, abs=1.0)
+    assert f["OWD_FWD_MS"] + f["OWD_REV_MS"] == pytest.approx(f["RTT_MS"], abs=0.5)   # la somme redonne le RTT
+    assert f["OWD_FWD_MIN_MS"] <= f["OWD_FWD_MS"] <= f["OWD_FWD_MAX_MS"]
+    # les deux horloges se disent justes à 0,05 ms mais diffèrent de 4 ms : un retour de -4 ms est impossible,
+    # donc non fiable (relecture opus n° 1)
+    assert f["OWD_ERR_MS"] == pytest.approx(0.1, abs=0.06) and f["OWD_RELIABLE"] == 0
+
+
+def test_no_one_way_when_the_reflector_clock_is_not_synced():
+    from lib import st_clock
+    f = _owd_echo(synced_clock(0.0), st_clock.SyntrafClock())
+    assert f["LOSS_PCT"] == 0 and "RTT_MS" in f and not any(k.startswith("OWD_") for k in f)
+
+
+def test_no_one_way_when_the_sender_clock_is_not_synced():
+    from lib import st_clock
+    f = _owd_echo(st_clock.SyntrafClock(), synced_clock(0.0))
+    assert f["LOSS_PCT"] == 0 and "RTT_MS" in f and not any(k.startswith("OWD_") for k in f)
+
+
+def test_the_reliable_flag_threshold():
+    assert tw.owd_stats([(3.0, 4.0, 0.9)])["OWD_RELIABLE"] == 1      # ≤ 1 ms
+    assert tw.owd_stats([(5.0, 6.0, 2.0)])["OWD_RELIABLE"] == 0      # > max(1, 0,5)
+    assert tw.owd_stats([(30.0, 40.0, 2.0)])["OWD_RELIABLE"] == 1    # ≤ 10 % de 30
+    assert tw.owd_stats([]) == {}
+
+
+def test_a_negative_one_way_delay_is_published_as_is():
+    f = tw.owd_stats([(-0.5, 1.5, 0.2), (-0.3, 1.3, 0.4)])
+    assert f["OWD_FWD_MS"] == pytest.approx(-0.4) and f["OWD_FWD_MIN_MS"] == -0.5 and f["OWD_ERR_MS"] == 0.4
+
+
+# --------------------------------------------------- relecture opus : époques différentes (n° 1)
+
+def synced_clock_epoch(offset_s, epoch):
+    from lib import st_clock
+    c = st_clock.SyntrafClock()
+    m = time.monotonic()
+    c.add(m, m + offset_s, m + offset_s, m, epoch)
+    return c
+
+
+def test_no_one_way_between_clocks_of_two_server_epochs():
+    # le serveur a redémarré : l'émetteur a la nouvelle référence, le réflecteur encore l'ancienne (50 ms plus loin)
+    f = _owd_echo(synced_clock_epoch(0.0, "new"), synced_clock_epoch(0.050, "old"))
+    assert f["LOSS_PCT"] == 0 and "RTT_MS" in f and not any(k.startswith("OWD_") for k in f)
+
+
+def test_the_marks_carry_the_epoch():
+    pkt = tw.sender_packet(7, time.time(), 46, clock_bound_ms=0.3, clock_epoch=0xABCDEF01)
+    assert tw.parse_sender(pkt)["clock_epoch"] == 0xABCDEF01
+    rep = tw.reflect(pkt, 10.0, 10.001, 3, clock_bound_ms=0.2, clock_epoch=0x12345678)
+    assert tw.parse_reply(rep)["clock_epoch"] == 0x12345678
+
+
+def test_a_direction_more_negative_than_the_margin_is_never_reliable():
+    assert tw.owd_stats([(50.3, -49.8, 0.106)])["OWD_RELIABLE"] == 0
+    assert tw.owd_stats([(0.4, -0.05, 0.106)])["OWD_RELIABLE"] == 1   # négatif, mais dans la marge
+
+
+def test_two_consistent_clocks_give_a_reliable_one_way_delay():
+    f = _owd_echo(synced_clock(0.0), synced_clock(0.0))
+    assert f["OWD_RELIABLE"] == 1 and f["OWD_FWD_MS"] > -f["OWD_ERR_MS"] and f["OWD_REV_MS"] > -f["OWD_ERR_MS"]
+
+
+class _JumpingClock:
+    """Horloge SYNTRAF de réflecteur dont chaque lecture avance de 10 s (changement d'époque entre deux lectures)."""
+
+    def __init__(self, tag):
+        self.tag, self.calls = tag, 0
+
+    def synced(self, mono=None):
+        return True
+
+    def epoch_tag(self):
+        return self.tag
+
+    def bound_ms(self, mono=None):
+        return 0.05
+
+    def now(self, mono=None):
+        self.calls += 1
+        return time.time() + 10.0 * self.calls
+
+    def read(self, mono=None):
+        return self.now(mono), self.bound_ms(mono), self.tag
+
+
+def test_the_reflector_time_inside_the_reflector_never_depends_on_two_clock_reads():
+    sender = synced_clock(0.0)
+    f = _owd_echo(sender, _JumpingClock(sender.epoch_tag()))
+    assert f["RTT_MIN_MS"] > 0   # sans la correction : renvoi - réception = 10 s, RTT ramené à 0
+
+
+class _RestartedBetweenReads:
+    """Horloge de réflecteur dont le serveur change d'époque juste après la vérification « synchronisée » : les
+    lectures séparées qui suivent n'ont plus d'heure (maintien) ; une lecture d'un seul tenant le voit."""
+
+    def __init__(self, tag):
+        self.tag = tag
+
+    def synced(self, mono=None):
+        return True
+
+    def epoch_tag(self):
+        return self.tag
+
+    def now(self, mono=None):
+        return None
+
+    def bound_ms(self, mono=None):
+        return None
+
+    def read(self, mono=None):
+        return None
+
+
+def test_an_epoch_change_between_two_clock_reads_never_stops_the_reflector():
+    """P4-3 : l'heure lue après le changement d'époque (None) faisait tomber le fil du réflecteur (TypeError)."""
+    sender = synced_clock(0.0)
+    f = _owd_echo(sender, _RestartedBetweenReads(sender.epoch_tag()))
+    assert f["LOSS_PCT"] == 0 and not any(k.startswith("OWD_") for k in f)

@@ -730,6 +730,11 @@ dropped messages and the last error; <em>Send a test message</em> checks the pat
   <li>The new version must reconnect and receive its configuration; otherwise the supervisor rolls back to the
     previous one (after 3 attempts or 10 minutes). A rolled-back release is not retried unless forced.</li>
   <li>Recommended: update one client first, then the others.</li>
+  <li>A client that is <strong>offline</strong> when you ask (typically restarting, for instance to take the iperf3v
+    the server just received) but already seen since the server started gets the request <em>queued</em>: it is sent
+    when the client reconnects (state <em>queued</em> on the Updates page, <code>deferred</code> in the answer of
+    <code>POST /api/v1/updates</code>). A client never seen since the server started stays skipped: wait for it to
+    connect, then ask again. A restart of the server forgets the queued requests.</li>
   <li><strong>iperf3v comes with the release</strong>. The server holds one iperf3v bundle per platform (Linux x86_64,
     Windows x86_64, macOS arm64): from its installation package (<code>app/iperf3v/</code>), or from the GitHub
     release it updated itself from (signed apart, <code>syntraf-iperf3v-&lt;version&gt;.json</code>). It offers each
@@ -814,7 +819,8 @@ neither can reach the other, so the pair is never measured (the server publishes
     E-model, simplified: R = 93.2 − Id − Ie,eff) for the codec of the mesh group's profile (<em>Voice codec for the
     MOS</em>: G.711 by default, G.729, Opus), computed by the server for every measurement
     (<code>SYNTRAF_RX_MOS</code>, <code>SYNTRAF_RX_R_FACTOR</code>); it counts loss, jitter (jitter buffer) and the
-    codec delay and the one-way latency (round trip / 2, see below). Green from 4.0, yellow from 3.6, orange from 3.1, red below. Loss
+    codec delay and the one-way latency (that of the flow's direction when it is reliable, otherwise round trip / 2,
+    see below). Green from 4.0, yellow from 3.6, orange from 3.1, red below. Loss
     bursts over the last 15 minutes, per second (iperf3 gives no per-packet detail): a burst is a run of seconds
     with at least 10 % loss; burst ratio 1 = such seconds fall at random, above 1 = they cluster (as G.113's BurstR);
     longest burst and share of the loss in heavy seconds (≥ 20 %) (<code>SYNTRAF_LOSS_BURST_*</code>).</li>
@@ -837,6 +843,29 @@ neither can reach the other, so the pair is never measured (the server publishes
     twice (<code>SYNTRAF_LATENCY_REORDER_FWD_PCT</code>, <code>_REV_PCT</code>, <code>SYNTRAF_LATENCY_DUP_FWD</code>,
     <code>_REV</code>; matrices per flow on the voice quality dashboard, beside the out-of-order matrix of the UDP
     flow).</li>
+  <li><strong>One-way delay</strong>: the latency of each direction, from the same echoes. Each probe keeps a
+    <em>SYNTRAF clock</em> (its monotonic clock plus an offset, never the system clock, which SYNTRAF does not touch),
+    kept in step with the server's over the control channel: every command poll (about once a second) carries the
+    server's receive and send instants. The probe keeps, over the last 10 minutes, the exchange that bounds its error
+    best (half its round trip, plus the drift since), measures its drift after 5 minutes, and glides any correction at
+    0.5 ms per second at most, so a correction never shows as a jump; when the server restarts, all the probes step to
+    its new reference together and stay « not synchronized » for 30 seconds. When both probes of a pair are
+    synchronized, the echo is stamped with their SYNTRAF clocks: forward = reflector receive − send, backward = return
+    − reflector send, and forward + backward = round trip. Stored on <code>SYNTRAF_LATENCY</code> as
+    <code>OWD_FWD_MS</code> (from the measuring probe, SERVER, to its peer, CLIENT), <code>OWD_REV_MS</code> (back),
+    their min and max, <code>OWD_ERR_MS</code> (the error margin: the sum of both clocks' bounds) and
+    <code>OWD_RELIABLE</code> (1 when the margin is at most 1 ms or 10 % of the smaller direction). <strong>The
+    limit</strong>: a probe whose path to the server is asymmetric by nature (Starlink, LTE: uplink and downlink with
+    different base delays) has a clock off by half that asymmetry, steadily, and nothing on that path can reveal it; its
+    one-way values are then only right within their margin (the live map greys them, « clock uncertain »), and a
+    value can even come out negative. A queue that comes and goes (bufferbloat) does not bias the clock (the fastest
+    exchanges are kept) and shows on the right direction, and the <em>variation</em> of each direction stays right in
+    any case: the baseline alerts (« One-way delay », one per direction, the round trip's margins) judge it against
+    the past of the same direction, on the points whose margin is at most 10 ms (a clock correction larger than the
+    alert's margin could open an alert by itself; a probe whose clock is that uncertain keeps its round-trip alert). Right after a probe starts, the margin is larger for a few minutes. An older probe
+    or server: no one-way delay, the round trip as before. On the voice quality dashboard: matrix per direction,
+    curves, variation above the 1-hour minimum, and the margin; the Clients page shows each probe's SYNTRAF clock
+    (clock icon).</li>
   <li><strong>DSCP marking</strong>: whether each direction keeps the mesh group's DSCP, since a router or an
     operator may rewrite or wipe it (the quality of service is then lost on that path, silently). Checked on the same
     echoes, in the manner of RFC 7750: the sender announces the DSCP it wants, the reflector reports the DSCP it

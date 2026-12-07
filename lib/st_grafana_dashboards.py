@@ -503,11 +503,19 @@ def dscp_rewritten():
     return f'max by (CLIENT, SERVER) ({one("REV")} or label_del({swapped}, "PEER"))'
 
 
-def per_flow(metric, fn, agg="max"):
+OWD_SHOWN_MAX_ERR_MS = 10   # comme les alertes (st_baseline.OWD_ALERT_MAX_ERR_MS) : au-delà, la valeur d'un sens n'est
+#                             ni affichée ni alertée (sa variation, elle, reste affichée)
+
+
+def per_flow(metric, fn, agg="max", suffix="", where=None):
     """Mesure d'écho par sens → par flux (émetteur CLIENT, récepteur SERVER) : le sens retour est déjà étiqueté ainsi
-    (CLIENT = pair, SERVER = sonde qui mesure) ; le sens aller a ses étiquettes inversées."""
-    rev = f"{fn}(SYNTRAF_LATENCY_{metric}_REV{{{SEL}}}[1m])" if fn == "avg_over_time" else         f"{fn}(SYNTRAF_LATENCY_{metric}_REV{{{SEL}}}[15m])"
+    (CLIENT = pair, SERVER = sonde qui mesure) ; le sens aller a ses étiquettes inversées. suffix : fin du nom du
+    champ après le sens (OWD_FWD_MS : metric « OWD », suffix « _MS »). where : condition sur la même série (mêmes
+    étiquettes), appliquée à chaque sens avant l'inversion."""
+    rev = f"{fn}(SYNTRAF_LATENCY_{metric}_REV{suffix}{{{SEL}}}[1m])" if fn == "avg_over_time" else         f"{fn}(SYNTRAF_LATENCY_{metric}_REV{suffix}{{{SEL}}}[15m])"
     fwd = rev.replace(f"{metric}_REV", f"{metric}_FWD")
+    if where:
+        rev, fwd = f"({rev} and {where})", f"({fwd} and {where})"
     swapped = (f'label_replace(label_replace(label_replace({fwd}, "PEER", "$1", "CLIENT", "(.*)"), '
                f'"CLIENT", "$1", "SERVER", "(.*)"), "SERVER", "$1", "PEER", "(.*)")')
     return f"{agg} by (CLIENT, SERVER) ({rev} or {swapped})"
@@ -554,11 +562,23 @@ def quality_dashboard():
     pmtu_sel = 'MESH_GROUP=~"$mesh_group",SRC=~"$client",DST=~"$server"'
     rtt_help = ("Aller-retour entre les deux sondes (TWAMP-Light, 10 échos par intervalle, avec le DSCP du mesh "
                 "group), le même dans les deux sens. Une sonde derrière un NAT mesure toujours elle-même. Sert au MOS "
-                "(latence d'un sens = RTT / 2). Rouge : au-delà de 300 ms (150 ms dans un sens, G.114).")
+                "(latence d'un sens = RTT / 2) quand la latence aller simple n'est pas fiable. Rouge : au-delà de "
+                "300 ms (150 ms dans un sens, G.114).")
+    owd = per_flow("OWD", "avg_over_time", "avg", suffix="_MS")
+    owd_shown = per_flow("OWD", "avg_over_time", "avg", suffix="_MS",
+                         where=f"avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{{{SEL}}}[1m]) <= {OWD_SHOWN_MAX_ERR_MS}")
+    owd_help = ("Par sens (émetteur en ligne, récepteur en colonne) : latence d'un seul sens, mesurée par l'écho "
+                "horodaté à l'horloge SYNTRAF des deux sondes (synchronisée sur le serveur par le canal de contrôle). "
+                "Aller + retour = RTT. La marge d'erreur est sur sa propre courbe : une sonde dont le trajet vers le "
+                "serveur est asymétrique (Starlink, LTE) a une horloge décalée de la moitié de cette asymétrie, et la "
+                "valeur d'un sens n'est alors fiable qu'à cette marge près ; au-delà de ± 10 ms elle n'est pas "
+                "affichée (ni alertée), sa variation, elle, reste juste et affichée. Moyenne des deux mesures d'une "
+                "paire sans NAT. Rouge : au-delà de 150 ms (G.114). Vide : sonde ou serveur plus ancien, horloge pas "
+                "encore synchronisée, ou marge de plus de 10 ms.")
     burst = lambda m: f"last_over_time(SYNTRAF_LOSS_BURST_{m}{{{SEL}}}[5m])"  # noqa: E731
     mos_help = ("Note de qualité d'une voix sur chaque flux (1 à 4.5), modèle E de l'UIT-T G.107, pour le codec du "
                 "profil du mesh group (G.711 par défaut) : pertes, gigue (tampon), délai du codec et latence, "
-                "mesurée par écho (RTT / 2), quand elle est disponible. "
+                "mesurée par écho (latence du sens si elle est fiable, sinon RTT / 2), quand elle est disponible. "
                 "Vert : très satisfaisant ; jaune : satisfaisant ; orange : certains insatisfaits ; rouge : mauvais.")
     burst_help = ("Sur les 15 dernières minutes, à la seconde (iperf3 ne donne pas le détail par paquet). Une rafale "
                   "est une suite de secondes à au moins 10 % de pertes. Ratio de rafale : 1 = ces mauvaises secondes "
@@ -581,6 +601,16 @@ def quality_dashboard():
             timeseries(7, "RTT par paire", rtt, "ms", 0, 0, {"min": 0}),
             timeseries(8, "Échos perdus", f"avg_over_time(SYNTRAF_LATENCY_LOSS_PCT{{{SEL}}}[1m])", "percent", 0, 0,
                        LOSS_AXIS, w=24),
+        ]),
+        ("Latence aller simple", [
+            matrix(15, "Latence aller simple · 1 min", owd_shown, "ms", 1,
+                   steps(("green", None), ("yellow", 50), ("orange", 100), ("red", 150)), 0, 0, owd_help),
+            timeseries(16, "Latence aller simple par sens", owd_shown, "ms", 0, 0),
+            timeseries(17, "Variation par sens (vs minimum 1 h)",
+                       f"({owd}) - min_over_time(({owd})[1h:1m])", "ms", 0, 0, {"min": 0}),
+            timeseries(18, "Marge d'erreur (±) par paire",
+                       f"max by (CLIENT, SERVER) (avg_over_time(SYNTRAF_LATENCY_OWD_ERR_MS{{{SEL}}}[1m]))", "ms", 0, 0,
+                       {"min": 0}),
         ]),
         ("Rafales de pertes · 15 min", [
             matrix(3, "Ratio de rafale", burst("BURST_RATIO"), "none", 1, BURST_RATIO_STEPS, 0, 0, burst_help),

@@ -36,6 +36,7 @@ GRADES = {
     "rtt": (100, 200, 300),
     "mos": (4.0, 3.6, 3.1),
     "ooo": (0.5, 2, 5),  # mêmes seuils que la matrice Grafana Réordonnés
+    "owd": (50, 100, 150),  # latence d'un sens : seuils du RTT divisés par deux (G.114 : 150 ms dans un sens)
 }
 
 
@@ -69,7 +70,48 @@ def read_metrics(vm, at=None):
                 continue
             key = (m.get("CLIENT"), m.get("SERVER")) + ((m.get("MESH_GROUP"),) if kind != "rtt" else ())
             out[kind][key] = value
+    out.update(one_way(vm, at))
     return out
+
+
+ONE_WAY_QUERIES = {
+    "fwd": f"avg by (CLIENT, SERVER) (avg_over_time(SYNTRAF_LATENCY_OWD_FWD_MS[{WINDOW}]))",
+    "rev": f"avg by (CLIENT, SERVER) (avg_over_time(SYNTRAF_LATENCY_OWD_REV_MS[{WINDOW}]))",
+    "err": f"max by (CLIENT, SERVER) (max_over_time(SYNTRAF_LATENCY_OWD_ERR_MS[{WINDOW}]))",
+    # fiable seulement si tous les points de la minute le sont
+    "reliable": f"min by (CLIENT, SERVER) (min_over_time(SYNTRAF_LATENCY_OWD_RELIABLE[{WINDOW}]))",
+}
+
+
+def one_way(vm, at=None):
+    """Latence de chaque sens (lib/st_twamp.py), clé (émetteur, récepteur) : {"owd", "owd_err", "owd_reliable"}.
+    Une série (CLIENT = pair, SERVER = sonde qui mesure) donne les deux sens : aller SERVER → CLIENT, retour
+    CLIENT → SERVER. Une paire sans NAT est mesurée par ses deux sondes : une mesure fiable l'emporte, puis la plus
+    petite marge."""
+    raw = {}
+    for name, expr in ONE_WAY_QUERIES.items():
+        try:
+            result = _query(vm, expr, at)
+        except Exception:  # noqa: BLE001 - une base indisponible : pas de latence d'un sens
+            result = []
+        for r in result or []:
+            m = r.get("metric", {})
+            try:
+                value = float(r.get("value", [0, "nan"])[1])
+            except (TypeError, ValueError):
+                continue
+            if value == value:
+                raw.setdefault((m.get("CLIENT"), m.get("SERVER")), {})[name] = value
+    best = {}
+    for (peer, me), v in raw.items():
+        if not {"fwd", "rev", "err"} <= set(v):
+            continue
+        reliable = v.get("reliable") == 1
+        for direction, value in (((me, peer), v["fwd"]), ((peer, me), v["rev"])):
+            if direction not in best or (not reliable, v["err"]) < (not best[direction][2], best[direction][1]):
+                best[direction] = (value, v["err"], reliable)
+    return {"owd": {k: x[0] for k, x in best.items()}, "owd_err": {k: x[1] for k, x in best.items()},
+            "owd_reliable": {k: x[2] for k, x in best.items()}}
 
 
 def read_status(vm, at):
@@ -136,6 +178,7 @@ TIMELINE = {  # pire valeur de tous les flux, par pas
     "mos": "min(avg_over_time(SYNTRAF_RX_MOS{sel}[{w}s]))",
     "rtt": "max(avg_over_time(SYNTRAF_LATENCY_RTT_MS[{w}s]))",  # sans mesh group dans ses étiquettes
     "ooo": "max(avg_over_time(SYNTRAF_RX_PCT_OUT_OF_ORDER{sel}[{w}s]))",
+    "owd": 'max(avg_over_time({__name__=~"SYNTRAF_LATENCY_OWD_FWD_MS|SYNTRAF_LATENCY_OWD_REV_MS"}[{w}s]))',
     "alerts": "count(max_over_time(SYNTRAF_BASELINE_ALERT{sel}[{w}s]) > 0)",
 }
 
@@ -218,10 +261,14 @@ def build(flows, clients, metrics, mesh_group=None, alerts=None, paths=None, dis
                  "mos": m.get("mos", {}).get((a, b, g)),
                  "ooo_pct": m.get("ooo", {}).get((a, b, g)),
                  "pmtu_bytes": int(pmtu) if pmtu is not None else None,
-                 "pmtu_capped": pmtu is not None and (a, b, g) in e.get("pmtu_capped", {})}
+                 "pmtu_capped": pmtu is not None and (a, b, g) in e.get("pmtu_capped", {}),
+                 # latence de ce sens (écho, horloge SYNTRAF) : avec sa marge ; non fiable, jamais colorée
+                 "owd_ms": e.get("owd", {}).get((a, b)), "owd_err_ms": e.get("owd_err", {}).get((a, b)),
+                 "owd_reliable": e.get("owd_reliable", {}).get((a, b))}
             # Qualité de CE sens (la carte dessine une flèche par sens) ; le RTT est celui de la paire
             d["grade"] = {"loss": grade("loss", d["loss_pct"]), "jitter": grade("jitter", d["jitter_ms"]),
-                          "mos": grade("mos", d["mos"]), "ooo": grade("ooo", d["ooo_pct"])}
+                          "mos": grade("mos", d["mos"]), "ooo": grade("ooo", d["ooo_pct"]),
+                          "owd": grade("owd", d["owd_ms"]) if d["owd_reliable"] else "nodata"}
             path = (paths or {}).get((a, b, g)) or {}
             d["via"], d["address"] = path.get("via", "unknown"), path.get("address")
             link["directions"].append(d)

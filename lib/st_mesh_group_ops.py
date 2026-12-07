@@ -939,6 +939,8 @@ def updates_overview(state):
             stage, detail = "FAILED", status.get("MESSAGE", "")
         elif reported == "STAGED":
             stage, detail = "SWITCHING", status.get("AT", "")
+        elif reported == "QUEUED":  # demandée hors ligne : remise à sa reconnexion, jusqu'à son compte rendu
+            stage, detail = "QUEUED", "" if connected else "sent when it reconnects"
         elif reported == "UP_TO_DATE" and running is None:
             stage, detail = "UP_TO_DATE", ""
         elif not connected:
@@ -976,12 +978,15 @@ def request_updates(state, uids, actor, force=False, groups=()):
     if unknown:
         raise OpError(400, f"Unknown deployment group: {', '.join(unknown)}", {"GROUPS": "Unknown deployment group"})
     uids = list(dict.fromkeys(list(uids) + [u for u, r in overview.items() if r["group"] and r["group"] in groups]))
-    queued, skipped = [], {}
+    queued, deferred, skipped = [], [], {}
     for uid in uids:
         row = overview.get(uid)
+        # Hors ligne mais déjà vue avec sa release depuis le démarrage du serveur : elle sait se mettre à jour à distance
+        # et revient sans doute d'un redémarrage (iperf3v livré par le serveur) ; la demande attend sa reconnexion (B223)
+        later = row is not None and not row["connected"] and row["stage"] in ("OFFLINE", "QUEUED")             and row["release"] is not None
         if row is None:
             skipped[uid] = "unknown client"
-        elif row["stage"] in ("OFFLINE", "NOT_SUPPORTED") or (
+        elif (row["stage"] in ("OFFLINE", "NOT_SUPPORTED") and not later) or (
                 not force and row["stage"] in ("UP_TO_DATE", "SWITCHING")) or (
                 row["stage"] == "UP_TO_DATE" and row["release"] == release["id"]):
             # force passe outre un SWITCHING resté sans fin et un « à jour » tiré d'un compte rendu ; pas la release
@@ -998,15 +1003,19 @@ def request_updates(state, uids, actor, force=False, groups=()):
             offer = st_mesh.server_iperf3v_offer(None, getattr(obj, "platform", None))
             if offer:  # bundle iperf3v de sa plateforme : rangé avec la release avant la bascule
                 action["IPERF3V"] = offer
-            st_cc_commands.enqueue(state["dict_of_commands_for_network_clients"], uid, action)
+            # une seule demande en attente : une seconde (force) remplace la première au lieu de s'y ajouter
+            st_cc_commands.replace_action(state["dict_of_commands_for_network_clients"], uid, action)
             if obj is not None:
-                obj.update_status = None
-            queued.append(uid)
+                obj.update_status = {"RELEASE": release["id"], "STATE": "QUEUED"} if later else None
+            (deferred if later else queued).append(uid)
+    group = f" (deployment group {', '.join(groups)})" if groups else ""
     if queued:
         store.log_event(state["config_file_path"], actor, "REQUEST_UPDATE",
-                        f"Release {release['id']} sent to {', '.join(queued)}"
-                        + (f" (deployment group {', '.join(groups)})" if groups else ""))
-    return {"release": release["id"], "queued": queued, "skipped": skipped}
+                        f"Release {release['id']} sent to {', '.join(queued)}" + group)
+    if deferred:
+        store.log_event(state["config_file_path"], actor, "REQUEST_UPDATE",
+                        f"Release {release['id']} queued for {', '.join(deferred)}, sent when they reconnect" + group)
+    return {"release": release["id"], "queued": queued, "deferred": deferred, "skipped": skipped}
 
 
 # --------------------------------------------------------------------------------------------------------- clients

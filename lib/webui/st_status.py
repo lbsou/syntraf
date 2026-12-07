@@ -98,7 +98,7 @@ def _clock(obj):
     from lib import st_clock
     est = st_clock.estimate_of(obj) or {}
     return {"clock_offset_ms": est.get("offset_ms"), "clock_drift_ppm": est.get("drift_ppm"),
-            "clock_delay_ms": est.get("delay_ms")}
+            "clock_delay_ms": est.get("delay_ms"), **st_clock.sync_state_of(obj)}
 
 
 def _is_ip(text):
