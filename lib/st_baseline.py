@@ -142,6 +142,46 @@ class AlertBook:
         self.open_after, self.close_after = open_after, close_after
         self.state, self._open, self._recent = {}, {}, collections.deque(maxlen=keep)
         self.lock = threading.Lock()
+        self._history, self._name = None, ""
+
+    def persist(self, history, name):
+        """Garde les alertes sur disque (lib/st_alert_history.py) : chaque alerte refermée est ajoutée à
+        l'historique, et les ouvertes reprennent au redémarrage avec leur heure d'ouverture (un flux qui n'existe
+        plus les referme à la première évaluation, par forget). Les refermées récentes sont relues de l'historique.
+        Une seule fois : le serveur l'appelle depuis sa boucle principale, et recharger remettrait à zéro le retour à
+        la normale des alertes reprises (elles ne se refermeraient jamais)."""
+        if self._history is not None:
+            return
+        restored = history.load_open(name)
+        recent = history.query(limit=self._recent.maxlen or 200, book=name)
+        with self.lock:
+            self._history, self._name = history, name
+            for alert in restored:
+                key = alert["key"]
+                # B213 : une clé mal formée (fichier abîmé ou édité) est ignorée au lieu de lever à chaque démarrage
+                if not isinstance(key, list) or not key or not all(isinstance(k, (str, int, float)) for k in key):
+                    log.warning(f"OPEN ALERT IGNORED, KEY NOT UNDERSTOOD: {key!r}")
+                    continue
+                key = tuple(key)
+                self._open[key] = dict(alert)
+                self.state[key] = {"bad": self.open_after, "good": 0}
+            self._recent.clear()
+            self._recent.extend(recent)
+
+    def _closed(self, alert):
+        self._recent.appendleft(alert)
+        if self._history is not None:
+            try:
+                self._history.append(dict(alert, BOOK=self._name))
+            except Exception as exc:  # noqa: BLE001 - l'historique ne doit jamais arrêter les alertes
+                log.warning(f"ALERT HISTORY NOT WRITTEN: {type(exc).__name__}: {exc}")
+
+    def _save_open(self):
+        if self._history is not None:
+            try:
+                self._history.save_open(self._name, list(self._open.values()))
+            except Exception as exc:  # noqa: BLE001
+                log.warning(f"OPEN ALERTS NOT SAVED: {type(exc).__name__}: {exc}")
 
     def update(self, key, verdict, now, info=None):
         with self.lock:
@@ -157,21 +197,27 @@ class AlertBook:
                              score=round(max(alert["score"], verdict.score), 2))
                 if st["good"] >= self.close_after:
                     alert["closed_at"] = now
-                    self._recent.appendleft(self._open.pop(key))
+                    self._closed(self._open.pop(key))
                     events.append("close")
             elif st["bad"] >= self.open_after:
                 self._open[key] = dict(info or {}, key=list(key), opened_at=now, last_at=now, closed_at=None,
                                        explanation=verdict.explanation, score=round(verdict.score, 2))
                 events.append("open")
+            if events:
+                self._save_open()
             return events
 
     def forget(self, keys_alive):
         """Flux qui n'existent plus (groupe retiré) : leurs alertes se ferment."""
         with self.lock:
-            for key in [k for k in self._open if k not in keys_alive]:
+            gone = [k for k in self._open if k not in keys_alive]
+            for key in gone:
                 alert = self._open.pop(key)
                 alert["closed_at"] = alert["last_at"]
-                self._recent.appendleft(alert)
+                self._closed(alert)
+            # une fois par évaluation : la dernière activité des ouvertes (last_at) est gardée aussi (B212)
+            if gone or self._open:
+                self._save_open()
             for key in [k for k in self.state if k not in keys_alive]:
                 del self.state[key]
 
@@ -428,6 +474,25 @@ PROBE_BACKLOG = 1000      # mesures en attente chez une sonde (elles n'arrivent 
 DATABASE_BACKLOG = 10000  # points en attente d'écriture dans une base
 SERVER_QUEUE = 10000      # mesures reçues que le serveur n'a pas encore transmises
 HEALTH_BOOK = AlertBook()
+
+
+_PERSIST_TRIED = False
+
+
+def persist_alerts(history=None):
+    """Au démarrage du serveur : alertes gardées sur disque (historique, ouvertes reprises). Un disque illisible
+    n'empêche pas les alertes de fonctionner en mémoire."""
+    global _PERSIST_TRIED
+    if _PERSIST_TRIED:
+        return  # B213 : une seule tentative (appelé à chaque tour de la boucle principale)
+    _PERSIST_TRIED = True
+    from lib import st_alert_history
+    try:
+        history = history or st_alert_history.history()
+        BOOK.persist(history, "flow")
+        HEALTH_BOOK.persist(history, "health")
+    except Exception as exc:  # noqa: BLE001 - les alertes continuent en mémoire
+        log.warning(f"ALERT HISTORY UNAVAILABLE, ALERTS KEPT IN MEMORY ONLY: {type(exc).__name__}: {exc}")
 
 
 def health_checks(snap, settings=None):

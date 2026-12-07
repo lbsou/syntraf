@@ -184,3 +184,97 @@ def test_list_filters_by_pair_in_either_direction(tmp_path):
     assert len(store.list(source="A", destination="B", both=True)) == 2
     assert len(store.list(source="A")) == 2
     assert dt  # (import gardé pour les points)
+
+
+# --------------------------------------------------------------- lecture : route changée, comparaison de deux traces
+
+def hop(n, address, avg=None, loss=0.0, others=()):
+    return {"hop": n, "address": address, "sent": 5, "received": 5, "loss_pct": loss, "rtt_avg": avg,
+            "rtt_min": avg, "rtt_max": avg, "others": list(others)}
+
+
+def done(store, source, destination, hops, now, reached=True):
+    rec = store.request(source, destination, "manual", now=now)
+    return store.update(rec["id"], status="done", hops=hops, reached=reached, finished_at=now + 5)
+
+
+def test_a_trace_says_whether_its_route_changed_since_the_previous_one_of_the_same_direction(tmp_path):
+    store = sp.PathStore(tmp_path / "paths.json")
+    a = done(store, "A", "B", [hop(1, "10.0.0.1", 1), hop(2, "10.0.0.9", 5)], 100)
+    back = done(store, "B", "A", [hop(1, "10.0.9.1", 1)], 150)                     # l'autre sens ne compte pas
+    same = done(store, "A", "B", [hop(1, "10.0.0.1", 1), hop(2, "10.0.0.9", 6)], 200)
+    moved = done(store, "A", "B", [hop(1, "10.0.0.1", 1), hop(2, "10.0.5.5", 40)], 300)
+    rows = {r["id"]: r for r in store.list()}
+    assert rows[a["id"]]["route_changed"] is None and rows[a["id"]]["previous_id"] is None
+    assert rows[back["id"]]["route_changed"] is None
+    assert rows[same["id"]]["previous_id"] == a["id"] and rows[same["id"]]["route_changed"] is False
+    assert rows[moved["id"]]["route_changed"] is True and rows[moved["id"]]["previous_id"] == same["id"]
+
+
+def test_a_hop_that_did_not_answer_or_balances_between_routers_is_not_a_route_change():
+    base = [hop(1, "10.0.0.1"), hop(2, "10.0.0.2", others=["10.0.0.3"]), hop(3, "10.0.0.9")]
+    assert sp.same_route(base, [hop(1, "10.0.0.1"), hop(2, None), hop(3, "10.0.0.9")])
+    assert sp.same_route(base, [hop(1, "10.0.0.1"), hop(2, "10.0.0.3"), hop(3, "10.0.0.9")])
+    assert not sp.same_route(base, [hop(1, "10.0.0.1"), hop(2, "10.7.7.7"), hop(3, "10.0.0.9")])
+    assert not sp.same_route(base, base + [hop(4, "10.0.0.10")])
+
+
+def test_two_traces_compared_hop_by_hop_say_where_the_route_and_the_round_trip_changed():
+    a = {"id": "a", "requested_at": 100, "reached": True,
+         "hops": [hop(1, "10.0.0.1", 1.0), hop(2, "10.0.0.2", 3.0), hop(3, "10.0.0.9", 4.0)]}
+    b = {"id": "b", "requested_at": 200, "reached": True,
+         "hops": [hop(1, "10.0.0.1", 1.2), hop(2, "10.6.6.6", 30.0, loss=20.0), hop(3, "10.6.6.7", 31.0),
+                  hop(4, "10.0.0.9", 33.0, loss=10.0)]}
+    c = sp.compare(b, a)                                    # dans n'importe quel ordre : A est la plus ancienne
+    assert c["a"]["id"] == "a" and c["b"]["id"] == "b"
+    s = c["summary"]
+    assert s["same_route"] is False and s["first_difference"] == 2
+    assert s["hops"] == [3, 4] and s["end_rtt"] == [4.0, 33.0] and s["end_rtt_delta"] == 29.0
+    assert s["end_loss"] == [0.0, 10.0]
+    assert s["largest_rtt_jump"] == {"hop": 2, "ms": 26.8}  # là où le retard apparaît (par rapport au saut d'avant)
+    rows = c["hops"]
+    assert [r["hop"] for r in rows] == [1, 2, 3, 4]
+    assert rows[0]["same_router"] is True and rows[1]["same_router"] is False and rows[3]["a"] is None
+    assert rows[1]["rtt_delta"] == 27.0
+
+
+def test_two_identical_routes_compare_as_the_same():
+    hops = [hop(1, "10.0.0.1", 1.0), hop(2, "10.0.0.9", 2.0)]
+    c = sp.compare({"id": "a", "requested_at": 1, "reached": True, "hops": hops},
+                   {"id": "b", "requested_at": 2, "reached": True, "hops": hops})
+    assert c["summary"]["same_route"] is True and c["summary"]["first_difference"] is None
+    assert c["summary"]["end_rtt_delta"] == 0.0
+
+
+# ------------------------------------------------------------------ chasse aux bogues (B202, B203, B205)
+
+def test_a_trace_that_did_not_reach_its_destination_is_not_a_route_change(tmp_path):
+    """B202 : une trace partielle (destination non atteinte) était « route changée », et la suivante aussi."""
+    store = sp.PathStore(tmp_path / "paths.json")
+    full = [hop(1, "10.0.0.1", 1), hop(2, "10.0.0.2", 2), hop(3, "10.0.0.9", 3)]
+    a = done(store, "A", "B", full, 100)
+    cut = done(store, "A", "B", full[:2], 200, reached=False)
+    moved = done(store, "A", "B", [hop(1, "10.0.0.1", 1), hop(2, "10.7.7.7", 9)], 250, reached=False)
+    c = done(store, "A", "B", full, 300)
+    rows = {r["id"]: r for r in store.list()}
+    assert rows[cut["id"]]["route_changed"] is False and rows[cut["id"]]["previous_id"] == a["id"]
+    assert rows[moved["id"]]["route_changed"] is True                       # partielle, mais un routeur a changé
+    assert rows[c["id"]]["route_changed"] is False and rows[c["id"]]["previous_id"] == a["id"]
+
+
+def test_only_finished_traces_can_be_compared():
+    """B203 : une trace en cours ou en échec (sans sauts) donnait « la route diffère dès le saut 1 »."""
+    import pytest
+    ok = {"id": "a", "requested_at": 1, "status": "done", "reached": True, "hops": [hop(1, "10.0.0.1", 1.0)]}
+    for status in ("running", "failed", "pending"):
+        with pytest.raises(ValueError):
+            sp.compare(ok, {"id": "b", "requested_at": 2, "status": status, "reached": None, "hops": []})
+
+
+def test_non_finite_numbers_from_a_probe_are_dropped():
+    """B205 : NaN ou Infinity reçus d'une sonde rendaient /api/v1/paths invalide (JSON) et la page Paths tombait."""
+    nan, inf = float("nan"), float("inf")
+    hops = sp._clean_hops([{"hop": 1, "address": "10.0.0.1", "rtt_avg": nan, "rtt_min": inf, "rtt_max": -inf,
+                            "loss_pct": nan}, {"hop": inf, "address": "10.0.0.2"}, {"hop": "x"}])
+    json.dumps(hops, allow_nan=False)
+    assert hops[0]["rtt_avg"] is None and hops[0]["rtt_min"] is None and hops[0]["loss_pct"] is None

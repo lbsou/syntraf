@@ -528,6 +528,16 @@ def test_paths_api(env, tmp_path, monkeypatch):
     assert c.get(f"/api/v1/paths/{rid}").json["source"] == probes[0]
     assert c.get("/api/v1/paths/nope").status_code == 404
     assert "/api/v1/paths" in c.get("/api/v1/openapi.json").json["paths"]
+    # deux traces comparées saut par saut (la plus ancienne en a), et la seconde dit que sa route a changé
+    store = st_paths.store()
+    store.update(rid, status="done", reached=True, hops=[{"hop": 1, "address": "10.0.0.1", "rtt_avg": 1.0}])
+    later = store.request(probes[0], probes[1], "manual", now=r.json["requested_at"] + 60)
+    store.update(later["id"], status="done", reached=True, hops=[{"hop": 1, "address": "10.9.9.9", "rtt_avg": 9.0}])
+    cmp = c.get(f"/api/v1/paths/compare?a={later['id']}&b={rid}").json
+    assert cmp["a"]["id"] == rid and cmp["summary"]["same_route"] is False and cmp["summary"]["end_rtt_delta"] == 8.0
+    assert c.get(f"/api/v1/paths/compare?a={rid}&b=nope").status_code == 404
+    listed = {p["id"]: p for p in c.get("/api/v1/paths").json}
+    assert listed[later["id"]]["route_changed"] is True and listed[later["id"]]["previous_id"] == rid
 
 
 def test_reachability_api(env, tmp_path, monkeypatch):

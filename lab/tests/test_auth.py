@@ -165,9 +165,10 @@ def test_audit_names_the_user(app_env):
 
 def test_security_headers_are_set(app_env):
     r = app_env["client"].application.test_client().get("/login")
-    assert r.headers["X-Frame-Options"] == "DENY"
+    # cadre : la même origine seulement (fenêtres d'édition ouvertes par-dessus la carte en direct), aucun autre site
+    assert r.headers["X-Frame-Options"] == "SAMEORIGIN"
     assert r.headers["X-Content-Type-Options"] == "nosniff"
-    assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+    assert "frame-ancestors 'self'" in r.headers["Content-Security-Policy"]
 
 
 def test_session_cookie_is_http_only_and_same_site(app_env):

@@ -1,6 +1,93 @@
 {% extends "base.html" %}
 {% from "_macros.html" import page_header %}
 {% block title %}Paths{% endblock %}
+{% block head %}
+<style>
+  /* Échelle de qualité de la carte en direct ; violet : changement de route (jamais une qualité) */
+  :root { --pt-ok: #00bc8c; --pt-warn: #f1c40f; --pt-bad: #e67e22; --pt-worse: #e74c3c; --pt-none: #777777;
+          --pt-route: #9b59b6; --pt-rtt: #3498db; --pt-rail: #4a4a4a; }
+  .pt-num { font-variant-numeric: tabular-nums; }
+
+  /* Tracé miniature dans la liste : un carré par saut */
+  .pt-strip { display: inline-flex; gap: 2px; align-items: center; vertical-align: middle; }
+  .pt-strip i { display: block; width: 9px; height: 14px; border-radius: 2px; background: var(--pt-ok); }
+  .pt-strip i.l-warn { background: var(--pt-warn); } .pt-strip i.l-bad { background: var(--pt-bad); }
+  .pt-strip i.l-worse { background: var(--pt-worse); }
+  .pt-strip i.l-none { background: transparent; border: 1px dashed var(--pt-none); }
+  .pt-strip i.l-limited { background: transparent; border: 2px solid var(--pt-ok); }
+  .pt-strip i.l-end { width: 4px; background: #ddd; border-radius: 1px; margin-left: 2px; }
+  .pt-strip i.l-lost { width: 4px; background: var(--pt-worse); border-radius: 1px; margin-left: 2px; }
+  .badge.pt-route { background: var(--pt-route); }
+
+  /* La route, de la source à la destination : un rail vertical, un nœud par saut */
+  .pt-spine { position: relative; }
+  .pt-row { display: grid; grid-template-columns: 1.75rem 2rem minmax(9rem, 1.2fr) 8.5rem minmax(10rem, 1.6fr) 10rem;
+            align-items: center; column-gap: .75rem; min-height: 2.6rem; position: relative; }
+  .pt-row::before { content: ""; position: absolute; left: calc(.875rem - 1px); top: 0; bottom: 0; width: 2px;
+                    background: var(--pt-rail); }
+  .pt-row.pt-first::before { top: 50%; } .pt-row.pt-last::before { bottom: 50%; }
+  .pt-node { position: relative; z-index: 1; width: 14px; height: 14px; border-radius: 50%; justify-self: center;
+             background: var(--pt-ok); border: 2px solid #2b2b2b; }
+  .pt-node.l-warn { background: var(--pt-warn); } .pt-node.l-bad { background: var(--pt-bad); }
+  .pt-node.l-worse { background: var(--pt-worse); }
+  .pt-node.l-none { background: #2b2b2b; border: 2px dashed var(--pt-none); }
+  .pt-node.l-limited { background: #2b2b2b; border: 3px solid var(--pt-ok); }
+  .pt-node.pt-probe { width: 20px; height: 20px; border-radius: 4px; background: #ddd; }
+  .pt-node.pt-probe.l-worse { background: var(--pt-worse); }
+  .pt-hopno { color: #999; text-align: right; }
+  .pt-router { overflow-wrap: anywhere; }
+  .pt-router small { display: block; color: #999; }
+  .pt-row.pt-endpoint .pt-router { font-weight: 600; }
+
+  .pt-loss { display: flex; align-items: center; gap: .4rem; }
+  .pt-loss .bar { flex: 1 1 auto; height: 6px; background: #333; border-radius: 3px; overflow: hidden; }
+  .pt-loss .bar span { display: block; height: 100%; background: var(--pt-worse); }
+  .pt-loss.limited .bar span { background: repeating-linear-gradient(135deg, #888 0 3px, transparent 3px 6px); }
+  .pt-loss .val { width: 3rem; text-align: right; }
+  .pt-loss.limited .val { color: #999; }
+
+  /* Temps de réponse : de la meilleure à la pire réponse, point à la moyenne, même échelle pour toute la fenêtre */
+  .pt-rtt { position: relative; height: 14px; }
+  .pt-rtt::before { content: ""; position: absolute; left: 0; right: 0; top: 6px; height: 2px; background: #333; }
+  .pt-rtt .range { position: absolute; top: 4px; height: 6px; min-width: 2px; border-radius: 3px;
+                   background: rgba(52, 152, 219, .45); }
+  .pt-rtt .avg { position: absolute; top: 1px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%;
+                 background: var(--pt-rtt); border: 2px solid #1e1e1e; }
+  .pt-ms { text-align: right; line-height: 1.15; }
+  .pt-ms small { display: block; color: #999; }
+  .pt-ms .jump { color: var(--pt-bad); font-weight: 600; }
+  .pt-row.pt-delay { background: linear-gradient(90deg, rgba(230, 126, 34, .14), transparent 70%); border-radius: .35rem; }
+  .pt-scale { display: grid; grid-template-columns: 1.75rem 2rem minmax(9rem, 1.2fr) 8.5rem minmax(10rem, 1.6fr) 10rem;
+              column-gap: .75rem; color: #999; font-size: .75rem; }
+  .pt-scale div:nth-child(5) { display: flex; justify-content: space-between; }
+
+  /* Résumé en tête des fenêtres */
+  .pt-facts { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-bottom: 1rem; }
+  .pt-facts div { min-width: 8rem; }
+  .pt-facts strong { display: block; font-size: 1.15rem; }
+  .pt-facts span { color: #999; font-size: .8rem; }
+
+  /* Comparaison : deux routes alignées saut par saut */
+  .pt-cmp { display: grid; grid-template-columns: 2rem minmax(8rem, 1fr) 4rem minmax(6rem, 1fr) 1.2rem minmax(8rem, 1fr) 4rem minmax(6rem, 1fr) 6rem;
+            column-gap: .6rem; align-items: center; }
+  .pt-cmp > div { padding: .35rem 0; border-bottom: 1px solid #333; }
+  .pt-cmp .head { color: #999; font-size: .8rem; border-bottom-color: #555; }
+  .pt-cmp .diff { color: var(--pt-route); font-weight: 600; }
+  .pt-cmp .pt-mark { color: var(--pt-route); text-align: center; }
+  .pt-cmp .pt-crtt { display: flex; align-items: center; gap: .5rem; }
+  .pt-cmp .pt-crtt .pt-rtt { flex: 1 1 auto; }
+  .pt-cmp .pt-crtt span { width: 4.5rem; text-align: right; }
+  .pt-cmp .limited { color: #999; }
+  .pt-cmp .up { color: var(--pt-bad); } .pt-cmp .down { color: var(--pt-ok); }
+  .pt-summary li { margin-bottom: .25rem; }
+  .pt-summary .route-diff { color: var(--pt-route); }
+
+  @media (max-width: 767.98px) {
+    .pt-row, .pt-scale { grid-template-columns: 1.5rem 1.5rem 1fr 5rem 0 6rem; column-gap: .4rem; }
+    .pt-rtt, .pt-scale div:nth-child(5) { display: none; }
+  }
+</style>
+{% endblock %}
 {% block content %}
 {{ page_header("Paths", "The route between two probes, hop by hop, as it was at a given moment: for each router, the share of probes it did not answer and its round trip (average, best, worst), like MTR. Traced on demand here, and automatically in both directions when an alert opens on a flow (setting in Server › Global), so the path of the incident is kept even if the route changes afterwards.") }}
 
@@ -14,32 +101,104 @@
         <select class="form-select" id="p_destination" required></select>
     </div>
     <div class="col-sm-4">
-        <button type="submit" class="btn btn-primary" id="p_trace"><i class="fas fa-route me-1"></i>Trace now</button>
+        <button type="submit" class="btn btn-primary st-admin-only" id="p_trace"><i class="fas fa-route me-1"></i>Trace now</button>
     </div>
     <div class="col-12"><div id="p_feedback" class="small" role="status"></div></div>
 </form>
 
-<div class="d-flex align-items-baseline gap-3">
-    <h2 class="h5 mb-0">Traces</h2>
-    <span id="p_filter" class="small text-white-50"></span>
+<h2 class="h5">Traces</h2>
+<form id="list_filters" class="st-card row g-2 align-items-end mb-2" role="search" aria-label="Trace filters" novalidate>
+    <div class="col-md-3">
+        <label for="f_q" class="form-label small mb-1">Find</label>
+        <input type="search" class="form-control form-control-sm" id="f_q" placeholder="probe or router address">
+    </div>
+    <div class="col-6 col-md-2">
+        <label for="f_from" class="form-label small mb-1">From</label>
+        <select class="form-select form-select-sm" id="f_from"></select>
+    </div>
+    <div class="col-6 col-md-2">
+        <label for="f_to" class="form-label small mb-1">To</label>
+        <select class="form-select form-select-sm" id="f_to"></select>
+    </div>
+    <div class="col-6 col-md-2">
+        <label for="f_result" class="form-label small mb-1">Show</label>
+        <select class="form-select form-select-sm" id="f_result">
+            <option value="">All traces</option><option value="changed">Route changed</option>
+            <option value="loss">Loss at the destination</option><option value="unreached">Destination not reached</option>
+            <option value="failed">Failed</option><option value="alert">Traced for an alert</option>
+        </select>
+    </div>
+    <div class="col-6 col-md-2">
+        <label for="f_since" class="form-label small mb-1">Traced during</label>
+        <select class="form-select form-select-sm" id="f_since">
+            <option value="86400">Last 24 hours</option><option value="604800">Last 7 days</option>
+            <option value="2592000">Last 30 days</option><option value="" selected>Everything kept</option>
+        </select>
+    </div>
+    <div class="col-md-1">
+        <div class="form-check mb-1">
+            <input class="form-check-input" type="checkbox" id="f_both" checked>
+            <label class="form-check-label small" for="f_both">Both ways</label>
+        </div>
+    </div>
+</form>
+<div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <button type="button" class="btn btn-sm btn-outline-light" id="btn_compare" disabled><i class="fas fa-columns me-1"></i>Compare the two selected</button>
+    <span class="small text-white-50" id="list_meta" aria-live="polite"></span>
 </div>
 <table id="paths_table" class="table table-sm table-hover"></table>
 
-<section id="path_detail" class="mt-4" hidden aria-labelledby="path_title">
-    <h2 class="h5" id="path_title"></h2>
-    <p id="path_meta" class="small text-white-50"></p>
-    <table id="hops_table" class="table table-sm"></table>
-</section>
+<!-- Une trace : la route en échelle de sauts -->
+<div class="modal fade" id="pd_modal" tabindex="-1" aria-labelledby="pd_title" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <div><h5 class="modal-title" id="pd_title"></h5><div class="small text-white-50" id="pd_meta"></div></div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="pt-facts" id="pd_facts"></div>
+        <div id="pd_body"></div>
+        <p class="small text-white-50 mt-3 mb-0" id="pd_help">A hollow node or a hatched bar: the router did not answer every probe, but the hops after it lost nothing. Routers often limit their own replies; that is not loss on the path. Loss that continues to the destination is in color.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-light" id="pd_compare_prev" hidden><i class="fas fa-columns me-1"></i>Compare with the trace before</button>
+        <button type="button" class="btn btn-outline-light st-admin-only" id="pd_again"><i class="fas fa-redo me-1"></i>Trace again now</button>
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Deux traces alignées saut par saut -->
+<div class="modal fade" id="pc_modal" tabindex="-1" aria-labelledby="pc_title" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="pc_title">Two traces compared</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <ul class="pt-summary list-unstyled" id="pc_summary"></ul>
+        <div class="table-responsive"><div class="pt-cmp pt-num small" id="pc_grid"></div></div>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button></div>
+    </div>
+  </div>
+</div>
 
 <script>
 const el = id => document.getElementById(id);
 const when = t => t ? new Date(t * 1000).toLocaleString() : "";
-const ms = v => v === null || v === undefined ? "" : `${v} ms`;
+const num = (v, d = 1) => v === null || v === undefined ? "–" : Number(v).toFixed(d);
+const signed = v => (v > 0 ? "+" : "") + num(v);  // +1.2, -0.4
+const trend = v => v > 1 ? "up" : (v < -1 ? "down" : "");
+const lossBadge = v => v >= 10 ? "bg-danger" : "bg-warning text-dark";
 const params = new URLSearchParams(location.search);
-const filter = {source: params.get("source") || "", destination: params.get("destination") || "", at: Number(params.get("at") || 0)};
 const STATUS = {pending: "Waiting to be sent", running: "Tracing…", done: "Done", failed: "Failed"};
 const METRICS = {loss: "Loss", jitter: "Jitter", rtt: "Round trip", mos: "Voice score (MOS)", tcp: "TCP bitrate"};
-let selected = params.get("id") || "";
+let rows = [], byId = {}, timer = null;
+const pdModal = new bootstrap.Modal(el("pd_modal")), pcModal = new bootstrap.Modal(el("pc_modal"));
 
 function why(row) {
     if (row.reason !== "alert") return "By hand";
@@ -47,61 +206,231 @@ function why(row) {
     return `Alert: ${METRICS[a.METRIC] || a.METRIC || "?"} on ${a.CLIENT || "?"} → ${a.SERVER || "?"}`;
 }
 
-function draw(rows) {
-    $("#paths_table").bootstrapTable("destroy").bootstrapTable({
-        data: rows, pagination: rows.length > 20, pageSize: 20,
-        rowStyle: row => ({classes: row.id === selected ? "table-active" : ""}),
-        onClickRow: row => { selected = row.id; show(row); draw(rows); },
-        formatNoMatches: () => "No trace yet. Choose two probes and trace the path, or wait for an alert.",
-        columns: st.escapedColumns([
-            {field: "requested_at", title: "When", formatter: v => st.esc(when(v))},
-            {field: "source", title: "Path", formatter: (v, row) => st.esc(`${row.source} → ${row.destination}`)},
-            {field: "reason", title: "Why", formatter: (v, row) => st.esc(why(row))},
-            {field: "status", title: "Status", formatter: (v, row) => st.esc(STATUS[v] || v) +
-                (row.error ? `<div class="small text-warning">${st.esc(row.error)}</div>` : "")},
-            {field: "hops", title: "Hops", formatter: (v, row) => row.status === "done"
-                ? st.esc(`${v.length}${row.reached ? "" : ", destination not reached"}`) : ""},
-        ]),
-    });
+// ---- Lecture des pertes : celles d'un routeur que les sauts suivants ne perdent pas sont ses réponses limitées
+function grade(loss) { return !loss ? "l-ok" : loss < 2 ? "l-warn" : loss < 10 ? "l-bad" : "l-worse"; }
+function hopClass(hops, i) {
+    const h = hops[i];
+    if (!h.address) return "l-none";
+    if (!h.loss_pct) return "l-ok";
+    const later = hops.slice(i + 1).filter(x => x.address);
+    if (later.length && later.some(x => !x.loss_pct)) return "l-limited";
+    return grade(h.loss_pct);
 }
+const end = row => (row.hops || []).length ? row.hops[row.hops.length - 1] : null;
 
-function show(row) {
-    el("path_detail").hidden = false;
-    el("path_title").textContent = `${row.source} → ${row.destination} (${row.address || "?"})`;
-    el("path_meta").textContent = [why(row), `Requested ${when(row.requested_at)}`,
-        row.finished_at ? `Finished ${when(row.finished_at)}` : "", row.tool ? `Tool: ${row.tool}` : ""]
-        .filter(Boolean).join(" · ");
-    $("#hops_table").bootstrapTable("destroy").bootstrapTable({
-        data: row.hops || [],
-        formatNoMatches: () => STATUS[row.status] || "No hop.",
-        columns: st.escapedColumns([
-            {field: "hop", title: "Hop"},
-            {field: "address", title: "Router", formatter: (v, row) => st.esc(v || "no answer") +
-                (row.others && row.others.length ? `<div class="small text-white-50">also ${st.esc(row.others.join(", "))}</div>` : "")},
-            {field: "loss_pct", title: "No answer", formatter: v => st.esc(v === null ? "" : `${v} %`)},
-            {field: "rtt_avg", title: "Average", formatter: v => st.esc(ms(v))},
-            {field: "rtt_min", title: "Best", formatter: v => st.esc(ms(v))},
-            {field: "rtt_max", title: "Worst", formatter: v => st.esc(ms(v))},
-        ]),
-    });
-}
-
-let timer = null;
-async function refresh() {
-    const q = new URLSearchParams({limit: 200});
-    if (filter.source) { q.set("source", filter.source); }
-    if (filter.destination) { q.set("destination", filter.destination); q.set("both", "1"); }
-    const r = await st.api("GET", "/api/v1/paths?" + q);
-    if (!r.ok) { el("p_feedback").textContent = r.error.message; return; }
-    let rows = r.data;
-    if (!selected && filter.at) {  // depuis une alerte : la trace la plus proche de son ouverture
-        const near = rows.filter(x => Math.abs(x.requested_at - filter.at) < 900)
-                         .sort((a, b) => Math.abs(a.requested_at - filter.at) - Math.abs(b.requested_at - filter.at));
-        if (near.length) selected = near[0].id;
+// Où le retard apparaît : le saut qui ajoute le plus au saut d'avant (au moins 2 ms et 20 % de l'arrivée)
+function delayHop(hops) {
+    let prev = 0, best = null;
+    const last = hops.length ? hops[hops.length - 1].rtt_avg : null;
+    for (const h of hops) {
+        if (h.rtt_avg === null || h.rtt_avg === undefined) continue;
+        const added = h.rtt_avg - prev;
+        if (added >= 2 && (!last || added >= 0.2 * last) && (!best || added > best.added)) best = {hop: h.hop, added};
+        prev = h.rtt_avg;
     }
-    draw(rows);
-    const cur = rows.find(x => x.id === selected);
-    if (cur) show(cur);
+    return best;
+}
+
+function strip(row) {
+    if (row.status !== "done" || !(row.hops || []).length) return "";
+    const hops = row.hops;
+    const cells = hops.map((h, i) => `<i class="${hopClass(hops, i)}" title="${st.esc(`${h.hop}. ${h.address || "no answer"}${h.address ? ` · ${num(h.loss_pct, 0)} % · ${num(h.rtt_avg)} ms` : ""}`)}"></i>`);
+    cells.push(`<i class="${row.reached ? "l-end" : "l-lost"}" title="${row.reached ? "Destination reached" : "Destination not reached"}"></i>`);
+    return `<span class="pt-strip" role="img" aria-label="${st.esc(`${hops.length} hops`)}">${cells.join("")}</span>`;
+}
+
+function statusCell(v, row) {
+    const out = [];
+    if (row.status !== "done") out.push(st.esc(STATUS[row.status] || row.status));
+    if (row.route_changed) out.push('<span class="badge pt-route">route changed</span>');
+    if (row.status === "done" && !row.reached) out.push('<span class="badge bg-warning text-dark">not reached</span>');
+    if (row.error) out.push(`<div class="small text-warning">${st.esc(row.error)}</div>`);
+    return out.join(" ");
+}
+
+function arrival(row) {
+    const e = end(row);
+    if (row.status !== "done" || !e) return "";
+    const loss = e.loss_pct ? ` <span class="badge ${lossBadge(e.loss_pct)}">${num(e.loss_pct, 0)} % lost</span>` : "";
+    return `<span class="pt-num">${st.esc(num(e.rtt_avg))} ms</span>${loss}`;
+}
+
+// ---- Liste filtrée (dans la page : les 500 traces gardées)
+function matches(r) {
+    const f = {q: el("f_q").value.trim().toLowerCase(), from: el("f_from").value, to: el("f_to").value,
+               both: el("f_both").checked, result: el("f_result").value, since: Number(el("f_since").value || 0)};
+    if (f.since && r.requested_at < Date.now() / 1000 - f.since) return false;
+    const direct = (!f.from || r.source === f.from) && (!f.to || r.destination === f.to);
+    const back = f.both && (!f.from || r.destination === f.from) && (!f.to || r.source === f.to);
+    if (!direct && !back) return false;
+    const e = end(r);
+    if (f.result === "changed" && !r.route_changed) return false;
+    if (f.result === "loss" && !(e && e.loss_pct)) return false;
+    if (f.result === "unreached" && !(r.status === "done" && !r.reached)) return false;
+    if (f.result === "failed" && r.status !== "failed") return false;
+    if (f.result === "alert" && r.reason !== "alert") return false;
+    if (f.q) {
+        const text = [r.source, r.destination, r.address, ...(r.hops || []).flatMap(h => [h.address, ...(h.others || [])])]
+            .filter(Boolean).join(" ").toLowerCase();
+        if (!f.q.split(/\s+/).every(w => text.includes(w))) return false;
+    }
+    return true;
+}
+
+// Traces cochées pour la comparaison : gardées au rafraîchissement, même masquées par un filtre
+const picked = new Set();
+function draw() {
+    const shown = rows.filter(matches);
+    const opts = $("#paths_table").data("bootstrap.table") ? $("#paths_table").bootstrapTable("getOptions") : {};
+    $("#paths_table").bootstrapTable("destroy").bootstrapTable({
+        data: shown.map(r => Object.assign({}, r, {state: picked.has(r.id)})), uniqueId: "id",
+        pagination: shown.length > 25, pageSize: 25, pageNumber: opts.pageNumber || 1,
+        onClickRow: (row, $el, field) => { if (field !== "state") openTrace(row.id); },
+        formatNoMatches: () => rows.length ? "No trace matches these filters." : "No trace yet. Choose two probes and trace the path, or wait for an alert.",
+        columns: [{field: "state", checkbox: true}].concat(st.escapedColumns([
+            {field: "requested_at", title: "When", formatter: v => st.esc(when(v))},
+            {field: "source", title: "Path", formatter: (v, row) => `<span class="text-nowrap">${st.esc(row.source)} → ${st.esc(row.destination)}</span>`},
+            {field: "reason", title: "Why", formatter: (v, row) => st.esc(why(row))},
+            {field: "hops", title: "Route", formatter: (v, row) => strip(row)},
+            {field: "address", title: "At the destination", formatter: (v, row) => arrival(row)},
+            {field: "status", title: "Status", formatter: statusCell},
+        ])),
+    });
+    el("list_meta").textContent = `${shown.length} of ${rows.length} traces`;
+    refreshCompare();
+}
+function refreshCompare() {
+    for (const id of [...picked]) if (!byId[id]) picked.delete(id);  // trace sortie des 500 gardées
+    el("btn_compare").disabled = picked.size !== 2;
+}
+$("#paths_table").on("check.bs.table", (e, row) => { picked.add(row.id); refreshCompare(); })
+    .on("uncheck.bs.table", (e, row) => { picked.delete(row.id); refreshCompare(); })
+    .on("check-all.bs.table", (e, rowsOn) => { rowsOn.forEach(r => picked.add(r.id)); refreshCompare(); })
+    .on("uncheck-all.bs.table", (e, rowsOff) => { rowsOff.forEach(r => picked.delete(r.id)); refreshCompare(); });
+
+// ---- Une trace : la route en échelle
+function rttScale(...traces) {
+    const all = traces.flatMap(t => (t.hops || []).map(h => h.rtt_max ?? h.rtt_avg)).filter(v => v !== null && v !== undefined);
+    return Math.max(1, ...all) * 1.05;
+}
+function rttBar(h, scale) {
+    if (h.rtt_avg === null || h.rtt_avg === undefined) return "";
+    const lo = h.rtt_min ?? h.rtt_avg, hi = h.rtt_max ?? h.rtt_avg;
+    return `<div class="range" style="left:${100 * lo / scale}%;width:${100 * (hi - lo) / scale}%"></div><div class="avg" style="left:${100 * h.rtt_avg / scale}%"></div>`;
+}
+function lossCell(h, cls) {
+    if (!h.address) return `<div class="pt-loss"><span class="text-white-50">no answer</span></div>`;
+    const limited = cls === "l-limited";
+    return `<div class="pt-loss${limited ? " limited" : ""}" title="${limited ? "Not carried to the next hops: the router limits its replies" : ""}"><div class="bar"><span style="width:${Math.min(100, h.loss_pct || 0)}%"></span></div><span class="val pt-num">${num(h.loss_pct, 0)} %</span></div>`;
+}
+
+function spine(row) {
+    const hops = row.hops || [], scale = rttScale(row), delay = delayHop(hops);
+    const out = [`<div class="pt-scale"><div></div><div></div><div></div><div>No answer</div><div><span>0</span><span>Round trip (best – worst, dot: average)</span><span>${num(scale, 0)} ms</span></div><div></div></div>`];
+    out.push(`<div class="pt-row pt-first pt-endpoint"><div class="pt-node pt-probe"></div><div></div><div class="pt-router">${st.esc(row.source)}<small>from this probe</small></div><div></div><div></div><div></div></div>`);
+    let prev = 0;
+    hops.forEach((h, i) => {
+        const cls = hopClass(hops, i);
+        const added = h.rtt_avg !== null && h.rtt_avg !== undefined ? h.rtt_avg - prev : null;
+        if (h.rtt_avg !== null && h.rtt_avg !== undefined) prev = h.rtt_avg;
+        const isDelay = delay && delay.hop === h.hop;
+        const others = (h.others || []).length ? `<small>also ${st.esc(h.others.join(", "))} (load balancing)</small>` : "";
+        const ms = h.rtt_avg === null || h.rtt_avg === undefined ? "" :
+            `<span class="pt-num">${num(h.rtt_avg)} ms</span><small class="pt-num${isDelay ? " jump" : ""}">${signed(added)} ms</small>${isDelay ? '<small class="jump">delay appears here</small>' : ""}`;
+        out.push(`<div class="pt-row${isDelay ? " pt-delay" : ""}"><div class="pt-node ${cls}"></div><div class="pt-hopno pt-num">${h.hop}</div>
+            <div class="pt-router">${st.esc(h.address || "–")}${others}</div>${lossCell(h, cls)}<div class="pt-rtt">${rttBar(h, scale)}</div><div class="pt-ms">${ms}</div></div>`);
+    });
+    const e = end(row);
+    out.push(`<div class="pt-row pt-last pt-endpoint"><div class="pt-node pt-probe${row.reached ? "" : " l-worse"}"></div><div></div><div class="pt-router">${st.esc(row.destination)}<small>${st.esc(row.address || "")}</small><small>${row.reached ? "reached" : "not reached: the path stops above"}</small></div><div></div><div></div><div></div></div>`);
+    return `<div class="pt-spine pt-num">${out.join("")}</div>`;
+}
+
+function facts(row) {
+    const e = end(row), delay = delayHop(row.hops || []);
+    const item = (value, label) => `<div><strong>${value}</strong><span>${label}</span></div>`;
+    const out = [item(row.reached ? "Reached" : "Not reached", "destination"), item(String((row.hops || []).length), "hops")];
+    if (e) out.push(item(`${num(e.rtt_avg)} ms`, "round trip at the end"), item(`${num(e.loss_pct, 0)} %`, "lost at the end"));
+    if (delay) out.push(item(`hop ${delay.hop}`, `adds ${num(delay.added)} ms`));
+    if (row.route_changed) out.push(item('<span class="badge pt-route">route changed</span>', "since the trace before"));
+    return out.join("");
+}
+
+let current = null;
+async function openTrace(id) {
+    const row = byId[id];
+    if (!row) return;
+    current = row;
+    history.replaceState(null, "", `?id=${encodeURIComponent(id)}`);
+    el("pd_title").textContent = `${row.source} → ${row.destination}`;
+    el("pd_meta").innerHTML = [why(row), `Requested ${when(row.requested_at)}`, row.tool ? `Tool: ${row.tool}` : ""]
+        .filter(Boolean).map(t => `<span>${st.esc(t)}</span>`).join(" · ");
+    if (row.status === "done") {
+        el("pd_facts").innerHTML = facts(row);
+        el("pd_body").innerHTML = spine(row);
+        el("pd_help").hidden = false;
+    } else {
+        el("pd_facts").innerHTML = "";
+        el("pd_body").innerHTML = `<p>${st.esc(STATUS[row.status] || row.status)}</p>${row.error ? `<p class="text-warning">${st.esc(row.error)}</p>` : ""}`;
+        el("pd_help").hidden = true;
+    }
+    el("pd_compare_prev").hidden = !(row.previous_id && byId[row.previous_id]);
+    pdModal.show();
+}
+el("pd_modal").addEventListener("hidden.bs.modal", () => history.replaceState(null, "", location.pathname));
+el("pd_compare_prev").addEventListener("click", () => { pdModal.hide(); compare(current.previous_id, current.id); });
+el("pd_again").addEventListener("click", () => { pdModal.hide(); trace(current.source, current.destination); });
+
+// ---- Deux traces alignées
+async function compare(a, b) {
+    const r = await st.api("GET", `/api/v1/paths/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
+    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    const d = r.data, s = d.summary;
+    const same = d.a.source === d.b.source && d.a.destination === d.b.destination;
+    el("pc_title").textContent = same ? `${d.a.source} → ${d.a.destination}: two traces compared` : "Two traces compared";
+    const lines = [];
+    lines.push(s.same_route ? "<li>Same route: every router that answered is the same.</li>"
+        : `<li class="route-diff"><i class="fas fa-code-branch me-1"></i><span>${s.first_difference ? `The route differs from hop ${s.first_difference}.` : "The route differs in its number of hops."}</span></li>`);
+    if (s.end_rtt_delta !== null) {
+        const worse = trend(s.end_rtt_delta) === "up" ? "text-warning" : "";
+        lines.push(`<li class="${worse}">Round trip at the end: ${num(s.end_rtt[0])} ms → ${num(s.end_rtt[1])} ms (${signed(s.end_rtt_delta)} ms).</li>`);
+    }
+    if (s.end_loss[0] !== null && s.end_loss[1] !== null) lines.push(`<li>Lost at the end: ${num(s.end_loss[0], 0)} % → ${num(s.end_loss[1], 0)} %.</li>`);
+    if (s.hops[0] !== s.hops[1]) lines.push(`<li>Hops: ${s.hops[0]} → ${s.hops[1]}.</li>`);
+    if (s.largest_rtt_jump && s.largest_rtt_jump.ms >= 1) lines.push(`<li>The added delay appears at hop ${s.largest_rtt_jump.hop} (+${num(s.largest_rtt_jump.ms)} ms more than before at that hop).</li>`);
+    el("pc_summary").innerHTML = lines.join("");
+
+    const scale = rttScale(d.a, d.b);
+    const limitedIn = t => new Set((t.hops || []).map((h, i) => hopClass(t.hops, i) === "l-limited" ? h.hop : null).filter(x => x !== null));
+    const limA = limitedIn(d.a), limB = limitedIn(d.b);
+    const side = (h, limited) => h ? [`<div class="${""}">${st.esc(h.address || "no answer")}${(h.others || []).length ? `<div class="text-white-50">also ${st.esc(h.others.join(", "))}</div>` : ""}</div>`,
+                           `<div class="text-end${limited.has(h.hop) ? " limited" : ""}" title="${limited.has(h.hop) ? "Not carried to the next hops: the router limits its replies" : ""}">${h.address ? `${num(h.loss_pct, 0)} %` : ""}</div>`,
+                           `<div class="pt-crtt"><div class="pt-rtt">${rttBar(h, scale)}</div><span>${h.rtt_avg !== null && h.rtt_avg !== undefined ? `${num(h.rtt_avg)} ms` : ""}</span></div>`]
+                         : ['<div class="text-white-50">–</div>', "<div></div>", "<div></div>"];
+    const label = t => `${st.esc(when(t.requested_at))}${same ? "" : ` · ${st.esc(t.source)} → ${st.esc(t.destination)}`}`;
+    const cells = [`<div class="head">Hop</div><div class="head" style="grid-column: span 3">Before: ${label(d.a)}</div><div class="head"></div><div class="head" style="grid-column: span 3">After: ${label(d.b)}</div><div class="head text-end">Round trip change</div>`];
+    for (const h of d.hops) {
+        const [a1, a2, a3] = side(h.a, limA), [b1, b2, b3] = side(h.b, limB);
+        const diff = h.same_router === false;
+        const delta = h.rtt_delta === null ? "" : `<span class="${trend(h.rtt_delta)}">${signed(h.rtt_delta)} ms</span>`;
+        cells.push(`<div class="text-white-50">${h.hop}</div>${diff ? a1.replace('<div class="">', '<div class="diff">') : a1}${a2}${a3}
+            <div class="pt-mark" title="${diff ? "Different router" : ""}">${diff ? '<i class="fas fa-not-equal" aria-label="Different router"></i>' : ""}</div>
+            ${diff ? b1.replace('<div class="">', '<div class="diff">') : b1}${b2}${b3}<div class="text-end">${delta}</div>`);
+    }
+    el("pc_grid").innerHTML = cells.join("");
+    pcModal.show();
+}
+el("btn_compare").addEventListener("click", () => {
+    const ids = [...picked];
+    if (ids.length === 2) compare(ids[0], ids[1]);
+});
+
+// ---- Chargement
+async function refresh() {
+    const r = await st.api("GET", "/api/v1/paths?limit=500");
+    if (!r.ok) { el("p_feedback").textContent = r.error.message; return; }
+    rows = r.data;
+    byId = Object.fromEntries(rows.map(x => [x.id, x]));
+    draw();
     clearTimeout(timer);
     if (rows.some(x => x.status === "pending" || x.status === "running")) timer = setTimeout(refresh, 4000);
     document.body.dataset.pathsLoaded = "1";
@@ -110,21 +439,18 @@ async function refresh() {
 async function loadProbes() {
     const r = await st.api("GET", "/api/v1/config/clients");
     const uids = r.ok ? r.data.map(c => c.UID).sort() : [];
-    for (const id of ["p_source", "p_destination"]) {
-        el(id).innerHTML = uids.map(u => `<option value="${st.esc(u)}">${st.esc(u)}</option>`).join("");
-    }
-    if (filter.source) el("p_source").value = filter.source;
-    if (filter.destination) el("p_destination").value = filter.destination;
+    const options = uids.map(u => `<option value="${st.esc(u)}">${st.esc(u)}</option>`).join("");
+    for (const id of ["p_source", "p_destination"]) el(id).innerHTML = options;
+    for (const id of ["f_from", "f_to"]) el(id).innerHTML = `<option value="">Any probe</option>${options}`;
+    const source = params.get("source") || "", destination = params.get("destination") || "";
+    if (source) { el("p_source").value = source; el("f_from").value = source; }
+    if (destination) { el("p_destination").value = destination; el("f_to").value = destination; }
     else if (uids.length > 1) el("p_destination").value = uids[1];
-    if (filter.source || filter.destination) {
-        el("p_filter").innerHTML = `${st.esc(filter.source || "any")} ↔ ${st.esc(filter.destination || "any")} · <a href="/paths.html">all traces</a>`;
-    }
 }
 
-el("trace_form").addEventListener("submit", async e => {
-    e.preventDefault();
+async function trace(source, destination) {
     el("p_trace").disabled = true;
-    const r = await st.api("POST", "/api/v1/paths", {SOURCE: el("p_source").value, DESTINATION: el("p_destination").value});
+    const r = await st.api("POST", "/api/v1/paths", {SOURCE: source, DESTINATION: destination});
     el("p_trace").disabled = false;
     if (!r.ok) {
         const f = r.error.fields || {};
@@ -132,12 +458,27 @@ el("trace_form").addEventListener("submit", async e => {
         el("p_feedback").className = "small text-warning";
         return;
     }
-    selected = r.data.id;
     el("p_feedback").textContent = "Trace requested: the probe runs it within a few seconds.";
     el("p_feedback").className = "small text-success";
     refresh();
-});
+}
+el("trace_form").addEventListener("submit", e => { e.preventDefault(); trace(el("p_source").value, el("p_destination").value); });
 
-loadProbes().then(refresh);
+let debounce = null;
+el("list_filters").addEventListener("change", draw);
+el("list_filters").addEventListener("submit", e => { e.preventDefault(); draw(); });
+el("f_q").addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(draw, 250); });
+
+loadProbes().then(refresh).then(() => {
+    // ?id= : cette trace ; depuis une alerte (?at=) : la trace la plus proche de son ouverture
+    let id = params.get("id") || "";
+    const at = Number(params.get("at") || 0);
+    if (!id && at) {
+        const near = rows.filter(matches).filter(x => Math.abs(x.requested_at - at) < 900)
+                         .sort((a, b) => Math.abs(a.requested_at - at) - Math.abs(b.requested_at - at));
+        if (near.length) id = near[0].id;
+    }
+    if (id) openTrace(id);
+});
 </script>
 {% endblock %}

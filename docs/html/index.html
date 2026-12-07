@@ -318,8 +318,10 @@ not an alert, while the same 67 ms on a LAN flow is.</p>
   <li>Silence (no measurement at all) is an outage, shown in absolute on the dashboards, not judged here.</li>
 </ul>
 <p>The <em>Alerts</em> page (Monitoring) lists the open alerts with a plain explanation (« Loss 4 % instead of 0 %
-usually (alert above 1 %) ») and the recently closed ones; their number shows next to <em>Alerts</em> in the menu on
-every page. Each opening and closing is also logged (warning / info), so it reaches syslog / CEF when forwarding is on.
+usually (alert above 1 %) ») and the history of closed ones, filtered by period, kind (flows or SYNTRAF health) and
+words; their number shows next to <em>Alerts</em> in the menu on every page. The history is kept on disk for 90 days
+(<code>alerts_history.jsonl</code> in the data directory, <code>GET /api/v1/alerts/history</code>) and open alerts
+resume with their opening time after a server restart. Each opening and closing is also logged (warning / info), so it reaches syslog / CEF when forwarding is on.
 The server evaluates every minute and writes <code>SYNTRAF_BASELINE{MESH_GROUP, CLIENT, SERVER, METRIC}</code>
 (<code>MEDIAN</code>, <code>LIMIT</code>, <code>CURRENT</code>, <code>SCORE</code>: deviation / threshold, above 1 =
 out of baseline). <code>BASELINE = false</code> in <code>[GLOBAL]</code> turns it off; <code>GET /api/v1/alerts</code>.
@@ -394,6 +396,12 @@ UDP flow (keeping the echo) or only the echo needs probes of this version: an ol
 direction, shown as « waiting for the update of the probe », until it is updated
 (<code>POST /api/v1/config/disabled_flows</code>).</p>
 
+<p><strong>Editing from the map.</strong> Right-click a probe: <em>Edit this probe…</em> and <em>Edit mesh group…</em>
+(the group shown, then the probe's other groups) open the same edit windows as the Clients and Mesh groups pages,
+over the map, with their preview; the map reloads once the window closes. Right-click the background for the group
+shown. The probe's details also have an <em>Edit</em> button. Hidden for read-only access. Those windows are the
+configuration pages opened with <code>?edit=&lt;name&gt;</code>, which also works on its own as a link.</p>
+
 <h3 id="ui-paths">Paths</h3>
 <p>The route between two probes, hop by hop, as it was at a given moment, like MTR: for each router, the share of
 probes it did not answer and its round trip (average, best, worst). The probe traces it itself, five rounds paced at
@@ -406,7 +414,16 @@ destination that is down is still traced, at its last known address. The server 
 (<code>paths.json</code> in its data directory) and writes a summary to the database (<code>SYNTRAF_PATH</code>:
 <code>HOP_COUNT</code>, <code>REACHED</code>, <code>RTT_MS</code>). API: <code>GET /api/v1/paths</code>,
 <code>GET /api/v1/paths/{id}</code>, <code>POST /api/v1/paths</code> (<code>SOURCE</code>,
-<code>DESTINATION</code>).</p>
+<code>DESTINATION</code>), <code>GET /api/v1/paths/compare?a=&amp;b=</code>.</p>
+<p>The list shows each route as a strip, one square per hop colored by its loss, and flags a <em>route changed</em>
+when a router differs from the trace before in the same direction (a hop that did not answer, or a router seen in
+load balancing, is not a change). Filter it by words (probe, router address), probes, both ways, what to show (route
+changed, loss at the destination, not reached, failed, traced for an alert) and period. Click a trace to open its
+route from the source down to the destination: for each hop, its loss and its round trip drawn from best to worst
+with the average, what it adds to the hop before, and the hop where the delay appears. Loss that the next hops do not
+lose is shown hollow and hatched: the router limits its own replies, it is not loss on the path. Tick two traces, or
+use <em>Compare with the trace before</em>, to see them aligned hop by hop: where the route differs, the round trip
+and the loss at the end before and after, and the hop where the added delay appears.</p>
 
 <h3 id="ui-meshgroups">Mesh groups</h3>
 <p>A mesh group is a set of clients that measure each other with the same traffic settings. Actions: New, Edit,
@@ -515,7 +532,9 @@ one is recorded in the audit log. Revoking a token stops new connections that us
 <figure><img src="img/logs.png" alt="Logs"><figcaption>Server and client logs in one view, in your time zone.</figcaption></figure>
 <p>Filter by node, type (control, measurement, database, config, webui, system), minimum level, period and
 keywords (<code>word</code>, <code>"exact phrase"</code>, <code>-excluded</code>); follow live; export as text. The
-settings are on the Server page.</p>
+settings are on the Server page. Each file is read from its end and the search stops at the limit or at the start of
+the period, so a long retention does not slow it down; a search that matches nothing stops after one million lines
+and says so.</p>
 
 <h3 id="ui-audit">Audit &amp; versions</h3>
 <p>Every change made from the interface or the API: when, who (address), what, and the diff. Each change keeps a
@@ -964,7 +983,8 @@ impact, settings needing a restart). A change that triggers a capacity alert ans
   <tr><td>Audit &amp; versions</td><td><code>GET /audit</code>, <code>GET /config/versions</code>, <code>GET /config/versions/{v}</code>, <code>GET /config/versions/{v}/diff</code>, <code>POST /config/versions/{v}/restore</code></td></tr>
   <tr><td>Updates</td><td><code>GET|POST /updates</code></td></tr>
   <tr><td>Data</td><td><code>GET /data</code>, <code>POST /data/{uid}/purge</code>, <code>POST /data/{uid}/snapshots</code>, <code>DELETE /data/{uid}/snapshots/{name}</code></td></tr>
-  <tr><td>Alerts</td><td><code>GET /alerts</code> (open and recently closed, flows watched and learning)</td></tr>
+  <tr><td>Alerts</td><td><code>GET /alerts</code> (open and recently closed, flows watched and learning);
+  <code>GET /alerts/history</code> (closed alerts kept 90 days: since, until, kind, metric, q, limit)</td></tr>
   <tr><td>Paths</td><td><code>GET|POST /paths</code>, <code>GET /paths/{id}</code></td></tr>
   <tr><td>Live map</td><td><code>GET /topology/live</code> (<code>?at=</code>: replay), <code>GET /topology/timeline</code>, <code>POST /config/disabled_flows</code> (disable or re-enable measurements)</td></tr>
   <tr><td>TCP tests</td><td><code>GET|POST /config/tcp_tests</code>, <code>PUT|DELETE /config/tcp_tests/{uid}</code>, <code>POST /config/tcp_tests/{uid}/run</code>, <code>GET /tcp_tests/status</code></td></tr>

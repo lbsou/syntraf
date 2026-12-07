@@ -48,7 +48,7 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 ROLES = ("admin", "read")
 ADMIN_ONLY_READS = ("/api/v1/auth/users", "/api/v1/auth/tokens")  # comptes et jetons : l'affaire d'un admin
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-       "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+       "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; "
        "base-uri 'self'; form-action 'self'")
 
 
@@ -408,7 +408,7 @@ def _read_only_refusal(user):
 
 def _headers(response):
     h = response.headers
-    h.setdefault("X-Frame-Options", "DENY")
+    h.setdefault("X-Frame-Options", "SAMEORIGIN")  # même origine : édition intégrée (carte en direct, ?embed=1)
     h.setdefault("X-Content-Type-Options", "nosniff")
     h.setdefault("Referrer-Policy", "same-origin")
     h.setdefault("Content-Security-Policy", CSP)

@@ -189,3 +189,108 @@ def test_a_node_name_outside_the_log_directory_is_ignored(tmp_path):
     (outside / "syntraf.log").write_text(LINE)
     (tmp_path / "logs").mkdir()
     assert search.search(str(tmp_path / "logs"), nodes=["../elsewhere", str(outside)]) == []
+
+
+# ------------------------------------------------- B201 : la page des journaux gelait le serveur avec la rétention
+
+def retained(tmp_path, files=4, per_file=2000):
+    """Journal du serveur avec rotation : syntraf.log (récent) … syntraf.log.N (ancien), une ligne par seconde."""
+    import datetime as dt
+    start = dt.datetime(2026, 12, 1, tzinfo=timezone.utc)
+    n = 0
+    for i in range(files - 1, -1, -1):
+        name = "syntraf.log" if i == 0 else f"syntraf.log.{i}"
+        lines = []
+        for _ in range(per_file):
+            t = start + dt.timedelta(seconds=n)
+            lines.append(f" {t:%Y-%m-%d %H:%M:%S}+0000 - INFO - st_mesh (handle,1) - LINE {n}\n")
+            n += 1
+        write(tmp_path / name, lines)
+        end = (start + dt.timedelta(seconds=n - 1)).timestamp()
+        os.utime(tmp_path / name, (end, end))
+    return n
+
+
+def opened_files(monkeypatch):
+    seen = []
+    real = open
+
+    def spy(path, *a, **k):
+        seen.append(os.path.basename(str(path)))
+        return real(path, *a, **k)
+    monkeypatch.setattr("builtins.open", spy)
+    return seen
+
+
+def test_a_search_satisfied_by_the_newest_file_never_opens_the_older_ones(tmp_path, monkeypatch):
+    total = retained(tmp_path)
+    seen = opened_files(monkeypatch)
+    entries = search.search(str(tmp_path), limit=50)
+    assert [e["message"] for e in entries[:2]] == [f"LINE {total - 1}", f"LINE {total - 2}"]
+    assert len(entries) == 50
+    assert seen == ["syntraf.log"]
+
+
+def test_files_older_than_the_period_are_not_read(tmp_path, monkeypatch):
+    import datetime as dt
+    total = retained(tmp_path)
+    seen = opened_files(monkeypatch)
+    since = dt.datetime(2026, 12, 1, tzinfo=timezone.utc) + dt.timedelta(seconds=total - 2500)
+    entries = search.search(str(tmp_path), since=since, limit=100000)
+    assert len(entries) == 2500
+    assert sorted(seen) == ["syntraf.log", "syntraf.log.1"]
+
+
+def test_results_stay_in_order_across_files_and_nodes(tmp_path):
+    total = retained(tmp_path, files=3, per_file=50)
+    write(tmp_path / "clients" / "C1" / "syntraf.log",
+          [" 2026-12-01 00:00:30+0000 - WARNING - st_mesh (a,1) - CLIENT LINE\n"])
+    entries = search.search(str(tmp_path), limit=1000)
+    times = [e["time"] for e in entries]
+    assert times == sorted(times, reverse=True) and len(entries) == total + 1
+
+
+def test_a_search_matching_nothing_stops_after_its_budget_and_says_so(tmp_path):
+    retained(tmp_path, files=3, per_file=2000)
+    stats = {}
+    assert search.search(str(tmp_path), query="nothing-matches", max_lines=3000, stats=stats) == []
+    assert stats["truncated"] is True and stats["lines"] <= 3000 + 2000
+
+
+def test_the_api_searches_outside_the_web_server_loop():
+    """Une recherche longue ne fige plus l'interface : elle tourne dans le pool de fils du serveur web (gevent)."""
+    import inspect
+    import pytest
+    try:
+        from lib.webui import st_api_v1
+    except (ImportError, SystemExit):
+        pytest.skip("dépendances de SYNTRAF absentes (lancer dans l'image du lab)")
+    assert "off_loop(" in inspect.getsource(st_api_v1.log_search)
+
+
+def entry_line(when, message, level="INFO"):
+    return f" {when}+0000 - {level} - st_mesh (h,1) - {message}\n"
+
+
+def test_a_node_without_match_does_not_use_the_budget_of_the_others(tmp_path):
+    """B208 : budget de lecture partagé, le premier nœud sans résultat privait les suivants."""
+    write(tmp_path / "syntraf.log", [entry_line(f"2026-12-01 10:{i // 60:02d}:{i % 60:02d}", "noise") for i in range(300)])
+    write(tmp_path / "clients" / "C1" / "syntraf.log",
+          [entry_line(f"2026-12-01 09:00:0{i}", f"needle {i}") for i in range(5)])
+    assert len(search.search(str(tmp_path), query="needle", max_lines=100)) == 5
+
+
+def test_entries_written_after_the_clock_went_back_are_still_in_time_order(tmp_path):
+    """B209 : l'ordre suivait le fichier quand l'horloge avait reculé."""
+    write(tmp_path / "syntraf.log", [entry_line("2026-12-01 10:00:00", "a"), entry_line("2026-12-01 10:30:00", "b"),
+                                     entry_line("2026-12-01 10:20:00", "c"), entry_line("2026-12-01 10:21:00", "d")])
+    assert [e["message"] for e in search.search(str(tmp_path), limit=2)] == ["b", "d"]
+
+
+def test_a_clock_that_went_back_hours_does_not_hide_newer_entries_of_the_period(tmp_path):
+    """B210 : la lecture s'arrêtait à la première entrée plus vieille que la période (horloge reculée de 2 h)."""
+    write(tmp_path / "syntraf.log", [entry_line("2026-12-01 12:00:00", "real new"),
+                                     entry_line("2026-12-01 10:00:00", "clock went back"),
+                                     entry_line("2026-12-01 12:05:00", "newest")])
+    since = search.parse_time("2026-12-01 11:00:00+0000")
+    assert [e["message"] for e in search.search(str(tmp_path), since=since)] == ["newest", "real new"]

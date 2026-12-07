@@ -10,7 +10,27 @@
 <h2 class="h5 mt-3">Open</h2>
 <table id="alerts_open" class="table table-sm table-hover"></table>
 
-<h2 class="h5 mt-4">Recently closed</h2>
+<h2 class="h5 mt-4">History</h2>
+<form id="hist_filters" class="row g-2 align-items-end mb-2" role="search" aria-label="Alert history filters" novalidate>
+  <div class="col-sm-3 col-lg-2">
+    <label for="h_since" class="form-label small mb-1">Closed during</label>
+    <select class="form-select form-select-sm" id="h_since">
+      <option value="1d">Last 24 hours</option><option value="7d" selected>Last 7 days</option>
+      <option value="30d">Last 30 days</option><option value="">Everything kept</option>
+    </select>
+  </div>
+  <div class="col-sm-3 col-lg-2">
+    <label for="h_kind" class="form-label small mb-1">Kind</label>
+    <select class="form-select form-select-sm" id="h_kind">
+      <option value="">All</option><option value="flow">Flows (out of baseline)</option><option value="health">SYNTRAF health</option>
+    </select>
+  </div>
+  <div class="col-sm-6 col-lg-4">
+    <label for="h_q" class="form-label small mb-1">Words</label>
+    <input type="search" class="form-control form-control-sm" id="h_q" placeholder="LAB_C1 loss">
+  </div>
+  <div class="col-lg-4 small text-white-50" id="hist_meta" aria-live="polite"></div>
+</form>
 <table id="alerts_recent" class="table table-sm table-hover"></table>
 
 <script>
@@ -33,9 +53,9 @@ function flow(row) {
 function draw(id, rows, closed) {
     $("#" + id).bootstrapTable("destroy").bootstrapTable({
         data: rows, pagination: rows.length > 15, pageSize: 15,
-        formatNoMatches: () => closed ? "No alert closed recently." : "No open alert: every watched flow is within its baseline.",
+        formatNoMatches: () => closed ? "No closed alert matches these filters for this period." : "No open alert: every watched flow is within its baseline.",
         columns: st.escapedColumns([
-            {field: "opened_at", title: "Since", formatter: v => st.esc(when(v))},
+            {field: "opened_at", title: closed ? "Opened" : "Since", formatter: v => st.esc(when(v))},
             {field: "MESH_GROUP", title: "Mesh group"},
             {field: "CLIENT", title: "Flow", formatter: (v, row) => st.esc(flow(row))},
             {field: "METRIC", title: "Metric", formatter: v => st.esc(METRICS[v] || v)},
@@ -56,10 +76,24 @@ async function refresh() {
         ? `${d.watched} flow × metric series watched, ${d.learning} still learning their baseline (24 h of history needed). Last check: ${when(d.evaluated_at)}.`
         : "The first check runs within a minute after the server starts.";
     draw("alerts_open", d.open, false);
-    draw("alerts_recent", d.recent, true);
+    await history();
     document.body.dataset.alertsLoaded = "1";
 }
+
+// Historique gardé sur disque : il survit aux redémarrages du serveur
+async function history() {
+    const p = new URLSearchParams({since: el("h_since").value, kind: el("h_kind").value, q: el("h_q").value.trim(), limit: 2000});
+    const r = await st.api("GET", `/api/v1/alerts/history?${p}`);
+    if (!r.ok) { el("hist_meta").textContent = r.error.message; return; }
+    draw("alerts_recent", r.data.alerts, true);
+    const n = r.data.alerts.length, count = n === 1 ? "1 closed alert" : `${n} closed alerts`;
+    el("hist_meta").textContent = `${count} · kept ${r.data.retention_days} days, across server restarts`;
+}
+let debounce = null;
+el("hist_filters").addEventListener("change", history);
+el("hist_filters").addEventListener("submit", e => { e.preventDefault(); history(); });
+el("h_q").addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(history, 400); });
 refresh();
-setInterval(refresh, 30000);
+setInterval(() => { if (!document.hidden) refresh(); }, 30000);
 </script>
 {% endblock %}

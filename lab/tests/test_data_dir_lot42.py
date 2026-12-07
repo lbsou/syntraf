@@ -87,7 +87,8 @@ def test_data_dir_alone_does_not_move_the_installation(tmp_path):
 
 # ================================================================================ 2. chaque usage a son dossier
 
-DATA_TOKENS = ('"crypto"', "paths.json", "reachability.json", "'.env'", "syntraf.pid", '"proc"')
+DATA_TOKENS = ('"crypto"', "paths.json", "reachability.json", "'.env'", "syntraf.pid", '"proc"',
+               "AlertHistory(")  # alerts_history.jsonl et alerts_open.json (lib/st_alert_history.py)
 
 
 def test_every_use_of_the_data_directory_is_a_data_use():

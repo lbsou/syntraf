@@ -13,6 +13,7 @@ import collections
 import datetime as dt
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -290,7 +291,7 @@ class PathStore:
 
     def list(self, source=None, destination=None, both=False, limit=None):
         with self.lock:
-            rows = sorted(reversed(self.records), key=lambda r: r["requested_at"], reverse=True)
+            rows = sorted(reversed(annotate(self.records)), key=lambda r: r["requested_at"], reverse=True)
         def match(r):
             direct = (source is None or r["source"] == source) and (destination is None or r["destination"] == destination)
             back = both and (source is None or r["destination"] == source) and (destination is None or r["source"] == destination)
@@ -354,15 +355,105 @@ def tick(dict_of_clients, declared, commands, path_store=None, now=None):
         path_store.update(rec["id"], status="running", sent_at=now, address=address)
 
 
+# ------------------------------------------------------------------ lecture : route changée, comparaison
+
+def _same_router(x, y):
+    """Même routeur à ce saut : True, False, ou None quand l'un des deux n'a pas répondu (on ne sait pas). Un routeur
+    vu en partage de charge (others) compte comme le même."""
+    ax, ay = (x or {}).get("address"), (y or {}).get("address")
+    if not ax or not ay:
+        return None
+    return ax == ay or ay in ((x or {}).get("others") or []) or ax in ((y or {}).get("others") or [])
+
+
+def same_route(hops_a, hops_b):
+    """Même route : autant de sauts, et aucun saut où deux routeurs différents ont répondu."""
+    if len(hops_a or []) != len(hops_b or []):
+        return False
+    return all(_same_router(x, y) is not False for x, y in zip(hops_a, hops_b))
+
+
+def annotate(records):
+    """Copies des traces ; chaque trace terminée reçoit previous_id (dernière trace d'avant, même sens, qui a atteint
+    sa destination) et route_changed (True / False ; None sans trace d'avant). B202 : une trace qui n'atteint pas sa
+    destination ne compare que les sauts qu'elle a vus, et ne sert pas de référence aux suivantes."""
+    last, out = {}, []
+    for r in sorted(records, key=lambda r: r["requested_at"]):
+        r = dict(r, previous_id=None, route_changed=None)
+        if r.get("status") == "done" and r.get("hops"):
+            key = (r["source"], r["destination"])
+            prev = last.get(key)
+            if prev is not None:
+                r["previous_id"] = prev["id"]
+                if r.get("reached"):
+                    r["route_changed"] = not same_route(prev["hops"], r["hops"])
+                else:
+                    seen = prev["hops"][:len(r["hops"])]
+                    r["route_changed"] = any(_same_router(x, y) is False for x, y in zip(seen, r["hops"]))
+            if r.get("reached"):
+                last[key] = r
+        out.append(r)
+    return out
+
+
+def _end(rec):
+    hops = rec.get("hops") or []
+    return hops[-1] if hops else {}
+
+
+def compare(first, second):
+    """Deux traces côte à côte, alignées par numéro de saut ; a est la plus ancienne. summary : same_route,
+    first_difference (premier saut où les routeurs diffèrent), hops, end_rtt et end_loss (au dernier saut),
+    end_rtt_delta, largest_rtt_jump (saut où le retard ajouté par rapport au saut d'avant a le plus grandi)."""
+    for r in (first, second):  # B203 : une trace en cours ou en échec n'a pas de route à comparer
+        if r.get("status", "done") != "done" or not r.get("hops"):
+            raise ValueError(f"Path trace '{r.get('id')}' has no route to compare (status: {r.get('status')})")
+    a, b = sorted((first, second), key=lambda r: r.get("requested_at") or 0)
+    ha = {h["hop"]: h for h in a.get("hops") or []}
+    hb = {h["hop"]: h for h in b.get("hops") or []}
+    rows, first_diff, jump = [], None, None
+    prev_a = prev_b = 0.0
+    for n in range(1, max(list(ha) + list(hb), default=0) + 1):
+        x, y = ha.get(n), hb.get(n)
+        if x and y:
+            same = _same_router(x, y)
+        else:  # saut présent d'un seul côté : différent s'il a répondu
+            same = False if (x or y or {}).get("address") else None
+        if same is False and first_diff is None:
+            first_diff = n
+        ra, rb = (x or {}).get("rtt_avg"), (y or {}).get("rtt_avg")
+        delta = round(rb - ra, 2) if ra is not None and rb is not None else None
+        if ra is not None and rb is not None:
+            grew = round((rb - prev_b) - (ra - prev_a), 2)
+            if grew > 0 and (jump is None or grew > jump["ms"]):
+                jump = {"hop": n, "ms": grew}
+        prev_a = ra if ra is not None else prev_a
+        prev_b = rb if rb is not None else prev_b
+        rows.append({"hop": n, "a": x, "b": y, "same_router": same, "rtt_delta": delta})
+    ea, eb = _end(a), _end(b)
+    end_rtt = [ea.get("rtt_avg"), eb.get("rtt_avg")]
+    summary = {"same_route": same_route(a.get("hops"), b.get("hops")), "first_difference": first_diff,
+               "hops": [len(ha), len(hb)], "reached": [a.get("reached"), b.get("reached")], "end_rtt": end_rtt,
+               "end_rtt_delta": round(end_rtt[1] - end_rtt[0], 2) if None not in end_rtt else None,
+               "end_loss": [ea.get("loss_pct"), eb.get("loss_pct")], "largest_rtt_jump": jump}
+    return {"a": a, "b": b, "hops": rows, "summary": summary}
+
+
 def _clean_hops(hops):
     out = []
     for h in (hops if isinstance(hops, list) else [])[:64]:
         if not isinstance(h, dict):
             continue
-        num = lambda v: round(float(v), 2) if isinstance(v, (int, float)) else None  # noqa: E731
+        # B205 : NaN / Infinity d'une sonde rendaient la réponse JSON invalide (la page Paths tombait)
+        num = lambda v: round(float(v), 2) if isinstance(v, (int, float)) and math.isfinite(v) else None  # noqa: E731
+        number = h.get("hop")
+        if not isinstance(number, int) or isinstance(number, bool):
+            if not (isinstance(number, float) and math.isfinite(number)):
+                continue
+        count = lambda v: int(v) if isinstance(v, (int, float)) and math.isfinite(v) else 0  # noqa: E731
         addr = h.get("address") if isinstance(h.get("address"), str) and IPV4_RE.match(h["address"]) else None
-        out.append({"hop": int(h.get("hop") or 0), "address": addr, "sent": int(h.get("sent") or 0),
-                    "received": int(h.get("received") or 0), "loss_pct": num(h.get("loss_pct")),
+        out.append({"hop": int(number), "address": addr, "sent": count(h.get("sent")),
+                    "received": count(h.get("received")), "loss_pct": num(h.get("loss_pct")),
                     "rtt_avg": num(h.get("rtt_avg")), "rtt_min": num(h.get("rtt_min")), "rtt_max": num(h.get("rtt_max")),
                     "others": [a for a in (h.get("others") or []) if isinstance(a, str) and IPV4_RE.match(a)][:8]})
     return out

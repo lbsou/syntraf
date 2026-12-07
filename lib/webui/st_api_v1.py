@@ -395,6 +395,12 @@ def list_paths():
                                   a.get("limit", 100)))
 
 
+@st_api_v1.get("/paths/compare")
+def compare_paths():
+    """Deux traces côte à côte : ?a=<id>&b=<id> (la plus ancienne devient a)."""
+    return jsonify(ops.compare_paths(_state(), request.args.get("a", ""), request.args.get("b", "")))
+
+
 @st_api_v1.get("/paths/<rid>")
 def get_path(rid):
     return jsonify(ops.get_path(_state(), rid))
@@ -614,6 +620,22 @@ def alerts():
     return jsonify(st_baseline.summary())
 
 
+@st_api_v1.get("/alerts/history")
+def alerts_history():
+    """Alertes refermées, gardées sur disque (lib/st_alert_history.py) : since / until (15m, 6h, 7d ou ISO),
+    kind (flow, health), metric, q (mots), limit (500 par défaut, 5000 au plus)."""
+    from lib import st_alert_history
+    since, until = _when(request.args.get("since")), _when(request.args.get("until"))
+    kind = request.args.get("kind", "")
+    if kind not in ("", "flow", "health"):
+        raise ops.OpError(400, f"Invalid kind '{kind}' (flow or health)")
+    alerts = off_loop(st_alert_history.history().query, since=since.timestamp() if since else None,
+                      until=until.timestamp() if until else None, kind=kind, metric=request.args.get("metric", ""),
+                      text=request.args.get("q", ""),
+                      limit=min(max(request.args.get("limit", 500, type=int), 1), 5000))
+    return jsonify({"alerts": alerts, "retention_days": st_alert_history.history().days})
+
+
 @st_api_v1.get("/topology/live")
 def live_topology():
     return jsonify(ops.live_topology(_state(), request.args.get("mesh_group") or None, request.args.get("at") or None))
@@ -705,6 +727,18 @@ def config_restore(version):
 
 # ------------------------------------------------------------------------------------------------------- journaux
 
+def off_loop(fn, *args, **kwargs):
+    """Travail long (lecture de fichiers) dans le pool de fils de gevent : la boucle du serveur web continue de
+    répondre aux autres pages pendant ce temps. Hors d'une requête servie par gevent (tests), appel direct."""
+    try:
+        import gevent
+        if isinstance(gevent.getcurrent(), gevent.Greenlet):
+            return gevent.get_hub().threadpool.apply(fn, args, kwargs)
+    except ImportError:
+        pass
+    return fn(*args, **kwargs)
+
+
 def log_files():
     logdir = _state()["config"].get("GLOBAL", {}).get("LOGDIR", "")
     if not logdir or not os.path.isdir(logdir):
@@ -769,20 +803,25 @@ def _when(value):
 @st_api_v1.get("/logs/search")
 def log_search():
     """Journaux du serveur et des clients, filtrés : nodes, types (séparés par des virgules), level (minimum),
-    q (mots, "expression", -exclu), since / until (15m, 6h, 2d ou ISO), limit ; format=text pour l'export."""
+    q (mots, "expression", -exclu), since / until (15m, 6h, 2d ou ISO), limit ; format=text pour l'export ;
+    with_stats=1 : {entries, lines (lues), truncated (budget de lecture atteint)}. Lu hors de la boucle du serveur
+    web (B201 : une recherche longue figeait toute l'interface)."""
     logdir, _ = log_files()
     if not logdir:
-        return jsonify([])
+        return jsonify({"entries": [], "lines": 0, "truncated": False} if request.args.get("with_stats") else [])
     split = lambda name: [x for x in request.args.get(name, "").split(",") if x]  # noqa: E731
-    entries = st_log_search.search(logdir, nodes=split("nodes") or None, types=split("types") or None,
-                                   level=request.args.get("level", ""), query=request.args.get("q", ""),
-                                   since=_when(request.args.get("since")), until=_when(request.args.get("until")),
-                                   limit=min(max(request.args.get("limit", 1000, type=int), 1), 20000))
+    stats = {}
+    entries = off_loop(st_log_search.search, logdir, nodes=split("nodes") or None, types=split("types") or None,
+                       level=request.args.get("level", ""), query=request.args.get("q", ""),
+                       since=_when(request.args.get("since")), until=_when(request.args.get("until")),
+                       limit=min(max(request.args.get("limit", 1000, type=int), 1), 20000), stats=stats)
     if request.args.get("format") == "text":
         text = "".join(f"{e['time']} [{e['node']}] {e['level']} {e['module']} ({e['where']}) - {e['message']}\n{e['detail']}"
                        for e in reversed(entries))
         return Response(text, mimetype="text/plain",
                         headers={"Content-Disposition": "attachment; filename=syntraf-logs.txt"})
+    if request.args.get("with_stats"):
+        return jsonify({"entries": entries, "lines": stats.get("lines", 0), "truncated": stats.get("truncated", False)})
     return jsonify(entries)
 
 
@@ -962,6 +1001,10 @@ OPENAPI = {
         "/api/v1/logging/syslog/test": {"post": _op("Send a test message to the syslog collector")},
         "/api/v1/config/logging": {"get": _op("Logging settings (levels, file size and count, retention in days)"),
                                    "put": _op("Update logging settings", False, True)},
+        "/api/v1/alerts/history": {"get": _op("Closed alerts kept on disk (since, until, kind=flow|health, metric, q, "
+                                              "limit)")},
+        "/api/v1/paths/compare": {"get": _op("Two path traces side by side, hop by hop (?a=&b=): same route, first "
+                                             "difference, round trip and loss at the end, largest jump")},
         "/api/v1/logs/nodes": {"get": _op("Nodes with logs (server, clients), log types and levels")},
         "/api/v1/logs/search": {"get": _op("Search the server and client logs (nodes, types, level, q, since, until, "
                                            "limit; format=text to export)")},

@@ -100,17 +100,29 @@ function highlight(text) {
     return html;
 }
 
+// Une recherche à la fois : le suivi et la saisie ne s'empilent plus sur le serveur (B201) ; une demande arrivée
+// pendant une recherche est refaite une fois, à la fin
+let inFlight = false, again = false;
 async function search() {
+    if (inFlight) { again = true; return; }
     const p = params();
     if (el("f_nodes").querySelectorAll("input").length && !picked("f_nodes").length) { render([]); return; }
     el("export").href = `/api/v1/logs/search?${p}&format=text`;
-    const r = await st.api("GET", `/api/v1/logs/search?${p}`);
-    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
-    render(r.data);
+    inFlight = true;
+    el("meta").textContent = "Searching…";
+    try {
+        const r = await st.api("GET", `/api/v1/logs/search?${p}&with_stats=1`);
+        if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+        render(r.data.entries, r.data);
+    } finally {
+        inFlight = false;
+        if (again) { again = false; search(); }
+    }
 }
 
-function render(entries) {
+function render(entries, stats) {
     el("meta").textContent = `${entries.length} entr${entries.length === 1 ? "y" : "ies"} · updated ${new Date().toLocaleTimeString()}`;
+    if (stats && stats.truncated) el("meta").textContent += ` · search stopped after ${stats.lines.toLocaleString()} lines: narrow the period, the nodes or the level`;
     if (!entries.length) {
         // Rien avec ces filtres : proposer de les élargir plutôt qu'une page vide
         const widen = [];
@@ -148,7 +160,7 @@ el("rows").addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key 
 
 function schedule() {
     clearInterval(timer);
-    if (el("f_follow").checked) timer = setInterval(search, 5000);
+    if (el("f_follow").checked) timer = setInterval(() => { if (!document.hidden) search(); }, 5000);
 }
 
 el("filters").addEventListener("change", e => { if (e.target.id === "f_follow") schedule(); else search(); });

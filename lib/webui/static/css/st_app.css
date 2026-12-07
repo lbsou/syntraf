@@ -115,3 +115,10 @@ html.st-i18n-pending body { visibility: hidden; }
 [data-bs-theme=dark] .form-switch .form-check-input:not(:checked):not(:focus) {
     --bs-form-switch-bg: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3e%3ccircle r='3' fill='rgba%280, 0, 0, 0.25%29'/%3e%3c/svg%3e");
 }
+
+/* Édition intégrée (?embed=1) : seule la fenêtre d'édition, par-dessus la page qui l'a ouverte (carte en direct) */
+html.st-embed, html.st-embed body { background: transparent !important; color-scheme: dark; }
+html.st-embed .st-topbar, html.st-embed .st-sidebar, html.st-embed .st-skip,
+html.st-embed #st-main > :not(.modal) { display: none !important; }
+.st-embed-frame { position: fixed; inset: 0; width: 100vw; height: 100vh; border: 0; z-index: 2000;
+                  background: transparent; color-scheme: dark; }

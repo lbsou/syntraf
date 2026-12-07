@@ -2349,6 +2349,16 @@ def get_path(state, rid):
     return rec
 
 
+def compare_paths(state, first, second):
+    """Deux traces alignées saut par saut (lib/st_paths.compare)."""
+    from lib import st_paths
+    recs = [get_path(state, rid) for rid in (first, second)]
+    try:
+        return st_paths.compare(*recs)
+    except ValueError as exc:
+        raise OpError(409, str(exc))
+
+
 def request_path(state, body, actor):
     """Trace du chemin de SOURCE vers DESTINATION, faite par la sonde SOURCE au prochain passage de la surveillance."""
     from lib import st_paths
