@@ -8,7 +8,8 @@ Une alerte s'ouvre après OPEN_AFTER minutes hors baseline et se ferme après CL
 (à moins de la moitié du seuil) : pas de clignotement. Pas de norme (apprentissage) avant 24 h d'historique ; un
 changement des paramètres du groupe (débit, taille de paquet, DSCP, intervalle) relance l'apprentissage.
 
-Le silence (plus aucune mesure) n'est pas jugé ici : c'est une panne, signalée en absolu par les tableaux de bord.
+Le silence (plus aucune mesure) n'est pas jugé ici : c'est une panne, signalée en absolu par les tableaux de bord et
+par l'alerte de santé flow_no_data (lib/st_flow_watch.py).
 
 Détecteurs interchangeables (DETECTORS) : un détecteur ne fait que fournir la norme d'une série ; le jugement, les
 marges et les alertes sont communs. Un détecteur appris (ML) ne s'ajoute que s'il fait mieux que « robust » sur le banc
@@ -445,6 +446,13 @@ def health_checks(snap, settings=None):
         backlog = c.get("metrics_buffer") or 0
         check("probe_backlog", uid, backlog > PROBE_BACKLOG,
               f"{backlog} measurements waiting on probe {uid} (they do not reach the server)")
+        # Reçoit mais ses réponses ne reviennent pas (test d'accessibilité, lib/st_reach.py) : W34650, deux interfaces
+        if c.get("status") == "CONNECTED":
+            lost = c.get("reply_lost") or {}
+            address = lost.get("address") or "?"
+            others = ", ".join(a for a in c.get("addresses") or [] if a != address) or "?"
+            text = f"Probe {uid} receives UDP on {address} but its replies do not come back: it probably answers by another interface ({others}); set its preferred address to the one its peers should use"
+            check("probe_reply_lost", uid, bool(lost.get("services")), text)
         # Horloge (lib/st_clock.py) : mesurée tant que la sonde est connectée
         offset, drift = c.get("clock_offset_ms"), c.get("clock_drift_ppm")
         if c.get("status") == "CONNECTED" and offset is not None:
@@ -463,6 +471,13 @@ def health_checks(snap, settings=None):
                 else:
                     text = f"Clock of probe {uid} loses {per_day} per day ({drift} ppm): is time synchronization (NTP) running on it?"
                 check("probe_clock_drift", uid, abs(drift) > limits.clock_drift_max_ppm, text)
+    # Flux attendus sans aucune mesure (lib/st_flow_watch.py) : sujet « groupe:émetteur>récepteur »
+    for f in snap.get("silent_flows", []):
+        group, sender, receiver = f["MESH_GROUP"], f["CLIENT"], f["SERVER"]
+        minutes = max(int(f.get("for_s") or 0) // 60, 1)
+        text = f"No measurement of flow {sender} → {receiver} (mesh group {group}) for {minutes} min, while both probes are connected"
+        out.append({"metric": "flow_no_data", "subject": f"{group}:{sender}>{receiver}", "anomalous": True,
+                    "explanation": text, "client": sender, "server": receiver, "mesh_group": group})
     for d in snap.get("databases", []):
         uid = d["uid"]
         check("database_down", uid, d.get("status") != "ONLINE", f"Database {uid} unreachable")
@@ -492,9 +507,12 @@ def evaluate_health(snap, now=None, book=HEALTH_BOOK, write=None, settings=None,
         alive.add(key)
         if maintenance is not None and c["metric"].startswith("probe_") and maintenance.covers_node(c["subject"]):
             continue  # sonde en maintenance : déconnexion attendue
+        if maintenance is not None and c.get("client") and maintenance.covers_flow(c.get("mesh_group"), c["client"],
+                                                                                     c.get("server")):
+            continue  # flux d'une sonde ou d'un groupe en maintenance
         verdict = Verdict(c["anomalous"], 2.0 if c["anomalous"] else 0.0, c["explanation"])
         info = {"KIND": "health", "METRIC": c["metric"], "SUBJECT": c["subject"], "MESH_GROUP": "SYNTRAF",
-                "CLIENT": c["subject"], "SERVER": ""}
+                "CLIENT": c.get("client") or c["subject"], "SERVER": c.get("server") or ""}
         for event in book.update(key, verdict, now, info):
             action = "OPENED" if event == "open" else "CLOSED"
             (log.warning if event == "open" else log.info)(f"ALERT {action}: SYNTRAF {c['explanation']}")

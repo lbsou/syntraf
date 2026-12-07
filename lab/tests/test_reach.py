@@ -61,6 +61,22 @@ def test_open_ports_are_reached_and_closed_ones_refused():
     assert listener["contacts"][f"tcp:{tcp}"] >= 1 and listener["contacts"][f"udp:{udp}"] >= 1
 
 
+def test_the_udp_echo_leaves_by_the_address_that_received_it(monkeypatch):
+    """W34650 : la sonde recevait les datagrammes du test (12 contacts) mais répondait par l'autre interface ; le
+    testeur concluait « UDP bloqué ». Une socket par adresse du poste répond par la bonne (boucle : 127.0.0.2)."""
+    from lib import st_addresses
+    monkeypatch.setattr(st_addresses, "local_interfaces",
+                        lambda: [{"address": "127.0.0.2", "prefix": 8, "interface": "lo"}])
+    udp = free_port(socket.SOCK_DGRAM)
+    t, listener = run_listener({"ID": "t", "NONCE": NONCE, "START_AT": time.time(), "DURATION_S": 2,
+                                "TCP_PORTS": [], "UDP_PORTS": [udp]})
+    result = sr.check({"ADDRESS": "127.0.0.2", "NONCE": NONCE, "TCP_PORTS": [], "UDP_PORTS": [udp]},
+                      deadline=time.time())
+    t.join(4)
+    assert result["udp"][str(udp)] == "open"
+    assert listener["contacts"][f"udp:{udp}"] >= 1
+
+
 def test_udp_echo_needs_the_test_nonce_and_never_grows():
     udp = free_port(socket.SOCK_DGRAM)
     t, _ = run_listener({"ID": "t", "NONCE": NONCE, "START_AT": time.time(), "DURATION_S": 2, "TCP_PORTS": [],
@@ -229,6 +245,19 @@ def test_inconclusive_automatic_test_is_retried_sooner(tmp_path):
     store.update(store.list()[0]["id"], status="done", verdict="unknown")  # sonde muette, résultats perdus
     sr.tick(cfg, clients, {}, {}, store, now=1000 + sr.AUTO_SETTLE_S + sr.AUTO_RETRY_S - 5)
     assert len(store.list()) == 1
+    sr.tick(cfg, clients, {}, {}, store, now=1000 + sr.AUTO_SETTLE_S + sr.AUTO_RETRY_S + 5)
+    assert len(store.list()) == 2
+
+
+def test_a_probe_whose_replies_were_lost_is_retested_sooner(tmp_path):
+    """L'alerte « réponses perdues » se ferme d'elle-même après la correction (adresse préférée) : nouveau test 30 min
+    plus tard, pas 6 h."""
+    store = sr.ReachStore(tmp_path / "reach.json")
+    cfg, clients = config(), probes("A")
+    sr.tick(cfg, clients, {}, {}, store, now=1000)
+    sr.tick(cfg, clients, {}, {}, store, now=1000 + sr.AUTO_SETTLE_S)
+    store.update(store.list()[0]["id"], status="done", verdict="partial",
+                 services={"iperf3_udp": {"port": 1, "state": "reply_lost", "detail": None}})
     sr.tick(cfg, clients, {}, {}, store, now=1000 + sr.AUTO_SETTLE_S + sr.AUTO_RETRY_S + 5)
     assert len(store.list()) == 2
 

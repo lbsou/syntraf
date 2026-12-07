@@ -18,6 +18,7 @@ from lib.st_config_diff import edges_to_restart, reuse_keys
 from lib.st_iperf3_credentials import load_or_create
 from lib import st_db_write, st_enrollment, st_log_forward, st_log_store, st_nat, st_release, st_syslog, st_updater
 from lib import st_iperf3_bundle
+from lib import st_flow_watch
 import base64
 import itertools
 
@@ -2048,6 +2049,7 @@ class Handler(StreamRequestHandler):
                             server_log.warning(f"CONTEXT: {obj.client_uid} - {dropped} POINT(S) "
                                                f"REJECTED: NOT MEASURED BY THIS CLIENT")
                         received_data['PAYLOAD'] = kept
+                        st_flow_watch.WATCH.record(kept)  # alerte « pas de données » (lib/st_flow_watch.py)
                         server_save_metric(obj, conn_db, received_data,
                                            obj.ip_address, sckt)
 

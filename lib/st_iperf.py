@@ -265,6 +265,22 @@ def iperf3_client(config, connector_key, connector_value, threads_n_processes):
         iperf3_connectors_log.error(f"iperf_client:{type(exc).__name__}:{exc}", exc_info=True)
 
 
+def listener_bind_args(bind_address, local_addresses):
+    """["-B", adresse] pour lier « iperf3 -s » à l'adresse par laquelle le pair joint cette sonde (le serveur la donne,
+    lib/st_addresses.listener_bind) : ses réponses UDP partent alors par elle, pas par la route préférée (sonde à deux
+    interfaces, W34650). Seulement si le poste a encore cette adresse : -B refuse toute autre adresse, et une adresse
+    absente (portable qui a changé de réseau) ferait échouer iperf3. Sinon, 0.0.0.0 comme avant."""
+    address = str(bind_address or "").strip()
+    if not address or address == "0.0.0.0" or address not in local_addresses:
+        return []
+    return ["-B", address]
+
+
+def _local_addresses():
+    from lib import st_addresses
+    return {a["address"] for a in st_addresses.local_interfaces()}
+
+
 #################################################################################
 ### START AN IPERF3 SERVER AS CHILD PROCESS
 #################################################################################
@@ -286,6 +302,7 @@ def iperf3_server(config, listener_key, listener_value, threads_n_processes):
         args.extend(["--rcv-timeout", DefaultValues.DEFAULT_IPERF3_RCV_TIMEOUT])
         args.append("--one-off")
         args.extend(["-p", str(config['LISTENERS'][listener_key]['PORT'])])
+        args.extend(listener_bind_args(config['LISTENERS'][listener_key].get('BIND_ADDRESS'), _local_addresses()))
         args.extend(output_args(config['GLOBAL']['IPERF3_BINARY_PATH']))
 
         ''' 

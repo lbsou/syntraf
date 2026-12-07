@@ -650,6 +650,7 @@ el("df_enable_all").addEventListener("click", () => sendFlows(true));
 function showNode(n) {
     el("lm_detail").innerHTML = `<h3 class="h6">${st.esc(n.id)}</h3><p class="mb-1">${st.badge(n.status)}${n.behind_nat ? ' <span class="badge bg-info text-dark">behind NAT</span>' : ""}</p>
         <p class="text-white-50">Mesh groups: ${n.mesh_groups.length ? n.mesh_groups.map(st.esc).join(", ") : "–"}</p>
+        <p><a class="btn btn-sm btn-outline-light" href="/diagnosis.html?uid=${encodeURIComponent(n.id)}"><i class="fas fa-stethoscope me-1"></i>Diagnose this probe</a></p>
         ${hostDetail(n.host)}`;
 }
 
@@ -670,7 +671,32 @@ function hostDetail(h) {
         ${row("Link speed", h.nic_speed_mbps ? bits(h.nic_speed_mbps * 1e6) : "unknown")}
         </tbody></table>
         <p class="text-white-50 small mb-0">${h.age_s != null ? `Measured ${Math.round(h.age_s)} s ago by the probe.` : "Value at that instant."}</p>
-        <p class="text-white-50 small mb-0">The network card counts all the traffic of the host, not only SYNTRAF.</p>`;
+        <p class="text-white-50 small mb-0">The network card counts all the traffic of the host, not only SYNTRAF.</p>
+        ${linkDetail(h.link)}`;
+}
+
+// Interfaces par lesquelles la sonde joint ses pairs et le serveur, et leur Wi-Fi (lib/st_link.py)
+const LINK_TYPE = {ethernet: "Ethernet", wifi: "Wi-Fi", vpn: "VPN", cellular: "Cellular", other: "Other"};
+function linkDetail(link) {
+    if (!link || !Object.keys(link.interfaces || {}).length) return "";
+    const users = {};
+    Object.entries(link.peers || {}).forEach(([peer, name]) => (users[name] = users[name] || []).push(peer));
+    if (link.server) (users[link.server] = users[link.server] || []).push("server");
+    const rows = Object.entries(link.interfaces).map(([name, i]) => {
+        const w = i.wifi;
+        const wifi = !w ? "" : `<div class="small">${[
+            w.ssid ? `SSID ${st.esc(w.ssid)}` : "SSID hidden by the system",
+            w.bssid ? `access point ${st.esc(w.bssid)}` : "",
+            w.signal_dbm != null ? `signal ${w.signal_dbm} dBm${w.signal_pct != null ? ` (${w.signal_pct} %)` : ""}` : "",
+            w.rx_rate_mbps != null || w.tx_rate_mbps != null ? `rate ↓ ${w.rx_rate_mbps ?? "–"} ↑ ${w.tx_rate_mbps ?? "–"} Mbit/s` : "",
+            [w.standard, w.channel != null ? `channel ${w.channel}` : "", w.band].filter(Boolean).join(", "),
+        ].filter(Boolean).join(" · ")}</div>`;
+        const weak = w && w.signal_dbm != null && w.signal_dbm < -70 ? ' <span class="badge bg-warning text-dark">weak signal</span>' : "";
+        return `<tr><td><strong>${st.esc(name)}</strong> <span class="badge bg-secondary">${LINK_TYPE[i.type] || st.esc(i.type)}</span>${weak}
+            ${i.speed_mbps ? `<span class="small text-white-50">${bits(i.speed_mbps * 1e6)}</span>` : ""}${wifi}
+            <div class="small text-white-50">Towards: ${(users[name] || []).map(st.esc).join(", ") || "–"}</div></td></tr>`;
+    }).join("");
+    return `<h4 class="h6 mt-3">Interfaces used</h4><table class="table table-sm table-borderless small mb-0"><tbody>${rows}</tbody></table>`;
 }
 
 async function load() {

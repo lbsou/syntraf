@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_header %}
+{% block title %}Probe diagnosis{% endblock %}
+{% block content %}
+{{ page_header("Probe diagnosis", "Why does this probe receive nothing? The checks SYNTRAF knows, in the order where one cause hides the next: declaration, pause, maintenance, control channel, clock, mesh groups, flows towards it, iperf3 listeners, ports, address used by each peer, reachability, measurements received, network interface. The first failed check is the cause; its action fixes it.") }}
+
+<form id="dg_form" class="row g-2 align-items-end mb-3" novalidate>
+    <div class="col-sm-5">
+        <label for="dg_probe" class="form-label">Probe</label>
+        <select class="form-select" id="dg_probe" required></select>
+    </div>
+    <div class="col-sm-4">
+        <button type="submit" class="btn btn-primary" id="dg_run"><i class="fas fa-stethoscope me-1"></i>Diagnose</button>
+    </div>
+    <div class="col-12 small">
+        <i class="fas fa-file-archive me-1"></i>Diagnostic bundle, to hand to someone without giving any access (configuration without secrets, state, addresses, reachability, diagnosis, alerts, last logs):
+        <a href="#" id="dg_bundle_one">this probe</a> · <a href="/api/v1/diagnostic-bundle" id="dg_bundle_all" download>all probes</a>
+    </div>
+</form>
+
+<section id="dg_result" hidden aria-live="polite">
+    <div id="dg_verdict" class="alert mb-3"></div>
+    <table class="table table-sm align-middle">
+        <thead><tr><th style="width:2rem"></th><th>Check</th><th>Result</th><th>Action</th></tr></thead>
+        <tbody id="dg_checks"></tbody>
+    </table>
+    <p class="small text-white-50" id="dg_when"></p>
+</section>
+
+<script>
+const el = id => document.getElementById(id);
+const ICON = {ok: ["fa-check-circle", "text-success"], info: ["fa-info-circle", "text-info"],
+              warn: ["fa-exclamation-triangle", "text-warning"], fail: ["fa-times-circle", "text-danger"],
+              skip: ["fa-minus-circle", "text-white-50"]};
+const STATE = {ok: "ok", info: "information", warn: "warning", fail: "failed", skip: "not applicable"};
+
+async function loadProbes() {
+    const r = await st.api("GET", "/api/v1/clients");
+    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    const wanted = new URLSearchParams(location.search).get("uid");
+    el("dg_probe").innerHTML = r.data.map(c => `<option value="${st.esc(c.uid)}">${st.esc(c.uid)} (${st.esc(c.status_label || c.status)})</option>`).join("");
+    if (wanted && r.data.some(c => c.uid === wanted)) { el("dg_probe").value = wanted; run(); }
+}
+
+async function run() {
+    const uid = el("dg_probe").value;
+    if (!uid) return;
+    st.setBusy(el("dg_run"), true);
+    const r = await st.api("GET", `/api/v1/clients/${encodeURIComponent(uid)}/diagnosis`);
+    st.setBusy(el("dg_run"), false);
+    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    history.replaceState(null, "", `?uid=${encodeURIComponent(uid)}`);
+    const d = r.data;
+    const kind = {ok: "alert-success", warn: "alert-warning", fail: "alert-danger"}[d.status] || "alert-secondary";
+    const v = el("dg_verdict");
+    v.className = `alert mb-3 ${kind}`;
+    v.innerHTML = `<div class="fw-bold">${st.esc(d.cause)}</div>${d.action ? `<div class="mt-1"><i class="fas fa-arrow-right me-1"></i>${st.esc(d.action)}</div>` : ""}`;
+    el("dg_checks").innerHTML = d.checks.map(c => {
+        const [icon, color] = ICON[c.status] || ICON.info;
+        const mark = c.id === d.failed ? ' class="table-active"' : "";
+        return `<tr${mark}><td><i class="fas ${icon} ${color}" title="${STATE[c.status] || st.esc(c.status)}" aria-label="${STATE[c.status] || st.esc(c.status)}"></i></td>
+            <td class="text-nowrap">${st.esc(c.title)}</td><td class="small">${st.esc(c.detail)}</td>
+            <td class="small">${c.action ? st.esc(c.action) : ""}</td></tr>`;
+    }).join("");
+    el("dg_when").textContent = `Diagnosed at ${st.time(new Date().toISOString())}.`;
+    el("dg_result").hidden = false;
+}
+
+el("dg_form").addEventListener("submit", e => { e.preventDefault(); run(); });
+el("dg_bundle_one").addEventListener("click", e => {
+    e.preventDefault();
+    if (el("dg_probe").value) location.href = `/api/v1/diagnostic-bundle?client=${encodeURIComponent(el("dg_probe").value)}`;
+});
+loadProbes();
+</script>
+{% endblock %}

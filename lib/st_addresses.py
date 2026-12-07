@@ -162,6 +162,17 @@ def choose(src, dst, store=None):
     return declared, "declared"
 
 
+def listener_bind(me, reached_by, store=None):
+    """Adresse à laquelle lier l'écouteur de me qu'un pair joint par reached_by : cette adresse si me l'a (une de ses
+    interfaces), pour que les réponses UDP partent par elle (sonde à deux interfaces, W34650) ; sinon IP_ADDRESS,
+    comme avant (adresse publique d'un NAT, nom d'hôte, adresses pas encore apprises). La sonde ne lie iperf3 qu'à
+    une adresse qu'elle a encore (lib/st_iperf.py)."""
+    store = store or LEARNED
+    if reached_by and reached_by in {a["address"] for a in store.interfaces(me["UID"])}:
+        return reached_by
+    return me.get("IP_ADDRESS")
+
+
 # ------------------------------------------------------------------------------- réseau local ou Internet
 # GLOBAL.INTERNAL_NETWORKS : sous-réseaux du réseau local (« 10.0.0.0/8, 172.16.0.0/12 ») ; un flux vers une adresse
 # de ces réseaux passe par le réseau local, sinon par Internet (carte en direct). La configuration décide seule : une

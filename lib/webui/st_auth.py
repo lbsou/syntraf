@@ -1,8 +1,13 @@
 """Authentification de l'interface web et de l'API REST.
 
-- Comptes administrateurs (mot de passe haché scrypt) et jetons d'API (pour les scripts, Prometheus, Grafana),
-  dans <config>.access.json (permissions 0600). Un jeton n'est montré qu'à sa création ; seule son empreinte
-  SHA-256 est gardée.
+- Comptes (mot de passe haché scrypt) et jetons d'API (pour les scripts, Prometheus, Grafana), dans
+  <config>.access.json (permissions 0600). Un jeton n'est montré qu'à sa création ; seule son empreinte SHA-256 est
+  gardée.
+- Rôle d'un compte, portée d'un jeton : « admin » (tout, la valeur des comptes et jetons d'avant les rôles) ou
+  « read » (lecture seule) : toute écriture répond 403, sauf la déconnexion et le changement de son propre mot de
+  passe ; la gestion des comptes et des jetons d'API est fermée. Les lectures de l'API masquent déjà les secrets ;
+  la valeur d'un jeton ne se lit que par un POST (reveal), donc refusée. Le rôle est relu à chaque requête : un
+  changement vaut tout de suite.
 - Tout est protégé, sauf /healthz, /login et les fichiers statiques : session (navigateur) ou
   « Authorization: Bearer <jeton> » (API).
 - CSRF : avec une session, une écriture (POST, PUT, PATCH, DELETE) exige l'en-tête X-Requested-With: syntraf,
@@ -40,6 +45,8 @@ SESSION_HOURS = 12
 CSRF_HEADER = ("X-Requested-With", "syntraf")
 PUBLIC_PATHS = ("/healthz", "/login")
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+ROLES = ("admin", "read")
+ADMIN_ONLY_READS = ("/api/v1/auth/users", "/api/v1/auth/tokens")  # comptes et jetons : l'affaire d'un admin
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
        "base-uri 'self'; form-action 'self'")
@@ -80,6 +87,15 @@ def write_private(path, text):
         raise
 
 
+def _check_role(role):
+    if role not in ROLES:
+        raise AccessError(f"Role: one of {', '.join(ROLES)}")
+
+
+def _admins(data):
+    return {n for n, u in data["users"].items() if u.get("role", "admin") == "admin"}
+
+
 class AccessStore:
     def __init__(self, path):
         self.path = path
@@ -100,22 +116,24 @@ class AccessStore:
 
     # -------------------------------------------------------------------------------------------- comptes
     def users(self):
-        return [{"NAME": n, "CREATED": u.get("created"), "PASSWORD_CHANGED": u.get("changed")}
-                for n, u in sorted(self._load()["users"].items())]
+        return [{"NAME": n, "CREATED": u.get("created"), "PASSWORD_CHANGED": u.get("changed"),
+                 "ROLE": u.get("role", "admin")} for n, u in sorted(self._load()["users"].items())]
 
     def has_users(self):
         return bool(self._load()["users"])
 
-    def add_user(self, name, password):
+    def add_user(self, name, password, role="admin"):
         if not NAME_RE.match(name or ""):
             raise AccessError("2 to 40 characters: letters, digits, '_', '.' or '-'")
+        _check_role(role)
         self._check_password_rules(password)
         with self._lock:
             data = self._load()
             if name in data["users"]:
                 raise AccessError(f"User '{name}' already exists", 409)
             salt, digest = _hash_password(password)
-            data["users"][name] = {"salt": salt, "hash": digest, "created": _now(), "changed": _now(), "epoch": 1}
+            data["users"][name] = {"salt": salt, "hash": digest, "created": _now(), "changed": _now(), "epoch": 1,
+                                   "role": role}
             self._save(data)
 
     def set_password(self, name, password):
@@ -137,7 +155,25 @@ class AccessStore:
                 raise AccessError(f"User '{name}' not found", 404)
             if len(data["users"]) == 1:
                 raise AccessError("The last user cannot be deleted", 409)
+            if _admins(data) == {name}:
+                raise AccessError("The last administrator cannot be deleted", 409)
             del data["users"][name]
+            self._save(data)
+
+    def role(self, name):
+        user = self._load()["users"].get(name)
+        return None if user is None else user.get("role", "admin")
+
+    def set_role(self, name, role):
+        _check_role(role)
+        with self._lock:
+            data = self._load()
+            user = data["users"].get(name)
+            if user is None:
+                raise AccessError(f"User '{name}' not found", 404)
+            if role != "admin" and _admins(data) == {name}:
+                raise AccessError("The last administrator must keep the administrator role", 409)
+            user["role"] = role
             self._save(data)
 
     def check_password(self, name, password):
@@ -159,18 +195,24 @@ class AccessStore:
 
     # -------------------------------------------------------------------------------------- jetons d'API
     def tokens(self):
-        return [{"NAME": n, "CREATED": t.get("created"), "LAST_USED": t.get("last_used")}
-                for n, t in sorted(self._load()["tokens"].items())]
+        return [{"NAME": n, "CREATED": t.get("created"), "LAST_USED": t.get("last_used"),
+                 "SCOPE": t.get("scope", "admin")} for n, t in sorted(self._load()["tokens"].items())]
 
-    def create_token(self, name):
+    def token_scope(self, name):
+        t = self._load()["tokens"].get(name)
+        return None if t is None else t.get("scope", "admin")
+
+    def create_token(self, name, scope="admin"):
         if not NAME_RE.match(name or ""):
             raise AccessError("2 to 40 characters: letters, digits, '_', '.' or '-'")
+        _check_role(scope)
         value = secrets.token_urlsafe(32)
         with self._lock:
             data = self._load()
             if name in data["tokens"]:
                 raise AccessError(f"API token '{name}' already exists", 409)
-            data["tokens"][name] = {"sha256": _token_digest(value), "created": _now(), "last_used": None}
+            data["tokens"][name] = {"sha256": _token_digest(value), "created": _now(), "last_used": None,
+                                    "scope": scope}
             self._save(data)
         return value
 
@@ -320,18 +362,48 @@ def _gate():
             return _unauthorized()
         g.actor = f"token:{name}"
         store.touch_token(name)
-        return None
+        g.read_only = store.token_scope(name) != "admin"
+        return _read_only_refusal(None)
     user = session.get("user")
     if not user or store.epoch(user) != session.get("epoch"):
         session.clear()
         return _unauthorized()
     g.actor = user
+    g.read_only = store.role(user) != "admin"
+    refusal = _read_only_refusal(user)
+    if refusal is not None:
+        return refusal
     if request.method not in SAFE_METHODS:
         if request.headers.get(CSRF_HEADER[0]) != CSRF_HEADER[1] or not _same_origin(request.headers.get("Origin")):
             r = jsonify({"error": {"message": "Request refused: cross-site request", "fields": {}}})
             r.status_code = 403
             return r
     return None
+
+
+def _own_password_change(user):
+    """Un compte en lecture seule change son propre mot de passe (corps PASSWORD seul)."""
+    if user is None or request.method != "PUT" or request.path != f"/api/v1/auth/users/{user}":
+        return False
+    body = request.get_json(silent=True)
+    return isinstance(body, dict) and set(body) == {"PASSWORD"}
+
+
+def _read_only_refusal(user):
+    """403 pour un accès en lecture seule qui écrit ou touche aux comptes et jetons ; None sinon."""
+    if not g.get("read_only"):
+        return None
+    path = request.path
+    if request.method in SAFE_METHODS:
+        if path not in ADMIN_ONLY_READS:
+            return None
+    elif path == "/logout" or _own_password_change(user):
+        return None
+    if not _wants_json() and request.method in SAFE_METHODS:
+        return "Read-only access", 403
+    r = jsonify({"error": {"message": "Read-only access: changes are not allowed", "fields": {}}})
+    r.status_code = 403
+    return r
 
 
 def _headers(response):
@@ -416,7 +488,9 @@ def _password(body):
 
 @st_auth_bp.get("/api/v1/auth/me")
 def me():
-    return jsonify({"actor": g.get("actor"), "user": session.get("user")})
+    read_only = bool(g.get("read_only"))
+    return jsonify({"actor": g.get("actor"), "user": session.get("user"), "role": "read" if read_only else "admin",
+                    "read_only": read_only})
 
 
 @st_auth_bp.get("/api/v1/auth/users")
@@ -428,23 +502,35 @@ def list_users():
 def create_user():
     body = _json_body()
     try:
-        store_of(current_app).add_user(str(body.get("NAME", "")).strip(), _password(body))
+        store_of(current_app).add_user(str(body.get("NAME", "")).strip(), _password(body),
+                                       str(body.get("ROLE") or "admin"))
     except AccessError as exc:
         return _api_error(exc)
-    _audit("CREATE_USER", f"User '{body.get('NAME')}' created")
+    _audit("CREATE_USER", f"User '{body.get('NAME')}' created (role {body.get('ROLE') or 'admin'})")
     return jsonify({"ok": True})
 
 
 @st_auth_bp.put("/api/v1/auth/users/<name>")
 def change_password(name):
+    """Corps : PASSWORD (nouveau mot de passe) et/ou ROLE (admin, read)."""
     body = _json_body()
+    if "PASSWORD" not in body and "ROLE" not in body:
+        return _api_error(AccessError("PASSWORD or ROLE required"))
     try:
-        store_of(current_app).set_password(name, _password(body))
+        if "PASSWORD" in body:
+            AccessStore._check_password_rules(_password(body))  # tout ou rien : rien n'est changé sur un refus
+        if "ROLE" in body:
+            store_of(current_app).set_role(name, str(body.get("ROLE") or ""))
+        if "PASSWORD" in body:
+            store_of(current_app).set_password(name, _password(body))
     except AccessError as exc:
         return _api_error(exc)
-    if name == session.get("user"):
-        session["epoch"] = store_of(current_app).epoch(name)  # la session en cours reste valide
-    _audit("CHANGE_PASSWORD", f"Password of '{name}' changed")
+    if "ROLE" in body:
+        _audit("CHANGE_ROLE", f"Role of '{name}' set to {body.get('ROLE')}")
+    if "PASSWORD" in body:
+        if name == session.get("user"):
+            session["epoch"] = store_of(current_app).epoch(name)  # la session en cours reste valide
+        _audit("CHANGE_PASSWORD", f"Password of '{name}' changed")
     return jsonify({"ok": True})
 
 
@@ -468,10 +554,10 @@ def create_api_token():
     body = _json_body()
     name = str(body.get("NAME", "")).strip()
     try:
-        value = store_of(current_app).create_token(name)
+        value = store_of(current_app).create_token(name, str(body.get("SCOPE") or "admin"))
     except AccessError as exc:
         return _api_error(exc)
-    _audit("CREATE_API_TOKEN", f"API token '{name}' created")
+    _audit("CREATE_API_TOKEN", f"API token '{name}' created (scope {body.get('SCOPE') or 'admin'})")
     return jsonify({"name": name, "value": value})
 
 

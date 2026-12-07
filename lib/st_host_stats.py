@@ -10,6 +10,8 @@ Bibliothèque standard uniquement.
 import math
 import time
 
+from lib import st_link
+
 MAX_AGE_S = 60  # au-delà, la valeur n'est plus celle du moment : ni publiée, ni affichée
 FIELDS = ("cpu_pct", "cpu_busiest_core_pct", "mem_used_pct", "nic_rx_bps", "nic_tx_bps", "nic_speed_mbps",
           "nic_rx_pct", "nic_tx_pct")
@@ -59,7 +61,8 @@ def from_payload(payload) -> dict:
             "mem_used_pct": None if free is None else round(100.0 - free, 1),
             "nic_rx_bps": None if rx is None else int(rx), "nic_tx_bps": None if tx is None else int(tx),
             "nic_speed_mbps": speed, "nic_rx_pct": rx_pct, "nic_tx_pct": tx_pct,
-            "nic": str(nic)[:64] if isinstance(nic, str) and nic else None}
+            "nic": str(nic)[:64] if isinstance(nic, str) and nic else None,
+            "link": st_link.clean(p.get("link"))}  # interface vers chaque pair et Wi-Fi (lib/st_link.py)
 
 
 def record(obj_client, payload, now=None):
@@ -78,6 +81,6 @@ def latest(obj_client, now=None, max_age=MAX_AGE_S):
     if age > max_age:
         return None
     values = {k: stats.get(k) for k in FIELDS}
-    if all(v is None for v in values.values()):
+    if all(v is None for v in values.values()) and not stats.get("link"):
         return None
-    return dict(values, nic=stats.get("nic"), age_s=round(max(0.0, age), 1))
+    return dict(values, nic=stats.get("nic"), link=stats.get("link"), age_s=round(max(0.0, age), 1))

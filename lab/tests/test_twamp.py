@@ -82,6 +82,37 @@ def test_a_real_echo_on_the_loopback():
         reflector.stop()
 
 
+def _echo(address, port):
+    target = {"peer": "B", "me": "A", "address": address, "dscp": 0, "mesh_group": "G", "interval": 0.5}
+    return tw.measure_once(target, port, count=3, timeout=0.5)["LOSS_PCT"]
+
+
+def test_a_reply_leaves_by_the_address_that_received_the_request():
+    """W34650 (production, 2026-12-06) : sonde à deux interfaces ; écoutant sur 0.0.0.0, le réflecteur répondait avec
+    l'adresse de la route préférée et l'émetteur (socket connectée) jetait la réponse : 100 % de pertes. Reproduit
+    sur la boucle locale : requête vers 127.0.0.2, réponse partie de 127.0.0.1."""
+    reflector = tw.Reflector(0, host="0.0.0.0", allowed=None).start()
+    try:
+        assert _echo("127.0.0.2", reflector.port) == 100.0      # le défaut, sans adresse locale déclarée
+        reflector.set_local_addresses(["127.0.0.2"])
+        assert _echo("127.0.0.2", reflector.port) == 0.0
+        assert _echo("127.0.0.1", reflector.port) == 0.0        # les autres adresses passent toujours par 0.0.0.0
+        reflector.set_local_addresses([])                       # adresse disparue (portable qui change de réseau)
+        assert reflector.local_addresses() == set()
+    finally:
+        reflector.stop()
+
+
+def test_an_address_that_cannot_be_bound_is_skipped():
+    reflector = tw.Reflector(0, host="0.0.0.0", allowed=None).start()
+    try:
+        reflector.set_local_addresses(["192.0.2.123", "127.0.0.2"])  # 192.0.2.123 : n'appartient pas à ce poste
+        assert reflector.local_addresses() == {"127.0.0.2"}
+        assert _echo("127.0.0.2", reflector.port) == 0.0
+    finally:
+        reflector.stop()
+
+
 def test_the_reply_is_never_larger_than_the_request():
     """Aucune amplification, même avec une requête minimale et le champ DSCP rapporté."""
     assert not tw.acceptable(b"\x00" * 14)  # l'en-tête seul : la réponse ferait 41 octets ou plus
@@ -396,7 +427,8 @@ def test_the_manager_starts_and_stops_a_pmtu_loop_per_target(monkeypatch):
     monkeypatch.setattr(tw.Manager, "_pmtu_loop", staticmethod(lambda t, port, stop, q, enq: started.append(t["peer"])))
     monkeypatch.setattr(tw.Manager, "_loop", staticmethod(lambda t, port, stop, q, enq: None))
     monkeypatch.setattr(tw, "Reflector", lambda port, allowed=None: type("R", (), {
-        "port": port, "start": lambda self: self, "stop": lambda self: None, "set_allowed": lambda self, a: None})())
+        "port": port, "start": lambda self: self, "stop": lambda self: None, "set_allowed": lambda self, a: None,
+        "set_local_addresses": lambda self, a: None})())
     cfg = {"GLOBAL": {"LATENCY_PORT": 18620}, "CLIENT": {"CLIENT_UID": "NODE_A"}, "CONNECTORS": {
         "c1": {"UID_SERVER": "NODE_B", "UID_CLIENT": "NODE_A", "DESTINATION_ADDRESS": "127.0.0.1", "DSCP": 0,
                "MESH_GROUP": "G", "INTERVAL": 1}}}
@@ -408,6 +440,25 @@ def test_the_manager_starts_and_stops_a_pmtu_loop_per_target(monkeypatch):
     assert started == ["NODE_B"]
     m.sync(dict(cfg, CONNECTORS={}), {}, lambda q, p: None)
     assert not m.loops
+
+
+def test_the_manager_gives_the_reflector_the_addresses_of_the_host(monkeypatch):
+    from lib import st_addresses
+    monkeypatch.setattr(st_addresses, "local_interfaces",
+                        lambda: [{"address": "127.0.0.2", "prefix": 8, "interface": "lo"}])
+    cfg = {"GLOBAL": {"LATENCY_PORT": 0}, "CLIENT": {"CLIENT_UID": "NODE_A"}, "CONNECTORS": {}}
+    m = tw.Manager()
+    try:
+        m.sync(cfg, {}, lambda q, p: None)
+        assert m.reflector.local_addresses() == {"127.0.0.2"}
+        monkeypatch.setattr(st_addresses, "local_interfaces", lambda: [])
+        m.sync(cfg, {}, lambda q, p: None)                 # relu au plus toutes les 30 s
+        assert m.reflector.local_addresses() == {"127.0.0.2"}
+        m._addresses_read_at -= tw.Manager.LOCAL_ADDRESSES_EVERY_S
+        m.sync(cfg, {}, lambda q, p: None)
+        assert m.reflector.local_addresses() == set()
+    finally:
+        m._stop_all()
 
 
 def test_probe_packets_have_their_own_rate_bucket(monkeypatch):

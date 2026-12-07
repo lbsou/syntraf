@@ -187,3 +187,110 @@ def test_users_and_tokens_are_managed_through_the_api(app_env):
     assert r.status_code == 200 and len(r.json["value"]) > 30
     assert "value" not in str(c.get("/api/v1/auth/tokens").json)
     assert c.delete("/api/v1/auth/users/alice", headers=h).status_code == 200
+
+
+# ----------------------------------------------------------------------------- accès en lecture seule
+
+def test_tokens_have_a_scope_and_users_a_role(tmp_path):
+    s = st_auth.AccessStore(str(tmp_path / "access.json"))
+    s.add_user("admin", PASSWORD)
+    s.add_user("viewer", PASSWORD, role="read")
+    assert {u["NAME"]: u["ROLE"] for u in s.users()} == {"admin": "admin", "viewer": "read"}
+    assert s.role("viewer") == "read" and s.role("admin") == "admin" and s.role("nobody") is None
+    s.create_token("ci")
+    s.create_token("grafana", scope="read")
+    assert {t["NAME"]: t["SCOPE"] for t in s.tokens()} == {"ci": "admin", "grafana": "read"}
+    assert s.token_scope("grafana") == "read"
+    with pytest.raises(st_auth.AccessError):
+        s.add_user("x", PASSWORD, role="god")
+    with pytest.raises(st_auth.AccessError):
+        s.create_token("y", scope="write")
+
+
+def test_an_existing_token_or_user_without_scope_keeps_full_access(tmp_path):
+    import json
+    path = tmp_path / "access.json"
+    s = st_auth.AccessStore(str(path))
+    s.add_user("admin", PASSWORD)
+    s.create_token("old")
+    data = json.loads(path.read_text())
+    data["users"]["admin"].pop("role", None)
+    data["tokens"]["old"].pop("scope", None)
+    path.write_text(json.dumps(data))
+    assert s.role("admin") == "admin" and s.token_scope("old") == "admin"
+
+
+def test_the_last_admin_cannot_be_demoted_or_deleted(tmp_path):
+    s = st_auth.AccessStore(str(tmp_path / "access.json"))
+    s.add_user("admin", PASSWORD)
+    s.add_user("viewer", PASSWORD, role="read")
+    with pytest.raises(st_auth.AccessError):
+        s.set_role("admin", "read")
+    with pytest.raises(st_auth.AccessError):
+        s.delete_user("admin")
+    s.set_role("viewer", "admin")
+    s.set_role("admin", "read")
+    assert s.role("admin") == "read"
+
+
+def _concrete(rule):
+    """URL d'une règle Flask, chaque paramètre remplacé par une valeur quelconque."""
+    import re
+    return re.sub(r"<(?:[^:<>]+:)?([^<>]+)>", "X1", rule.rule)
+
+
+def test_a_read_token_gets_403_on_every_change_and_cannot_reveal_a_token(app_env):
+    app = app_env["client"].application
+    value = st_auth.store_of(app).create_token("viewer", scope="read")
+    c = app.test_client()
+    h = {"Authorization": f"Bearer {value}"}
+    assert c.get("/api/v1/mesh-groups", headers=h).status_code == 200
+    assert c.get("/api/v1/status", headers=h).status_code == 200
+    assert c.get("/api/v1/config/clients", headers=h).status_code == 200
+    checked = 0
+    for rule in app.url_map.iter_rules():
+        for method in sorted((rule.methods or set()) - {"GET", "HEAD", "OPTIONS"}):
+            if rule.rule in ("/login", "/logout"):
+                continue
+            r = c.open(_concrete(rule), method=method, json={}, headers=h)
+            assert r.status_code == 403, f"{method} {rule.rule} -> {r.status_code}"
+            checked += 1
+    assert checked > 50
+    assert c.post("/api/v1/config/tokens/T1/reveal", headers=h).status_code == 403
+    assert c.get("/api/v1/auth/tokens", headers=h).status_code == 403
+    assert c.get("/api/v1/auth/users", headers=h).status_code == 403
+    assert c.get("/api/v1/auth/me", headers=h).json["read_only"] is True
+
+
+def test_a_read_only_user_reads_changes_only_their_password_and_is_named_in_the_audit(app_env):
+    app = app_env["client"].application
+    st_auth.store_of(app).add_user("viewer", PASSWORD, role="read")
+    c = app.test_client()
+    c.post("/login", data={"username": "viewer", "password": PASSWORD})
+    h = {"X-Requested-With": "syntraf"}
+    assert c.get("/api/v1/mesh-groups").status_code == 200
+    assert c.get("/home.html").status_code == 200
+    me = c.get("/api/v1/auth/me").json
+    assert me["user"] == "viewer" and me["role"] == "read" and me["read_only"] is True
+    r = c.put("/api/v1/mesh-groups/GROUP1?dry_run=1", json={"BANDWIDTH": "120K"}, headers=h)
+    assert r.status_code == 403 and "Read-only" in r.json["error"]["message"]
+    assert c.put("/api/v1/auth/users/admin", json={"PASSWORD": PASSWORD + "x"}, headers=h).status_code == 403
+    assert c.put("/api/v1/auth/users/viewer", json={"ROLE": "admin"}, headers=h).status_code == 403
+    assert c.put("/api/v1/auth/users/viewer", json={"PASSWORD": PASSWORD + "y"}, headers=h).status_code == 200
+    assert c.post("/logout", headers=h).status_code == 200
+
+
+def test_an_admin_sets_roles_and_token_scopes_through_the_api(app_env):
+    c = app_env["client"].application.test_client()
+    login(c)
+    h = {"X-Requested-With": "syntraf"}
+    assert c.post("/api/v1/auth/users", json={"NAME": "bob", "PASSWORD": PASSWORD, "ROLE": "read"},
+                  headers=h).status_code == 200
+    assert {u["NAME"]: u["ROLE"] for u in c.get("/api/v1/auth/users").json}["bob"] == "read"
+    assert c.put("/api/v1/auth/users/bob", json={"ROLE": "admin"}, headers=h).status_code == 200
+    assert {u["NAME"]: u["ROLE"] for u in c.get("/api/v1/auth/users").json}["bob"] == "admin"
+    assert c.put("/api/v1/auth/users/bob", json={"ROLE": "boss"}, headers=h).status_code == 400
+    r = c.post("/api/v1/auth/tokens", json={"NAME": "dash", "SCOPE": "read"}, headers=h)
+    assert r.status_code == 200
+    assert {t["NAME"]: t["SCOPE"] for t in c.get("/api/v1/auth/tokens").json}["dash"] == "read"
+    assert c.get("/api/v1/auth/me").json["read_only"] is False

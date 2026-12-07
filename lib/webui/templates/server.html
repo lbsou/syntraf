@@ -375,27 +375,29 @@
   </div></div>
 </template>
 
-<section class="st-card" id="access" data-sub="access" aria-labelledby="access_title">
+<section class="st-card st-admin-only" id="access" data-sub="access" aria-labelledby="access_title">
   <h2 id="access_title">Access</h2>
-  <p class="small text-white-50">Who may use this interface and the API. Every page and every API call needs a session or an API token (Authorization: Bearer). Changes are recorded in the audit log.</p>
+  <p class="small text-white-50">Who may use this interface and the API. Every page and every API call needs a session or an API token (Authorization: Bearer). Changes are recorded in the audit log. A read-only user or token sees everything (secrets stay masked) and changes nothing.</p>
   <div class="row g-4">
     <div class="col-lg-6">
-      <h3 class="h6">Administrators</h3>
-      <table class="table table-sm align-middle mb-2"><thead><tr><th>Name</th><th>Password changed</th><th></th></tr></thead>
+      <h3 class="h6">Users</h3>
+      <table class="table table-sm align-middle mb-2"><thead><tr><th>Name</th><th>Role</th><th>Password changed</th><th></th></tr></thead>
         <tbody id="ac_users"></tbody></table>
       <form id="ac_user_form" class="row g-2" novalidate>
-        <div class="col-sm-4"><input class="form-control form-control-sm" id="ac_name" placeholder="Name" aria-label="Name" autocomplete="off"></div>
-        <div class="col-sm-5"><input class="form-control form-control-sm" id="ac_pass" type="password" placeholder="Password (12 characters or more)" aria-label="Password" autocomplete="new-password"></div>
-        <div class="col-sm-3"><button type="submit" class="btn btn-sm btn-outline-light w-100">Add</button></div>
+        <div class="col-sm-3"><input class="form-control form-control-sm" id="ac_name" placeholder="Name" aria-label="Name" autocomplete="off"></div>
+        <div class="col-sm-4"><input class="form-control form-control-sm" id="ac_pass" type="password" placeholder="Password (12 characters or more)" aria-label="Password" autocomplete="new-password"></div>
+        <div class="col-sm-3"><select class="form-select form-select-sm" id="ac_role" aria-label="Role"><option value="admin">Administrator</option><option value="read">Read only</option></select></div>
+        <div class="col-sm-2"><button type="submit" class="btn btn-sm btn-outline-light w-100">Add</button></div>
       </form>
     </div>
     <div class="col-lg-6">
       <h3 class="h6">API tokens</h3>
-      <table class="table table-sm align-middle mb-2"><thead><tr><th>Name</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+      <table class="table table-sm align-middle mb-2"><thead><tr><th>Name</th><th>Scope</th><th>Created</th><th>Last used</th><th></th></tr></thead>
         <tbody id="ac_tokens"></tbody></table>
       <form id="ac_token_form" class="row g-2" novalidate>
-        <div class="col-sm-8"><input class="form-control form-control-sm" id="ac_token_name" placeholder="Name (e.g. grafana, prometheus)" aria-label="Token name" autocomplete="off"></div>
-        <div class="col-sm-4"><button type="submit" class="btn btn-sm btn-outline-light w-100">Create</button></div>
+        <div class="col-sm-6"><input class="form-control form-control-sm" id="ac_token_name" placeholder="Name (e.g. grafana, prometheus)" aria-label="Token name" autocomplete="off"></div>
+        <div class="col-sm-3"><select class="form-select form-select-sm" id="ac_token_scope" aria-label="Scope"><option value="admin">Full access</option><option value="read">Read only</option></select></div>
+        <div class="col-sm-3"><button type="submit" class="btn btn-sm btn-outline-light w-100">Create</button></div>
       </form>
       <div id="ac_token_value" class="alert alert-warning py-2 small mt-2" hidden></div>
     </div>
@@ -706,19 +708,22 @@ loadSettings(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]);
 async function loadAccess() {
     const [u, t, me] = await Promise.all([st.api("GET", "/api/v1/auth/users"), st.api("GET", "/api/v1/auth/tokens"),
                                           st.api("GET", "/api/v1/auth/me")]);
-    if (u.ok) el("ac_users").innerHTML = u.data.map(x => `<tr data-name="${st.esc(x.NAME)}"><td>${st.esc(x.NAME)}${me.ok && me.data.user === x.NAME ? ' <span class="badge bg-secondary">you</span>' : ""}</td>
+    if (u.ok) el("ac_users").innerHTML = u.data.map(x => `<tr data-name="${st.esc(x.NAME)}" data-role="${st.esc(x.ROLE)}"><td>${st.esc(x.NAME)}${me.ok && me.data.user === x.NAME ? ' <span class="badge bg-secondary">you</span>' : ""}</td>
+        <td class="small">${x.ROLE === "read" ? "Read only" : "Administrator"}</td>
         <td class="small">${st.esc(x.PASSWORD_CHANGED ? st.time(x.PASSWORD_CHANGED) : "")}</td>
-        <td class="text-end text-nowrap"><button type="button" class="btn btn-sm btn-outline-light" data-act="password">Change password…</button>
+        <td class="text-end text-nowrap"><button type="button" class="btn btn-sm btn-outline-light" data-act="role">${x.ROLE === "read" ? "Make administrator" : "Make read only"}</button>
+        <button type="button" class="btn btn-sm btn-outline-light" data-act="password">Change password…</button>
         <button type="button" class="btn btn-sm btn-outline-danger" data-act="delete">Delete</button></td></tr>`).join("");
     if (t.ok) el("ac_tokens").innerHTML = t.data.length ? t.data.map(x => `<tr data-name="${st.esc(x.NAME)}"><td>${st.esc(x.NAME)}</td>
+        <td class="small">${x.SCOPE === "read" ? "Read only" : "Full access"}</td>
         <td class="small">${st.esc(x.CREATED ? st.time(x.CREATED) : "")}</td><td class="small">${st.esc(x.LAST_USED ? st.time(x.LAST_USED) : "never")}</td>
         <td class="text-end"><button type="button" class="btn btn-sm btn-outline-danger" data-act="revoke">Revoke</button></td></tr>`).join("")
-        : '<tr><td colspan="4" class="text-white-50 small">No API token.</td></tr>';
+        : '<tr><td colspan="5" class="text-white-50 small">No API token.</td></tr>';
 }
 
 el("ac_user_form").addEventListener("submit", async e => {
     e.preventDefault();
-    const r = await st.api("POST", "/api/v1/auth/users", {NAME: el("ac_name").value.trim(), PASSWORD: el("ac_pass").value});
+    const r = await st.api("POST", "/api/v1/auth/users", {NAME: el("ac_name").value.trim(), PASSWORD: el("ac_pass").value, ROLE: el("ac_role").value});
     st.toast(r.ok ? `User “${el("ac_name").value.trim()}” added.` : r.error.message, r.ok ? "success" : "danger");
     if (r.ok) { el("ac_name").value = ""; el("ac_pass").value = ""; loadAccess(); }
 });
@@ -731,6 +736,10 @@ el("ac_users").addEventListener("click", async e => {
         if (!await st.confirm({title: `Delete user “${name}”?`, body: "This account can no longer sign in.", confirmText: "Delete", danger: true})) return;
         const r = await st.api("DELETE", `/api/v1/auth/users/${encodeURIComponent(name)}`);
         st.toast(r.ok ? `User “${name}” deleted.` : r.error.message, r.ok ? "success" : "danger");
+    } else if (b.dataset.act === "role") {
+        const role = b.closest("[data-role]").dataset.role === "read" ? "admin" : "read";
+        const r = await st.api("PUT", `/api/v1/auth/users/${encodeURIComponent(name)}`, {ROLE: role});
+        st.toast(r.ok ? (role === "read" ? `User “${name}” is now read only.` : `User “${name}” is now an administrator.`) : r.error.message, r.ok ? "success" : "danger");
     } else {
         const box = document.createElement("div");
         box.innerHTML = `<label for="ac_newpass" class="form-label">New password (12 characters or more)</label>
@@ -745,7 +754,7 @@ el("ac_users").addEventListener("click", async e => {
 
 el("ac_token_form").addEventListener("submit", async e => {
     e.preventDefault();
-    const r = await st.api("POST", "/api/v1/auth/tokens", {NAME: el("ac_token_name").value.trim()});
+    const r = await st.api("POST", "/api/v1/auth/tokens", {NAME: el("ac_token_name").value.trim(), SCOPE: el("ac_token_scope").value});
     if (!r.ok) { st.toast(r.error.message, "danger"); return; }
     const box = el("ac_token_value");
     box.hidden = false;

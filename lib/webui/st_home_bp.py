@@ -124,6 +124,11 @@ def paths():
     return render_template('paths.html')
 
 
+@st_home_bp.route('/diagnosis.html')
+def diagnosis():
+    return render_template('diagnosis.html')
+
+
 @st_home_bp.route('/tcp_tests.html')
 def tcp_tests():
     return render_template('tcp_tests.html')

@@ -24,6 +24,7 @@ body { min-height: 100vh; }
 
 /* Indicateur de mise à jour en direct */
 .st-live { display: inline-flex; align-items: center; gap: .4rem; color: #ddd; }
+.st-read-only .st-admin-only { display: none !important; }
 .st-dot { width: .6rem; height: .6rem; border-radius: 50%; background: #888; display: inline-block; }
 .st-live.ok .st-dot { background: #00bc8c; box-shadow: 0 0 6px #00bc8c; }
 .st-live.down .st-dot { background: #e74c3c; }

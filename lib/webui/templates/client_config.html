@@ -265,8 +265,8 @@ const crud = st.crud({
 });
 // ---- Accessibilité entrante (lib/st_reach.py) : les pairs essaient de joindre les ports de la sonde
 const SERVICE_LABEL = {iperf3_tcp: "iperf3 TCP", iperf3_udp: "iperf3 UDP", latency: "Latency UDP", tcp_test: "TCP tests TCP"};
-const STATE_BADGE = {open: "bg-success", blocked: "bg-danger", not_tested: "bg-secondary", unknown: "bg-secondary"};
-const STATE_TEXT = {open: "reachable", blocked: "blocked", not_tested: "not tested", unknown: "unknown"};
+const STATE_BADGE = {open: "bg-success", blocked: "bg-danger", reply_lost: "bg-warning text-dark", not_tested: "bg-secondary", unknown: "bg-secondary"};
+const STATE_TEXT = {open: "reachable", blocked: "blocked", reply_lost: "replies lost", not_tested: "not tested", unknown: "unknown"};
 const DETAIL_TEXT = {refused: "rejected (RST or ICMP)", timeout: "no answer (dropped)", unreachable: "network unreachable",
                      in_use: "port in use", off: "reflector off"};
 let reachRow = null;

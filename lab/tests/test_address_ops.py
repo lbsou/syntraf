@@ -92,7 +92,8 @@ def test_an_address_can_be_added_and_forced_for_one_peer_live(state):
 
 def test_a_preferred_address_applies_to_every_peer_live(state):
     r = ops.update_client_addresses(state, "X", {"PREFERRED": "198.51.100.9"}, "admin")
-    assert r["reconnected_clients"] == [] and set(r["reconfigured_clients"]) == {"INTERNE", "DISTANT"}
+    # X aussi : son écouteur pour INTERNE quitte 10.0.0.5 (198.51.100.9 n'est pas à X : IP_ADDRESS, plus bas)
+    assert r["reconnected_clients"] == [] and set(r["reconfigured_clients"]) == {"INTERNE", "DISTANT", "X"}
     by = {c["UID"]: c for c in toml.load(state["config_file_path"])["SERVER_CLIENT"]}
     assert by["X"]["PREFERRED_ADDRESS"] == "198.51.100.9"
     assert "OVERRIDE_DST_NODE_IP" not in by["INTERNE"] and "OVERRIDE_DST_NODE_IP" not in by["DISTANT"]
@@ -121,6 +122,35 @@ def test_an_invalid_preferred_address_is_a_field_error(state):
     with pytest.raises(ops.OpError) as e:
         ops.update_client_addresses(state, "X", {"PREFERRED": "10.0.0.5/24"}, "admin")
     assert e.value.status == 400 and set(e.value.fields) == {"PREFERRED"}
+
+
+def bind(state, me, peer):
+    listeners = state["_dict_by_node_generated_config"][me].get("LISTENERS") or {}
+    found = [e["BIND_ADDRESS"] for k, e in listeners.items() if k.endswith(f"_SERVING_{peer}")]
+    assert len(found) == 1, (me, peer, list(listeners))
+    return found[0]
+
+
+def test_listeners_follow_the_address_of_each_peer(state):
+    """W34650 : un écouteur sur 0.0.0.0 répondait par l'autre interface. L'écouteur est lié à l'adresse par
+    laquelle ce pair joint la sonde, quand la sonde l'a ; sinon (adresse publique d'un NAT, nom d'hôte) à IP_ADDRESS,
+    comme avant (la sonde ne lie iperf3 qu'à une adresse qu'elle a, lib/st_iperf.py)."""
+    assert bind(state, "X", "INTERNE") == "10.0.0.5"       # même réseau interne
+    assert bind(state, "X", "DISTANT") == "203.0.113.7"    # adresse déclarée, une interface de X
+    r = ops.update_client_addresses(state, "X", {"PREFERRED": "10.0.0.5"}, "admin")
+    assert bind(state, "X", "DISTANT") == "10.0.0.5"
+    assert "X" in r["reconfigured_clients"]                 # ses écouteurs changent : elle reçoit sa configuration
+    ops.update_client_addresses(state, "X", {"PREFERRED": "198.51.100.9"}, "admin")  # pas une adresse de X
+    assert bind(state, "X", "DISTANT") == "203.0.113.7" and bind(state, "X", "INTERNE") == "203.0.113.7"
+
+
+def test_without_learned_addresses_a_listener_keeps_the_declared_address(state, monkeypatch):
+    from lib.st_conf_validation import generate_client_config_mesh
+    monkeypatch.setattr(st_addresses, "LEARNED", st_addresses.Learned())
+    generated = {}
+    generate_client_config_mesh(state["config"], generated)
+    state["_dict_by_node_generated_config"] = generated
+    assert bind(state, "X", "INTERNE") == "203.0.113.7" and bind(state, "X", "DISTANT") == "203.0.113.7"
 
 
 def test_a_preview_changes_nothing(state):

@@ -130,7 +130,9 @@ class system_stats(object):
     def __init__(self, _config):
         self.timestamp = datetime.now()
         self._client_cfg = _config.get('CLIENT')
+        self._config = _config  # même objet que la configuration en service : connecteurs à jour (lib/st_link.py)
         self._updates = 0
+        self.link, self._link_at = None, None
         if 'CLIENT' in _config:
             nic = choose_interface(_config['CLIENT'])
             if nic:
@@ -162,6 +164,17 @@ class system_stats(object):
         if nic and nic != getattr(self, 'nic', None):
             log.info(f"NETWORK INTERFACE FOR STATISTICS: {nic}")
             self._use_nic(nic)
+
+    def _update_link(self, now=None):
+        from lib import st_link
+        now = time.monotonic() if now is None else now
+        if self._client_cfg is None or (self._link_at is not None and now - self._link_at < st_link.COLLECT_EVERY_S):
+            return
+        self._link_at = now
+        try:
+            self.link = st_link.collect(self._config)
+        except Exception as exc:  # noqa: BLE001 - une indication, jamais une panne de la sonde
+            log.debug(f"st_link.collect:{type(exc).__name__}:{exc}")
 
     def get_hasdata(self):
         return self._hasdata
@@ -196,6 +209,9 @@ class system_stats(object):
             # CPU usage : moyenne des cœurs et cœur le plus chargé
             self.cpu_pct, self.cpu_pct_usage = grab_cpu()
 
+            # Interface vers chaque pair et Wi-Fi (lib/st_link.py), toutes les 30 s
+            self._update_link()
+
             self.timestamp = datetime.now()
 
             self._hasdata = True
@@ -207,9 +223,10 @@ class system_stats(object):
     def as_dict(self):
         if hasattr(self, 'nic'):
             return {"timestamp": self.timestamp, "nic": self.nic, "mem_pct_free": self.mem_pct_free, "if_pct_usage_rx": self.if_pct_usage_rx, "if_pct_usage_tx": self.if_pct_usage_tx, "cpu_pct_usage": self.cpu_pct_usage, "cpu_pct": getattr(self, "cpu_pct", None),
-                    "nic_rx_bps": self.nic_rx_bps, "nic_tx_bps": self.nic_tx_bps, "nic_speed_mbps": self.nic_speed_mbps}
+                    "nic_rx_bps": self.nic_rx_bps, "nic_tx_bps": self.nic_tx_bps, "nic_speed_mbps": self.nic_speed_mbps,
+                    "link": self.link}
         else:
-            return {"timestamp": self.timestamp, "mem_pct_free": self.mem_pct_free, "if_pct_usage_rx": "Network interface not found, see NETWORK_INTERFACE_NAME", "if_pct_usage_tx": "Network interface not found, see NETWORK_INTERFACE_NAME", "cpu_pct_usage": self.cpu_pct_usage, "cpu_pct": getattr(self, "cpu_pct", None)}
+            return {"timestamp": self.timestamp, "mem_pct_free": self.mem_pct_free, "if_pct_usage_rx": "Network interface not found, see NETWORK_INTERFACE_NAME", "if_pct_usage_tx": "Network interface not found, see NETWORK_INTERFACE_NAME", "cpu_pct_usage": self.cpu_pct_usage, "cpu_pct": getattr(self, "cpu_pct", None), "link": self.link}
 
     hasdata = property(get_hasdata, set_hasdata)
 

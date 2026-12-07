@@ -499,21 +499,21 @@ class RateLimiter:
 class Reflector:
     """Renvoie chaque paquet de test reçu, avec le DSCP reçu quand le système le donne (Linux). Sécurité : réponse
     jamais plus grande que la requête (pas d'amplification), débit limité par source et au total, paquets mal
-    formés ignorés. Aucune donnée de la sonde n'est révélée, hormis l'heure de son horloge."""
+    formés ignorés. Aucune donnée de la sonde n'est révélée, hormis l'heure de son horloge.
+
+    Adresse source des réponses : une socket sur 0.0.0.0 répond avec l'adresse de la route préférée, pas forcément
+    celle qui a reçu la requête ; sur une sonde à deux interfaces, l'émetteur (socket connectée) jette alors la
+    réponse (W34650 en production : 100 % de pertes). D'où une socket de plus par adresse locale
+    (set_local_addresses) : le système remet la requête à la socket la plus précise, qui répond par son adresse.
+    Python n'a pas recvmsg sous Windows : IP_PKTINFO n'y est pas utilisable."""
 
     def __init__(self, port, host="0.0.0.0", allowed=frozenset()):
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind((host, int(port)))
+        self.host = host
+        self._recv_tos = hasattr(socket, "IP_RECVTOS") and hasattr(socket.socket, "recvmsg")
+        self.sock = self._open(host, int(port))
         self.port = self.sock.getsockname()[1]
-        # DF sur les réponses : une réponse pleine taille (MTU du sens retour, lib/st_pmtu.py) n'est jamais fragmentée
-        from lib import st_pmtu
-        for level, option, value in st_pmtu.df_options() or []:
-            try:
-                self.sock.setsockopt(level, option, value)
-            except OSError:
-                break
-        self.sock.settimeout(0.5)
+        self._extra = {}  # adresse locale -> socket liée à cette adresse, même port
+        self._sockets_lock = threading.Lock()
         self._stop = threading.Event()
         self._seq = 0
         # le sondage de MTU (paquets plus longs que l'écho) a son propre seau : il ne fait jamais refuser un écho
@@ -521,13 +521,29 @@ class Reflector:
         self._probe_limiter = RateLimiter()
         # Seulement ces adresses ; personne tant que la liste n'est pas posée ; None : toute source (tests seulement)
         self._allowed = None if allowed is None else frozenset(allowed)
-        self._recv_tos = hasattr(socket, "IP_RECVTOS") and hasattr(self.sock, "recvmsg")
+        self.thread = threading.Thread(target=self._run, name=f"LATENCY_REFLECTOR:{self.port}", daemon=True)
+
+    def _open(self, host, port):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((host, port))
+        except OSError:
+            s.close()
+            raise
+        # DF sur les réponses : une réponse pleine taille (MTU du sens retour, lib/st_pmtu.py) n'est jamais fragmentée
+        from lib import st_pmtu
+        for level, option, value in st_pmtu.df_options() or []:
+            try:
+                s.setsockopt(level, option, value)
+            except OSError:
+                break
         if self._recv_tos:
             try:
-                self.sock.setsockopt(socket.IPPROTO_IP, socket.IP_RECVTOS, 1)
+                s.setsockopt(socket.IPPROTO_IP, socket.IP_RECVTOS, 1)
             except OSError:
                 self._recv_tos = False
-        self.thread = threading.Thread(target=self._run, name=f"LATENCY_REFLECTOR:{self.port}", daemon=True)
+        return s
 
     def start(self):
         self.thread.start()
@@ -536,46 +552,82 @@ class Reflector:
     def set_allowed(self, addresses):
         self._allowed = frozenset(addresses)
 
+    def set_local_addresses(self, addresses):
+        """Une socket par adresse locale (en plus de 0.0.0.0) ; celles des adresses disparues sont fermées. Une
+        adresse que le système refuse (pas à ce poste, déjà prise) est ignorée."""
+        if self.host not in ("0.0.0.0", ""):
+            return
+        wanted = {str(a) for a in addresses if a and str(a) not in ("0.0.0.0", self.host)}
+        with self._sockets_lock:
+            gone = [a for a in self._extra if a not in wanted]
+            for a in gone:
+                self._extra.pop(a).close()
+            for a in sorted(wanted - set(self._extra)):
+                try:
+                    self._extra[a] = self._open(a, self.port)
+                except OSError as exc:
+                    log.debug(f"LATENCY REFLECTOR: NOT LISTENING ON {a}:{self.port} ({exc})")
+        if gone or wanted - set(gone):
+            log.debug(f"LATENCY REFLECTOR ON UDP {self.port}: LOCAL ADDRESSES {sorted(self._extra)}")
+
+    def local_addresses(self):
+        with self._sockets_lock:
+            return set(self._extra)
+
     def stop(self):
         self._stop.set()
         self.thread.join(timeout=2)
+        with self._sockets_lock:
+            for s in self._extra.values():
+                s.close()
+            self._extra.clear()
         self.sock.close()
 
     def _run(self):
-        tos_now = None
+        import select
+        import weakref
+        tos_now = weakref.WeakKeyDictionary()  # DSCP posé sur chaque socket ; oublié avec elle
         while not self._stop.is_set():
+            with self._sockets_lock:
+                sockets = [self.sock] + list(self._extra.values())
             try:
-                if self._recv_tos:
-                    data, anc, _, addr = self.sock.recvmsg(2048, socket.CMSG_SPACE(4))
-                    tos = next((c[2][0] for c in anc if c[0] == socket.IPPROTO_IP and c[1] == socket.IP_TOS), None)
-                else:
-                    data, addr = self.sock.recvfrom(2048)
-                    tos = None
-            except socket.timeout:
-                continue
-            except OSError as exc:
+                ready = select.select(sockets, [], [], 0.5)[0]
+            except (OSError, ValueError):  # une socket fermée entre-temps (adresse retirée) : on recommence
                 if self._stop.is_set():
                     return
-                if self.sock.fileno() == -1:  # socket fermée : recommencer ne ferait que tourner à vide
-                    log.error(f"LATENCY REFLECTOR on port {self.port} stopped: socket closed ({exc})")
+                if self.sock.fileno() == -1:  # socket principale fermée : recommencer ne ferait que tourner à vide
+                    log.error(f"LATENCY REFLECTOR on port {self.port} stopped: socket closed")
                     return
-                continue  # Windows : ICMP « port injoignable » remonté en erreur sur la socket
-            received = time.time()
-            allowed = self._allowed
-            if not acceptable(data) or (allowed is not None and addr[0] not in allowed and not test_admitted(data))                     or not (self._probe_limiter if len(data) > PACKET_SIZE else self._limiter).allow(addr[0]):
                 continue
-            out_tos = reply_tos(parse_sender(data), tos)
-            if out_tos is not None and out_tos != tos_now:
-                try:
-                    self.sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, out_tos)
-                    tos_now = out_tos
-                except OSError:
-                    pass
-            self._seq += 1
+            for s in ready:
+                self._handle(s, tos_now)
+
+    def _handle(self, s, tos_now):
+        try:
+            if self._recv_tos:
+                data, anc, _, addr = s.recvmsg(2048, socket.CMSG_SPACE(4))
+                tos = next((c[2][0] for c in anc if c[0] == socket.IPPROTO_IP and c[1] == socket.IP_TOS), None)
+            else:
+                data, addr = s.recvfrom(2048)
+                tos = None
+        except OSError:
+            return  # Windows : ICMP « port injoignable » remonté en erreur sur la socket ; ou socket fermée
+        received = time.time()
+        allowed = self._allowed
+        if not acceptable(data) or (allowed is not None and addr[0] not in allowed and not test_admitted(data))                 or not (self._probe_limiter if len(data) > PACKET_SIZE else self._limiter).allow(addr[0]):
+            return
+        out_tos = reply_tos(parse_sender(data), tos)
+        if out_tos is not None and out_tos != tos_now.get(s):
             try:
-                self.sock.sendto(reflect(data, received, time.time(), self._seq, received_tos=tos), addr)
+                s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, out_tos)
+                tos_now[s] = out_tos
             except OSError:
                 pass
+        self._seq += 1
+        try:
+            s.sendto(reflect(data, received, time.time(), self._seq, received_tos=tos), addr)
+        except OSError:
+            pass
 
 
 # Le serveur de cette sonde annonce-t-il qu'il accepte les points SYNTRAF_PMTU (acceptation de la sonde, lib/st_mesh.py) ?
@@ -588,10 +640,13 @@ class Manager:
     """Sur une sonde : un réflecteur, et une boucle de mesure par pair de ses connecteurs (réconciliés à chaque passe
     de la surveillance)."""
 
+    LOCAL_ADDRESSES_EVERY_S = 30  # adresses du poste relues au plus toutes les 30 s (portable qui change de réseau)
+
     def __init__(self):
         self.reflector = None
         self.loops = {}
         self.lock = threading.Lock()
+        self._addresses_read_at = None
 
     def sync(self, config, queue, enqueue):
         g = config.get("GLOBAL", {})
@@ -611,12 +666,14 @@ class Manager:
                     self.reflector.stop()
                 try:
                     self.reflector = Reflector(port, allowed=allowed_peers(config)).start()
+                    self._addresses_read_at = None  # nouveau réflecteur : ses adresses locales tout de suite
                     log.info(f"LATENCY REFLECTOR (TWAMP-LIGHT) LISTENING ON UDP {port}")
                 except OSError as exc:
                     self.reflector = None
                     log.warning(f"LATENCY REFLECTOR CANNOT LISTEN ON UDP {port}: {exc}")
             if self.reflector is not None:
                 self.reflector.set_allowed(allowed_peers(config))
+                self._sync_local_addresses()
             wanted = {(t["peer"], t["address"], t["dscp"], t["mesh_group"], t["interval"], t["bidir"], port): t
                       for t in targets(config)}
             for key in [k for k in self.loops if k not in wanted]:
@@ -630,6 +687,15 @@ class Manager:
                     # MTU du chemin : sa propre boucle (un sondage peut durer plusieurs secondes), même arrêt
                     threading.Thread(target=self._pmtu_loop, args=(t, port, stop, queue, enqueue),
                                      name=f"PMTU:{t['peer']}", daemon=True).start()
+
+    def _sync_local_addresses(self, now=None):
+        """Réponses par l'adresse qui a reçu la requête : une socket du réflecteur par adresse du poste."""
+        now = time.monotonic() if now is None else now
+        if self._addresses_read_at is not None and now - self._addresses_read_at < self.LOCAL_ADDRESSES_EVERY_S:
+            return
+        self._addresses_read_at = now
+        from lib import st_addresses
+        self.reflector.set_local_addresses([a["address"] for a in st_addresses.local_interfaces()])
 
     def _stop_all(self):
         for stop in self.loops.values():

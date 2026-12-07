@@ -124,6 +124,25 @@ def is_echo_request(data, nonce):
 
 # ------------------------------------------------------------------------------------------- sonde testée
 
+def _udp_per_address(port):
+    """Une socket UDP de plus par adresse du poste, même port : le système y remet le datagramme reçu à cette adresse,
+    et l'écho repart avec elle (sur 0.0.0.0, il partirait avec l'adresse de la route préférée). Windows l'accepte sans
+    SO_REUSEADDR ; une adresse refusée est ignorée."""
+    from lib import st_addresses
+    out = []
+    for a in st_addresses.local_interfaces():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            if sys.platform != "win32":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((a["address"], port))
+            s.setblocking(False)
+            out.append(s)
+        except OSError:
+            s.close()
+    return out
+
+
 def listen(command, now=None, stop=None):
     """Ouvre les ports demandés jusqu'à START_AT + DURATION_S : TCP (connexions acceptées puis fermées), UDP (écho
     des datagrammes au jeton du test) ; le réflecteur TWAMP admet les paquets au jeton (lib/st_twamp.py).
@@ -145,6 +164,8 @@ def listen(command, now=None, stop=None):
                 s.setblocking(False)
                 socks[s] = (proto, port)
                 result[proto][str(port)] = "listening"
+                if proto == "udp":  # réponses par l'adresse qui a reçu le test (sonde à deux interfaces, W34650)
+                    socks.update({x: (proto, port) for x in _udp_per_address(port)})
             except OSError as exc:
                 s.close()
                 in_use = getattr(exc, "errno", None) in (98, 48, 10048) or "in use" in str(exc).lower()
@@ -327,6 +348,11 @@ def service_states(rec):
                 seen.append(status)
         if "open" in seen:
             out[service] = {"port": port, "state": "open", "detail": None}
+        elif seen and proto == "udp" and (listener.get("contacts") or {}).get(f"udp:{port}", 0) > 0:
+            # la sonde a reçu les datagrammes du test, mais ses réponses ne sont pas revenues : elle répond par une
+            # autre interface (W34650), ou le retour est filtré ; pas un pare-feu à l'entrée
+            out[service] = {"port": port, "state": "reply_lost",
+                            "detail": "received by the probe, its replies did not come back"}
         elif seen:
             out[service] = {"port": port, "state": "blocked", "detail": max(set(seen), key=seen.count)}
         else:
@@ -335,12 +361,20 @@ def service_states(rec):
 
 
 def verdict(services):
-    known = [s["state"] for s in services.values() if s["state"] in ("open", "blocked")]
+    known = [s["state"] for s in services.values() if s["state"] in ("open", "blocked", "reply_lost")]
     if not known:
         return "unknown"
-    if all(s == "blocked" for s in known):
+    if all(s != "open" for s in known):
         return "blocked"
-    return "partial" if "blocked" in known else "open"
+    return "open" if all(s == "open" for s in known) else "partial"
+
+
+def reply_lost(rec):
+    """{address, services} quand la sonde a reçu le test sur address sans que ses réponses reviennent ; sinon None."""
+    if not rec:
+        return None
+    lost = sorted(k for k, v in (rec.get("services") or {}).items() if v.get("state") == "reply_lost")
+    return {"address": rec.get("address"), "services": lost} if lost else None
 
 
 class ReachStore:
@@ -528,7 +562,8 @@ def _connected(dict_of_clients, uid):
 
 def auto_requests(config, declared, dict_of_clients, reach_store, now):
     """Sondes à tester d'office : connectées depuis AUTO_SETTLE_S, non déclarées sortant seulement, jamais testées,
-    testées il y a plus de AUTO_EVERY_S (AUTO_RETRY_S si le dernier test n'a rien conclu) ou depuis une autre
+    testées il y a plus de AUTO_EVERY_S (AUTO_RETRY_S si le dernier test n'a rien conclu ou que des réponses s'y sont
+    perdues) ou depuis une autre
     adresse. Une à la fois."""
     if not _bool(config.get("GLOBAL", {}).get("REACHABILITY_CHECK"), True):
         return []
@@ -545,7 +580,7 @@ def auto_requests(config, declared, dict_of_clients, reach_store, now):
         last = reach_store.latest(uid)
         address = getattr(dict_of_clients[uid], "ip_address", None)
         every = AUTO_RETRY_S if last is not None and (last["status"] == "failed" or last.get("verdict") in (
-            None, "unknown")) else AUTO_EVERY_S
+            None, "unknown") or reply_lost(last)) else AUTO_EVERY_S  # réponses perdues : la correction se voit tôt
         if last is not None and (last["status"] in ("pending", "running") or (
                 now - last["requested_at"] < every and last.get("seen_address") == address)):
             continue
@@ -641,4 +676,4 @@ def summary(rec):
     return {"id": rec["id"], "status": rec["status"], "verdict": rec.get("verdict"), "at": rec.get("finished_at")
             or rec.get("requested_at"), "reason": rec.get("reason"), "services": rec.get("services") or {},
             "iperf3_range": (rec.get("ports") or {}).get("iperf3_range"), "error": rec.get("error"),
-            "testers": list(rec.get("testers") or {})}
+            "testers": list(rec.get("testers") or {}), "reply_lost": reply_lost(rec)}

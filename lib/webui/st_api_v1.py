@@ -531,6 +531,38 @@ def clients():
     return jsonify(st_status.clients(_state()))
 
 
+@st_api_v1.get("/clients/<uid>/diagnosis")
+def client_diagnosis(uid):
+    """« Pourquoi cette sonde ne reçoit-elle rien ? » : les contrôles dans l'ordre, une cause et une action."""
+    from lib import st_diagnosis
+    state = _state()
+    known = {c.get("UID") for c in state["config"].get("SERVER_CLIENT", [])} | set(state.get("dict_of_clients") or {})
+    if uid not in known:
+        return _error(404, f"Client '{uid}' not found")
+    logdir, _ = log_files()
+    return jsonify(st_diagnosis.diagnose(st_diagnosis.gather(state, uid, logdir=logdir or None)))
+
+
+@st_api_v1.get("/diagnostic-bundle")
+def diagnostic_bundle():
+    """Paquet de diagnostic (zip, secrets masqués) : client=<uid> pour une sonde, sinon toutes les sondes déclarées."""
+    from lib import st_bundle
+    state = _state()
+    declared = [c.get("UID") for c in state["config"].get("SERVER_CLIENT", [])]
+    known = set(declared) | set(state.get("dict_of_clients") or {})
+    wanted = request.args.get("client", "").strip()
+    if wanted and wanted not in known:
+        return _error(404, f"Client '{wanted}' not found")
+    logdir, _ = log_files()
+    now = dt.datetime.now().astimezone()
+    data = st_bundle.build(state, [wanted] if wanted else declared, logdir=logdir or None, now=now,
+                           version=st_status.DefaultValues.SYNTRAF_VERSION)
+    name = f"syntraf-diagnostic-{wanted + '-' if wanted else ''}{now:%Y%m%d-%H%M%S}.zip"
+    store.log_event(state["config_file_path"], _actor(), "DIAGNOSTIC_BUNDLE",
+                    f"Diagnostic bundle downloaded ({wanted or 'all probes'})")
+    return Response(data, mimetype="application/zip", headers={"Content-Disposition": f"attachment; filename={name}"})
+
+
 @st_api_v1.delete("/clients/<uid>")
 def forget_client(uid):
     return jsonify(ops.forget_client(_state(), uid, _actor()))
@@ -863,6 +895,8 @@ OPENAPI = {
                                   "post": _op("Create a random token ({NAME}); its value is returned once", False, True)},
         "/api/v1/config/tokens/{name}": {"delete": _op("Revoke a token", False, True, ("name",))},
         "/api/v1/config/tokens/{name}/reveal": {"post": _op("Value of a token (audited)", params=("name",))},
+        "/api/v1/clients/{uid}/diagnosis": {"get": _op("Why a probe receives nothing: checks in order, a cause and an action", params=("uid",))},
+        "/api/v1/diagnostic-bundle": {"get": _op("Diagnostic bundle (zip, secrets masked); ?client=<uid> for one probe")},
         "/api/v1/config/clients/{uid}/addresses": {
             "get": _op("Addresses of a probe (learned from its interfaces, seen by the server, added by hand) and the "
                        "address each peer uses to reach it, with the reason (forced, same_network, declared)"),

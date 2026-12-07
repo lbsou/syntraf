@@ -336,6 +336,32 @@ offset and drift are on the Clients page (clock icon), in <code>/metrics</code>
 (<code>syntraf_client_clock_offset_seconds</code>, <code>syntraf_client_clock_drift_ppm</code>) and in the « Santé de
 SYNTRAF » dashboard. The accuracy is bounded by the asymmetry of the path: under a millisecond on a LAN, a few
 milliseconds on a satellite link.</p>
+<p><strong>Interfaces used and Wi-Fi.</strong> Every 30 seconds a probe reports by which network interface its packets
+leave towards each peer and towards the server (the system's route; no packet is sent), and what that interface is:
+Ethernet, Wi-Fi, VPN, cellular or other, its speed and, for Wi-Fi, the SSID, the access point (BSSID), the signal
+(dBm; on Windows also a quality in %), the receive and transmit rates, the standard, the channel and the band. Windows
+reads them from the system (no dependency on its language); recent Windows versions may hide the SSID and BSSID from a
+service without access to the location: the signal and the rates remain. Linux reads <code>/sys/class/net</code> and
+<code>iw</code> when it is installed. They are in the details of a probe on the live map and in <code>/metrics</code>
+(<code>syntraf_client_interface_info</code>, <code>syntraf_client_peer_interface_info</code>,
+<code>syntraf_client_wifi_signal_dbm</code>, <code>syntraf_client_wifi_signal_percent</code>,
+<code>syntraf_client_wifi_rx_rate_mbps</code>, <code>syntraf_client_wifi_tx_rate_mbps</code>), so a change of
+interface or of access point stays in the history of VictoriaMetrics.</p>
+
+<h3 id="ui-diagnosis">Probe diagnosis</h3>
+<p>« Why does this probe receive nothing? » Monitoring › Probe diagnosis (or <em>Diagnose this probe</em> in the
+details of a probe on the live map) runs the checks SYNTRAF already knows, in the order where one cause hides the next:
+declared, paused, maintenance, control channel, version, clock, mesh groups, flows expected towards it, iperf3
+listeners running, ports held by another program (the probe's log of the last 24 hours), address used by each peer,
+last reachability test (including replies lost by a probe that answers by another interface), measurements received,
+network interface and Wi-Fi signal. The first failed check (or, failing that, the first warning) is the cause, with
+the action that fixes it. <code>GET /api/v1/clients/&lt;uid&gt;/diagnosis</code> gives the same report.</p>
+<p><strong>Diagnostic bundle.</strong> The same page downloads one zip file, to hand to someone (support, a colleague)
+without giving any access: the configuration on disk with every secret masked, the state of the server and of the
+probes, the open and recent alerts, and for one probe or all of them the diagnosis, the addresses (and the one used by
+each peer), the last reachability test and the last 2000 lines of its log, plus those of the server's log, with
+tokens, passwords, keys and PEM blocks masked (<code>GET /api/v1/diagnostic-bundle?client=&lt;uid&gt;</code>; each
+download is in the audit log).</p>
 
 <h3 id="ui-livemap">Live map</h3>
 <p>The probes and the links they measure, colored by the quality of the last minute: loss, voice quality (MOS),
@@ -471,7 +497,8 @@ has its own address, e.g. <code>/server.html#certificates</code>).</p>
   <li><strong>Web interface</strong>: listening address, port, HTTPS and its certificate.</li>
   <li><strong>Certificates</strong>: certificates signed by your certificate authority, for the web interface and the
     control channel (see <a href="#certificates">below</a>).</li>
-  <li><strong>Access</strong>: administrator accounts and API tokens.</li>
+  <li><strong>Access</strong>: user accounts and API tokens, each either administrator (full access) or read
+    only.</li>
   <li><strong>Global</strong>: watchdog interval <span class="badge">live</span>, clock skew tolerated by iperf3
     authentication <span class="badge">live</span>, log output, iperf3 authentication, iperf3 program, RSA key
     directory, purge of the logs at startup.</li>
@@ -584,6 +611,10 @@ be cancelled (its key is deleted).</p>
     from <code>SYNTRAF_ADMIN_PASSWORD</code>. Sign in, change it on the Server page (<em>Access</em>), delete the file.</li>
   <li><strong>Accounts and API tokens</strong> are managed on the Server page (<em>Access</em>). Scripts, Prometheus
     and Grafana use <code>Authorization: Bearer &lt;token&gt;</code>; a token is shown once and stored as a hash.</li>
+  <li><strong>Read only</strong>: a user with the read-only role, or a token created with the read-only scope, sees
+    every page and every API read (secrets stay masked) and gets <code>403</code> on any change, on revealing a token
+    and on the list of users and tokens. A read-only user may still change their own password. Accounts and tokens
+    made before roles existed keep full access; the last administrator cannot be made read only or deleted.</li>
   <li><strong>CSRF</strong>: a write made with a session needs the interface's <code>X-Requested-With</code> header
     and the same origin; the API reads JSON bodies only. After 5 failed sign-ins an address waits 5 minutes.</li>
   <li><strong>HTTPS</strong>: enable it on the Server page (<em>Web interface</em>, restart), with your certificate or

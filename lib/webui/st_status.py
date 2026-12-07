@@ -57,6 +57,7 @@ def clients(state):
             "clock_skew_seconds": getattr(obj, "clock_skew_in_seconds", None) if obj is not None else None,
             **_clock(obj),
             "mesh_groups": decl.get("MESH_GROUP_UID_LIST", []),
+            **_reply_lost(uid),
             "metrics_buffer": getattr(obj, "metrics_buffer", None) if obj is not None else None,
             "release": getattr(obj, "release_id", None) if obj is not None else None,
             "listeners": len(gen.get("LISTENERS") or {}),
@@ -65,6 +66,26 @@ def clients(state):
             "host": st_host_stats.latest(obj),  # charge du poste : CPU, mémoire, carte réseau (None si inconnue)
         })
     return rows
+
+
+def _reply_lost(uid):
+    """Dernier test d'accessibilité où la sonde a reçu sans que ses réponses reviennent (lib/st_reach.py), et ses
+    adresses apprises : l'alerte de santé probe_reply_lost les nomme."""
+    try:
+        from lib import st_addresses, st_reach
+        return {"reply_lost": st_reach.reply_lost(st_reach.store().latest(uid, finished=True)),
+                "addresses": [a["address"] for a in st_addresses.LEARNED.interfaces(uid)]}
+    except Exception:  # noqa: BLE001 - une indication : l'état s'affiche sans elle
+        return {"reply_lost": None, "addresses": []}
+
+
+def _silent_flows(state):
+    """Flux attendus sans aucune mesure depuis 10 min (lib/st_flow_watch.py)."""
+    try:
+        from lib import st_flow_watch
+        return st_flow_watch.silent_flows(state)
+    except Exception:  # noqa: BLE001 - une indication : l'état s'affiche sans elle
+        return []
 
 
 def _status_label(obj, decl):
@@ -132,6 +153,7 @@ def snapshot(state, refresh_databases=False):
         "threads": th,
         "queue_length": len(state.get("dict_data_to_send_to_server") or {}),
         "pending_clients": _pending_count(state),
+        "silent_flows": _silent_flows(state),
     }
 
 
@@ -205,6 +227,26 @@ def metrics(state):
             ("syntraf_client_nic_tx_percent", "nic_tx_pct", "Transmit usage of the probe network interface (%).")):
         metric(name, help_text, "gauge", [({"client": c["uid"]}, c["host"][field]) for c in snap["clients"]
                                           if c.get("host") and c["host"].get(field) is not None])
+    # Interface vers chaque pair et Wi-Fi (lib/st_link.py) : un changement de carte ou de borne se voit dans l'historique
+    links = [(c["uid"], c["host"]["link"]) for c in snap["clients"] if c.get("host") and c["host"].get("link")]
+    metric("syntraf_client_interface_info", "Network interface used by the probe towards its peers or the server.",
+           "gauge", [({"client": uid, "interface": name, "type": i["type"]}, 1)
+                     for uid, link in links for name, i in link["interfaces"].items()])
+    metric("syntraf_client_peer_interface_info", "Interface by which the probe reaches each peer (peer=\"server\": "
+           "the SYNTRAF server).", "gauge",
+           [({"client": uid, "peer": peer, "interface": name, "type": link["interfaces"][name]["type"]}, 1)
+            for uid, link in links
+            for peer, name in sorted(link["peers"].items()) + ([("server", link["server"])] if link["server"] else [])])
+    wifi = [({"client": uid, "interface": name, "ssid": w.get("ssid") or "", "bssid": w.get("bssid") or "",
+              "channel": "" if w.get("channel") is None else str(w["channel"]), "band": w.get("band") or ""}, w)
+            for uid, link in links for name, i in link["interfaces"].items() for w in [i.get("wifi")] if w]
+    for name, field, help_text in (
+            ("syntraf_client_wifi_signal_dbm", "signal_dbm", "Wi-Fi signal of the probe (dBm; estimated on Windows "
+                                                             "when the driver gives only a quality)."),
+            ("syntraf_client_wifi_signal_percent", "signal_pct", "Wi-Fi signal quality of the probe (%, Windows)."),
+            ("syntraf_client_wifi_rx_rate_mbps", "rx_rate_mbps", "Wi-Fi receive link rate of the probe (Mbit/s)."),
+            ("syntraf_client_wifi_tx_rate_mbps", "tx_rate_mbps", "Wi-Fi transmit link rate of the probe (Mbit/s).")):
+        metric(name, help_text, "gauge", [(labels, w[field]) for labels, w in wifi if w.get(field) is not None])
     metric("syntraf_mesh_groups", "Mesh groups by state.", "gauge",
            [({"state": s}, snap["mesh_groups_summary"][s]) for s in ("enabled", "disabled")])
     metric("syntraf_database_up", "1 if the database is reachable.", "gauge",

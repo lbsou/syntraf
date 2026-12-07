@@ -306,7 +306,8 @@ def test_the_manager_follows_the_capabilities_of_the_server_and_the_bidir_flag(m
     monkeypatch.setattr(st_twamp.Manager, "_pmtu_loop", staticmethod(lambda t, port, stop, q, enq: started.append(t["bidir"])))
     monkeypatch.setattr(st_twamp.Manager, "_loop", staticmethod(lambda t, port, stop, q, enq: None))
     monkeypatch.setattr(st_twamp, "Reflector", lambda port, allowed=None: type("R", (), {
-        "port": port, "start": lambda self: self, "stop": lambda self: None, "set_allowed": lambda self, a: None})())
+        "port": port, "start": lambda self: self, "stop": lambda self: None, "set_allowed": lambda self, a: None,
+        "set_local_addresses": lambda self, a: None})())
     conn = {"UID_SERVER": "NODE_B", "UID_CLIENT": "NODE_A", "DESTINATION_ADDRESS": "127.0.0.1", "DSCP": 0,
             "MESH_GROUP": "G", "INTERVAL": 1}
     cfg = {"GLOBAL": {"LATENCY_PORT": 18621}, "CLIENT": {"CLIENT_UID": "NODE_A"}, "CONNECTORS": {"c1": conn}}
