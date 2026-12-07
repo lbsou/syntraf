@@ -43,7 +43,7 @@ HERE = Path(__file__).resolve().parent
 CACHE = HERE / "cache"
 DIST = ROOT / "dist"
 PY_VERSION, PY_BUILD = "3.14.10", "20261124"
-IPERF3V_TAG = "v3.22.1-v4"  # v4 : hors d'ordre à chaque intervalle UDP (le paquet macOS garde l'iperf3 du système)
+IPERF3V_TAG = "v3.22.1-v5"  # v5 : deux correctifs d'ESnet (jeton RSA indéchiffrable, cookie) ; hors d'ordre depuis v4
 VM_VERSION, GRAFANA_VERSION = "v1.157.0", "13.3.2"
 
 TARGETS = {

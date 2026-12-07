@@ -1,6 +1,6 @@
 # SYNTRAF roadmap
 
-`[X]` done, `[~]` partly done, `[ ]` to do. Updated 2026-11-23 (version 0.45).
+`[X]` done, `[~]` partly done, `[ ]` to do. Updated 2026-12-06 (version 0.45).
 
 ## Done
 
@@ -26,7 +26,7 @@ v0.4 - The makeover aka CINDERELLA
  [X] Edit clients, mesh groups, profiles, databases, tokens and server settings from the webui (no TOML editing)
  [X] Description field for group and client
  [X] Show in webui the potential and actual client bandwidth usage
- [~] Visual map: live map of probes and links with time replay; editing from the map still to do
+ [~] Visual map: live map of probes and links with time replay; flows disabled from the map; other editing still to do
  [X] Remote action: pause (the probe stays connected, nobody measures it)
  [X] Fix memory leak in client status webui [FIXED 2022-07-13 - LBS]
 
@@ -84,8 +84,9 @@ v1.1 - Tell someone aka HERALD
 
 v1.2 - See further aka LENS
  [ ] IPv6 flows, side by side with IPv4
- [X] Out-of-order packets (iperf3v 3.22.1-v4 reports them at every interval; Grafana and live map)
+ [X] Out-of-order packets (iperf3v reports them at every interval since 3.22.1-v4; Grafana and live map)
  [X] Remote updates deliver iperf3v too (bundle per platform, in the folder of each release, catch-up at connection)
+ [X] iperf3v 3.22.1-v5: two ESnet fixes from after 3.22.1 (RSA token that fails to decrypt, unterminated cookie)
  [ ] One-way latency (the probe clock offset is already measured)
  [X] Path MTU discovery, alert when it drops (echo with DF, both directions; drop and fragmentation alerts)
  [ ] Application probes: DNS resolution, HTTP(S) (TTFB, TLS), TCP connect to targets outside the mesh
