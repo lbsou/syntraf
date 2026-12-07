@@ -449,8 +449,24 @@ def test_each_direction_shows_its_one_way_delay_with_its_margin():
     d = {(x["from"], x["to"]): x for x in link["directions"]}
     assert (d[("A", "B")]["owd_ms"], d[("A", "B")]["owd_err_ms"], d[("A", "B")]["owd_reliable"]) == (41.0, 0.3, True)
     assert d[("A", "B")]["grade"]["owd"] == "green"
-    assert d[("B", "A")]["owd_reliable"] is False and d[("B", "A")]["grade"]["owd"] == "nodata"  # jamais coloré
+    # 6 ± 9 ms : marge trop large pour la valeur, mais [0, 15] reste sous 50 ms : vert sans doute possible
+    assert d[("B", "A")]["owd_reliable"] is False and d[("B", "A")]["grade"]["owd"] == "green"
+    assert d[("A", "B")]["owd_uncertain"] is False and d[("B", "A")]["owd_uncertain"] is False
     assert lm.GRADES["owd"] == (50, 100, 150)
+
+
+def test_a_one_way_delay_is_coloured_unless_its_margin_crosses_a_threshold():
+    # Production : horloges bornées à 1-5 ms par sonde, marge ~5-9 ms pour 5-10 ms ; la carte était toute grise
+    cases = {("A", "B"): (45.0, 9.0, False), ("B", "A"): (-12.0, 9.0, False), ("A", "C"): (120.0, 2.0, False),
+             ("C", "B"): (None, None, None)}
+    metrics = dict(METRICS, owd={k: v[0] for k, v in cases.items() if v[0] is not None},
+                   owd_err={k: v[1] for k, v in cases.items() if v[1] is not None},
+                   owd_reliable={k: v[2] for k, v in cases.items() if v[2] is not None})
+    d = {(x["from"], x["to"]): x for l in lm.build(FLOWS, CLIENTS, metrics)["links"] for x in l["directions"]}
+    assert (d[("A", "B")]["grade"]["owd"], d[("A", "B")]["owd_uncertain"]) == ("green", True)    # [36, 54] : 50 franchi
+    assert (d[("B", "A")]["grade"]["owd"], d[("B", "A")]["owd_uncertain"]) == ("nodata", False)  # horloges incohérentes
+    assert (d[("A", "C")]["grade"]["owd"], d[("A", "C")]["owd_uncertain"]) == ("orange", False)  # [118, 122]
+    assert (d[("C", "B")]["grade"]["owd"], d[("C", "B")]["owd_uncertain"]) == ("nodata", False)
 
 
 def test_the_one_way_delay_is_hidden_when_the_echo_is_disabled():

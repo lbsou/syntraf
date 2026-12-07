@@ -1402,7 +1402,6 @@
  "SYNTRAF clock not synchronized": "horloge SYNTRAF non synchronisée",
  "SYNTRAF clock ±{0} ms": "horloge SYNTRAF ±{0} ms",
  "One-way delay": "Latence aller simple",
- "clock uncertain": "horloge peu sûre",
  "{0} ms ± {1} ms": "{0} ms ± {1} ms",
  "replies lost": "réponses perdues",
  "received by the probe, its replies did not come back": "reçu par la sonde, ses réponses ne sont pas revenues",
@@ -1734,5 +1733,8 @@
  "Also used by {0}, and a run holds it more than {1} s: choose another port": "Déjà utilisé par {0}, et une passe le garde plus de {1} s : choisissez un autre port",
  "Unknown type “{0}”: choose the type of this target.": "Type inconnu « {0} » : choisissez le type de cette cible.",
  "Microsoft Teams Network Assessment Tool": "Microsoft Teams Network Assessment Tool",
- "Teams — MNAT": "Teams — MNAT"
+ "Teams — MNAT": "Teams — MNAT",
+ "colour uncertain": "couleur incertaine",
+ "clocks not comparable": "horloges non comparables",
+ "faded: the clock margin crosses a threshold": "pâli : la marge des horloges franchit un seuil"
 }

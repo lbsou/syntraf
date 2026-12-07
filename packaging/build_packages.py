@@ -636,10 +636,16 @@ def build(target, role, version):
             binary = next(m for m in z.getmembers() if m.isfile() and m.name.endswith("/bin/iperf3v"))
             a.add_bytes("payload/bin/iperf3v", z.extractfile(binary).read(), 0o755)
     a.close()
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    with open(DIST / "SHA256SUMS", "a", encoding="ascii") as f:
-        f.write(f"{digest}  {path.name}\n")
+    record_sum(path)
     return path
+
+
+def record_sum(path):
+    """Ajoute l'empreinte de l'archive à dist/SHA256SUMS, en fins de ligne Unix : joint à la release, il doit passer
+    « sha256sum -c » sous Linux même quand la construction se fait sous Windows."""
+    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    with open(DIST / "SHA256SUMS", "a", encoding="ascii", newline="\n") as f:
+        f.write(f"{digest}  {Path(path).name}\n")
 
 
 def server_release(version):

@@ -49,6 +49,21 @@ def grade(kind, value):
     return "green" if value < a else "yellow" if value < b else "orange" if value < c else "red"
 
 
+def owd_grade(value, err, reliable):
+    """(note, incertaine) de la latence d'un sens. La marge (somme des bornes d'erreur des deux horloges, ~la moitié
+    de la latence de chaque sonde vers le serveur) dépasse souvent 10 % de la valeur sur un WAN : la couleur reste
+    sûre si tout l'intervalle [valeur - marge, valeur + marge] tombe dans la même bande ; sinon couleur de la valeur,
+    marquée incertaine. Plus négative que la marge : horloges non comparables, pas de couleur."""
+    if value is None:
+        return "nodata", False
+    if reliable:
+        return grade("owd", value), False
+    err = abs(err) if err is not None else None
+    if err is None or value < -err:
+        return "nodata", False
+    return grade("owd", value), grade("owd", max(value - err, 0.0)) != grade("owd", value + err)
+
+
 def _query(vm, expr, at):
     return vm.query(expr) if at is None else vm.query(expr, time=at)
 
@@ -262,13 +277,14 @@ def build(flows, clients, metrics, mesh_group=None, alerts=None, paths=None, dis
                  "ooo_pct": m.get("ooo", {}).get((a, b, g)),
                  "pmtu_bytes": int(pmtu) if pmtu is not None else None,
                  "pmtu_capped": pmtu is not None and (a, b, g) in e.get("pmtu_capped", {}),
-                 # latence de ce sens (écho, horloge SYNTRAF) : avec sa marge ; non fiable, jamais colorée
+                 # latence de ce sens (écho, horloge SYNTRAF) : avec sa marge (voir owd_grade)
                  "owd_ms": e.get("owd", {}).get((a, b)), "owd_err_ms": e.get("owd_err", {}).get((a, b)),
                  "owd_reliable": e.get("owd_reliable", {}).get((a, b))}
             # Qualité de CE sens (la carte dessine une flèche par sens) ; le RTT est celui de la paire
             d["grade"] = {"loss": grade("loss", d["loss_pct"]), "jitter": grade("jitter", d["jitter_ms"]),
                           "mos": grade("mos", d["mos"]), "ooo": grade("ooo", d["ooo_pct"]),
-                          "owd": grade("owd", d["owd_ms"]) if d["owd_reliable"] else "nodata"}
+                          "owd": None}
+            d["grade"]["owd"], d["owd_uncertain"] = owd_grade(d["owd_ms"], d["owd_err_ms"], d["owd_reliable"])
             path = (paths or {}).get((a, b, g)) or {}
             d["via"], d["address"] = path.get("via", "unknown"), path.get("address")
             link["directions"].append(d)

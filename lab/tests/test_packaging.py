@@ -379,3 +379,15 @@ def test_a_python_without_zstd_falls_back_on_the_zstd_tool(tmp_path, monkeypatch
     monkeypatch.setattr(bp.shutil, "which", lambda name: None)
     with pytest.raises(SystemExit):
         bp._zst_members(archive, "python/licenses/")
+
+
+def test_sha256sums_has_unix_line_endings(tmp_path, monkeypatch):
+    # Joint à la release GitHub : en CRLF (construction sous Windows), « sha256sum -c » échoue sous Linux
+    monkeypatch.setattr(bp, "DIST", tmp_path)
+    for name in ("a.tar.gz", "b.zip"):
+        (tmp_path / name).write_bytes(name.encode())
+        bp.record_sum(tmp_path / name)
+    data = (tmp_path / "SHA256SUMS").read_bytes()
+    assert b"\r" not in data and data.count(b"\n") == 2
+    import hashlib
+    assert data.startswith(hashlib.sha256(b"a.tar.gz").hexdigest().encode() + b"  a.tar.gz\n")

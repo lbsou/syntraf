@@ -287,6 +287,7 @@ function arrowData(l, d, metric) {
     const icon = (ICON[d.via] || "") + (off ? "⊘" : "");  // sur chaque flèche : les deux sens d'une paire sont décalés
     return {id: edgeId(l, d), source: d.from, target: d.to, color: off === "full" ? COLORS.off : COLORS[g],
             dashed: g === "nodata" && !off ? 1 : 0, off: off === "full" ? 1 : 0,
+            uncertain: metric === "owd" && d.owd_uncertain && !off ? 1 : 0,
             alert: alerted ? 1 : 0, via: d.via || "unknown", icon, value, raw: l, dir: d};
 }
 
@@ -306,6 +307,7 @@ function pairData(l, metric) {
             cA: COLORS[grade(dA)], cB: COLORS[grade(dB)], atA: value(dA),
             atB: metric === "rtt" ? show(l.rtt_ms) : value(dB),
             dashed: grade(dA) === "nodata" && grade(dB) === "nodata" ? 1 : 0, off: allOff ? 1 : 0, alert: alerted,
+            uncertain: metric === "owd" && !allOff && [dA, dB].some(d => d && d.owd_uncertain) ? 1 : 0,
             via: vias.length === 1 ? vias[0] : "mixed",
             icon: vias.map(v => ICON[v] || "").join("") + (offs.some(o => o) ? "⊘" : ""), raw: l};
 }
@@ -369,7 +371,8 @@ function legend(grades, metric) {
     const unit = {loss: " %", mos: "", rtt: " ms", jitter: " ms", ooo: " %", owd: " ms"}[metric];
     el("lm_legend").innerHTML = [["green", `${better} ${a}${unit}`], ["yellow", `${better} ${b}${unit}`],
         ["orange", `${better} ${c}${unit}`], ["red", `${worse} ${c}${unit}`], ["nodata", "no data"]]
-        .map(([g, t]) => `<span class="me-2"><span class="d-inline-block align-middle me-1" style="width:1.4rem;height:.3rem;background:${COLORS[g]}"></span>${st.esc(t)}</span>`).join("");
+        .map(([g, t]) => `<span class="me-2"><span class="d-inline-block align-middle me-1" style="width:1.4rem;height:.3rem;background:${COLORS[g]}"></span>${st.esc(t)}</span>`).join("")
+        + (metric === "owd" ? `<span class="me-2"><span class="d-inline-block align-middle me-1" style="width:1.4rem;height:.3rem;background:${COLORS.green};opacity:.4"></span>${st.esc("faded: the clock margin crosses a threshold")}</span>` : "");
 }
 
 function render(data) {
@@ -414,6 +417,9 @@ function render(data) {
                 {selector: "edge[?icon]", style: {label: "data(icon)", "text-background-opacity": 1,
                     "text-background-color": "#1e1e1e", "text-background-padding": 2, "text-background-shape": "roundrectangle"}},
                 {selector: "edge[dashed = 1]", style: {"line-style": "dashed", "line-dash-pattern": [5, 3], width: 2}},
+                // Latence d'un sens dont la marge des horloges franchit un seuil : couleur gardée, pâlie (le style
+                // du trait dit déjà le chemin, l'absence de mesure et la désactivation)
+                {selector: "edge[uncertain = 1]", style: {opacity: 0.4}},
                 // Mesures désactivées (cloisonnement, exclusion...) : points gris espacés
                 {selector: "edge[off = 1]", style: {"line-style": "dashed", "line-dash-pattern": [2, 6], width: 3}},
                 {selector: "edge[alert = 1]", style: {"overlay-color": "#e74c3c", "overlay-opacity": 0.3, "overlay-padding": 6}},
@@ -500,7 +506,7 @@ function showLink(l, dir) {
                 <span><span class="text-white-50">MOS</span> ${fmt(d.mos, v => v.toFixed(2))}</span>
                 <span><span class="text-white-50">Out of order</span> ${fmt(d.ooo_pct, v => v.toFixed(1) + " %")}</span>
                 <span><span class="text-white-50">Path MTU</span> ${fmt(d.pmtu_bytes, v => (d.pmtu_capped ? "≥ " : "") + v + " B")}</span>
-                <span${d.owd_reliable === false ? ' class="text-white-50"' : ""}><span class="text-white-50">One-way delay</span> ${fmt(d.owd_ms, v => `${v.toFixed(1)} ms ± ${(d.owd_err_ms || 0).toFixed(1)} ms`)}${d.owd_reliable === false && d.owd_ms !== null && d.owd_ms !== undefined ? ` <span class="ms-1">clock uncertain</span>` : ""}</span>
+                <span${d.owd_reliable === false ? ' class="text-white-50"' : ""}><span class="text-white-50">One-way delay</span> ${fmt(d.owd_ms, v => `${v.toFixed(1)} ms ± ${(d.owd_err_ms || 0).toFixed(1)} ms`)}${d.owd_uncertain ? ` <span class="ms-1">${st.esc("colour uncertain")}</span>` : d.owd_reliable === false && d.owd_ms !== null && d.owd_ms !== undefined && (d.grade || {}).owd === "nodata" ? ` <span class="ms-1">${st.esc("clocks not comparable")}</span>` : ""}</span>
             </div>${disabledDetail(l, d)}</div>`).join("")}`;
 }
 
