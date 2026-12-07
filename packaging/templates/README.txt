@@ -2,6 +2,8 @@ SYNTRAF : installation hors ligne
 =================================
 
 Ce package contient tout ce qu'il faut, sans accès Internet : Python, les dépendances, SYNTRAF et iperf3v.
+Logiciels tiers (versions, licences, sources) : THIRD_PARTY_NOTICES.txt ; textes des licences installés dans
+<préfixe>/app/licenses/.
 macOS : iperf3 du système, 3.17 ou plus récent (brew install iperf3), en attendant iperf3v pour Mac.
 
 Sonde

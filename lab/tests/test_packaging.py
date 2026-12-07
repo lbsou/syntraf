@@ -121,30 +121,32 @@ def test_the_macos_package_lifts_the_quarantine():
 
 # ---------------------------------------------------------------- bundles iperf3v (livraison par la mise à jour)
 
-def fake_fork_release(tmp_path, monkeypatch):
-    """Archives de la release du fork (Linux, Windows, macOS) et leur SHA256SUMS, servies par un faux fetch."""
+def fake_fork_release(tmp_path, monkeypatch, notices=True):
+    """Archives de la release du fork (Linux, Windows, macOS) et leur SHA256SUMS, servies par un faux fetch. Chaque
+    archive porte, comme la vraie, LICENSE et PATCHLOG ; THIRD_PARTY_NOTICES.txt depuis v3.22.1-v6 (notices)."""
     import hashlib
     v = bp.IPERF3V_TAG[1:]
     files = {}
-    lin = tmp_path / f"iperf3v-{v}-linux-x86_64.tar.gz"
-    with tarfile.open(lin, "w:gz") as t:
-        for name, data in ((f"iperf3v-{v}-linux-x86_64/bin/iperf3v", b"LINUX"), (f"iperf3v-{v}-linux-x86_64/PATCHLOG", b"p")):
-            info = tarfile.TarInfo(name)
-            info.size = len(data)
-            t.addfile(info, io.BytesIO(data))
-    files[lin.name] = lin
+
+    def docs(plat):
+        out = [("LICENSE", b"BSD " + plat.encode()), ("PATCHLOG", b"p")]
+        return out + ([("THIRD_PARTY_NOTICES.txt", b"TPN " + plat.encode())] if notices else [])
+
+    for plat, binary, data in (("linux-x86_64", "bin/iperf3v", b"LINUX"), ("macos-arm64", "bin/iperf3v", b"MAC")):
+        path = tmp_path / f"iperf3v-{v}-{plat}.tar.gz"
+        with tarfile.open(path, "w:gz") as t:
+            for name, content in [(binary, data)] + docs(plat):
+                info = tarfile.TarInfo(f"iperf3v-{v}-{plat}/{name}")
+                info.size = len(content)
+                t.addfile(info, io.BytesIO(content))
+        files[path.name] = path
     win = tmp_path / f"iperf3v-{v}-windows-x86_64.zip"
     with zipfile.ZipFile(win, "w") as z:
         z.writestr(f"iperf3v-{v}-windows-x86_64/iperf3v.exe", b"WIN")
         z.writestr(f"iperf3v-{v}-windows-x86_64/cygwin1.dll", b"DLL")
-        z.writestr(f"iperf3v-{v}-windows-x86_64/LICENSE", b"l")
+        for name, content in docs("windows-x86_64"):
+            z.writestr(f"iperf3v-{v}-windows-x86_64/{name}", content)
     files[win.name] = win
-    mac = tmp_path / f"iperf3v-{v}-macos-arm64.tar.gz"
-    with tarfile.open(mac, "w:gz") as t:
-        info = tarfile.TarInfo(f"iperf3v-{v}-macos-arm64/bin/iperf3v")
-        info.size = 3
-        t.addfile(info, io.BytesIO(b"MAC"))
-    files[mac.name] = mac
     sums = tmp_path / "SHA256SUMS"
     sums.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {n}\n" for n, p in files.items()))
     monkeypatch.setattr(bp, "fetch", lambda url, name: sums if name.endswith("SHA256SUMS") else files[name])
@@ -161,9 +163,13 @@ def test_bundles_come_from_the_fork_release_with_checked_digests(tmp_path, monke
     v = fake_fork_release(tmp_path, monkeypatch)
     version, bundles = bp.iperf3v_bundles()
     assert version == v and set(bundles) == {"linux-x86_64", "windows-x86_64", "macos-arm64"}
-    assert members(bundles["linux-x86_64"]) == {"iperf3v": b"LINUX"}
-    assert members(bundles["windows-x86_64"]) == {"iperf3v.exe": b"WIN", "cygwin1.dll": b"DLL"}
-    assert members(bundles["macos-arm64"]) == {"iperf3v": b"MAC"}
+    assert members(bundles["linux-x86_64"]) == {"iperf3v": b"LINUX", "LICENSE": b"BSD linux-x86_64",
+                                                "THIRD_PARTY_NOTICES.txt": b"TPN linux-x86_64"}
+    assert members(bundles["windows-x86_64"]) == {"iperf3v.exe": b"WIN", "cygwin1.dll": b"DLL",
+                                                  "LICENSE": b"BSD windows-x86_64",
+                                                  "THIRD_PARTY_NOTICES.txt": b"TPN windows-x86_64"}
+    assert members(bundles["macos-arm64"]) == {"iperf3v": b"MAC", "LICENSE": b"BSD macos-arm64",
+                                               "THIRD_PARTY_NOTICES.txt": b"TPN macos-arm64"}
     again = bp.iperf3v_bundles()[1]  # reproductible : même empreinte à chaque construction
     assert all(again[p].read_bytes() == bundles[p].read_bytes() for p in bundles)
 
@@ -208,3 +214,168 @@ def test_the_bundles_have_their_own_signed_manifest(tmp_path, monkeypatch):
     assert manifest["syntraf_version"] == "0.45.200" and set(manifest["bundles"]) == {"linux-x86_64", "windows-x86_64", "macos-arm64"}
     assert (tmp_path / "dist" / "syntraf-iperf3v-0.45.200.json.sig").is_file()
     assert all((tmp_path / "dist" / e["file"]).is_file() for e in manifest["bundles"].values())
+
+
+# ---------------------------------------------------------------- licences des composants tiers
+
+def test_a_bundle_without_the_fork_notices_still_keeps_the_iperf3_license(tmp_path, monkeypatch, capsys):
+    """Release du fork antérieure à v3.22.1-v6 : pas de THIRD_PARTY_NOTICES.txt ; LICENSE reste, avec un avertissement."""
+    monkeypatch.setattr(bp, "IPERF3V_NOTICES_REQUIRED", False)  # retour à une release antérieure
+    fake_fork_release(tmp_path, monkeypatch, notices=False)
+    _, bundles = bp.iperf3v_bundles()
+    assert set(members(bundles["linux-x86_64"])) == {"iperf3v", "LICENSE"}
+    assert "THIRD_PARTY_NOTICES.txt" in capsys.readouterr().out
+
+
+def fake_python_full(tmp_path, monkeypatch, triple):
+    """Archive « full » de python-build-standalone (licences seulement) et son SHA256SUMS, servies par un faux fetch."""
+    import hashlib
+    name = f"cpython-{bp.PY_VERSION}+{bp.PY_BUILD}-{triple}-debug-full.tar.zst"
+    path = tmp_path / name
+    with tarfile.open(path, "w:zst") as t:
+        for member, data in (("python/licenses/LICENSE.cpython.txt", b"PSF"),
+                             ("python/licenses/LICENSE.openssl-3.txt", b"APACHE"),
+                             ("python/install/bin/python3", b"ELF")):
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    sums = tmp_path / "PBS-SHA256SUMS"
+    sums.write_text(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n")
+    fetched = []
+    monkeypatch.setattr(bp, "fetch", lambda url, n: fetched.append(n) or (sums if n.endswith("SHA256SUMS") else path))
+    monkeypatch.setattr(bp, "CACHE", tmp_path / "cache")
+    return fetched
+
+
+def test_python_licenses_come_from_the_full_archive_of_the_same_build(tmp_path, monkeypatch):
+    """install_only n'a que la licence de CPython : celles d'OpenSSL, libffi, sqlite... sont dans l'archive full."""
+    fetched = fake_python_full(tmp_path, monkeypatch, "x86_64-unknown-linux-gnu")
+    lic = bp.python_licenses("linux-x86_64")
+    assert lic == {"LICENSE.cpython.txt": b"PSF", "LICENSE.openssl-3.txt": b"APACHE"}
+    fetched.clear()
+    assert bp.python_licenses("linux-x86_64") == lic and fetched == []  # en cache : plus rien à télécharger
+
+
+def test_python_licenses_refuse_an_archive_with_the_wrong_digest(tmp_path, monkeypatch):
+    import pytest
+    fake_python_full(tmp_path, monkeypatch, "x86_64-unknown-linux-gnu")
+    (tmp_path / "PBS-SHA256SUMS").write_text(f"{'0' * 64}  cpython-{bp.PY_VERSION}+{bp.PY_BUILD}-x86_64-unknown-linux-gnu-debug-full.tar.zst\n")
+    with pytest.raises(SystemExit):
+        bp.python_licenses("linux-x86_64")
+
+
+def notice_entries(tmp_path, monkeypatch, target, role, notices=True):
+    fake_fork_release(tmp_path, monkeypatch, notices=notices)
+    fork_fetch = bp.fetch
+    pbs = tmp_path / "pbs"
+    pbs.mkdir()
+    fake_python_full(pbs, monkeypatch, bp.TARGETS[target]["python"])
+    pbs_fetch = bp.fetch
+    vm_license = tmp_path / "vm-LICENSE"
+    vm_license.write_bytes(b"VM APACHE")
+
+    def fetch(url, name):
+        if "python-build-standalone" in url:
+            return pbs_fetch(url, name)
+        if "VictoriaMetrics" in url:
+            return vm_license
+        return fork_fetch(url, name)
+
+    monkeypatch.setattr(bp, "fetch", fetch)
+    monkeypatch.setattr(bp, "CACHE", tmp_path / "cache")
+    return dict(bp.third_party_files(target, role, ["Flask-3.1.3-py3-none-any.whl", "gevent-26.9.0-cp314-x.whl"]))
+
+
+def test_the_notice_lines_fit_in_116_columns_except_unbreakable_urls(tmp_path, monkeypatch):
+    """Phrases ajoutées selon la plateforme ou le rôle : remises en forme comme le reste (lisible dans un terminal)."""
+    for target, role in (("windows-x86_64", "probe"), ("windows-x86_64", "server")):
+        (tmp_path / role).mkdir()
+        notice = notice_entries(tmp_path / role, monkeypatch, target, role)["THIRD_PARTY_NOTICES.txt"]
+        for line in notice.decode().splitlines():
+            assert len(line) <= 116 or "https://" in line, line
+            assert not line.startswith("  ") or not line[2:3].isspace(), line
+
+
+def test_the_server_package_carries_every_third_party_license_and_where_to_get_the_sources(tmp_path, monkeypatch):
+    files = notice_entries(tmp_path, monkeypatch, "linux-x86_64", "server")
+    notice = files["THIRD_PARTY_NOTICES.txt"].decode()
+    for expected in (f"Grafana OSS {bp.GRAFANA_VERSION}", "GNU Affero General Public License",
+                     f"https://github.com/grafana/grafana/tree/v{bp.GRAFANA_VERSION}",  # source correspondant (AGPL §6)
+                     f"VictoriaMetrics {bp.VM_VERSION}", f"https://github.com/lbsou/iperf3v/releases/tag/{bp.IPERF3V_TAG}",
+                     f"python-build-standalone {bp.PY_BUILD}", "Flask 3.1.3", "gevent 26.9.0",
+                     "lib/webui/static/THIRD_PARTY_LICENSES.txt"):
+        assert expected in notice, expected
+    assert files["licenses/victoriametrics/LICENSE"] == b"VM APACHE"
+    for plat in ("linux-x86_64", "windows-x86_64", "macos-arm64"):  # le serveur livre les bundles des trois
+        assert files[f"licenses/iperf3v/{plat}/LICENSE"] == f"BSD {plat}".encode()
+        assert files[f"licenses/iperf3v/{plat}/THIRD_PARTY_NOTICES.txt"] == f"TPN {plat}".encode()
+    assert "licenses/iperf3v/<platform>/THIRD_PARTY_NOTICES.txt" in notice
+    assert files["licenses/python/LICENSE.openssl-3.txt"] == b"APACHE"
+
+
+def test_the_probe_package_lists_neither_grafana_nor_victoriametrics(tmp_path, monkeypatch):
+    files = notice_entries(tmp_path, monkeypatch, "windows-x86_64", "probe")
+    notice = files["THIRD_PARTY_NOTICES.txt"].decode()
+    assert "Grafana" not in notice and "VictoriaMetrics" not in notice and "lib/webui" not in notice
+    assert "cygwin1.dll" in notice and "vcruntime140" in notice  # source jointe à la release du fork (LGPL)
+    assert files["licenses/iperf3v/windows-x86_64/LICENSE"] == b"BSD windows-x86_64"
+    assert not any(name.startswith(("licenses/iperf3v/linux", "licenses/iperf3v/macos")) for name in files)
+    assert not any(name.startswith("licenses/victoriametrics") for name in files)
+
+
+def test_the_package_notices_are_written_next_to_the_readme_and_installed_with_the_code(tmp_path, monkeypatch):
+    import inspect
+    src = inspect.getsource(bp.build)
+    assert 'a.add_bytes("THIRD_PARTY_NOTICES.txt"' in src and 'f"payload/app/{name}"' in src
+    readme = (ROOT / "packaging" / "templates" / "README.txt").read_text(encoding="utf-8")
+    assert "THIRD_PARTY_NOTICES.txt" in readme
+
+
+def test_every_web_library_is_declared_with_its_license():
+    """Chaque bibliothèque tierce de l'interface (tout ce qui n'est pas st_* ni st.*) figure dans THIRD_PARTY_LICENSES.txt
+    et garde un en-tête de licence ; une bibliothèque ajoutée sans déclaration fait échouer ce test."""
+    static = ROOT / "lib" / "webui" / "static"
+    declared = (static / "THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
+    paths = [line.split()[0] for line in declared.splitlines() if line.startswith(("bootstrap", "cytoscape", "fontawesome",
+                                                                                    "jquery", "js/", "tableexport"))]
+    for f in static.rglob("*"):
+        rel = f.relative_to(static).as_posix()
+        if not f.is_file() or f.name.startswith(("st_", "st.")) or rel.startswith("i18n/") or rel in (
+                "favicon.svg", "THIRD_PARTY_LICENSES.txt"):
+            continue
+        assert any(rel.startswith(p) for p in paths), f"{rel} : bibliothèque non déclarée"
+        if rel.endswith(".min.js"):
+            head = f.read_bytes()[:600].decode("utf-8", "replace").lower()
+            assert "licen" in head or "copyright" in head, f"{rel} : pas d'en-tête de licence"
+
+
+def test_without_the_fork_notices_the_notice_promises_neither_them_nor_the_cygwin_source(tmp_path, monkeypatch):
+    """Release du fork sans THIRD_PARTY_NOTICES.txt (avant v3.22.1-v6) : la notice n'affirme rien de faux."""
+    monkeypatch.setattr(bp, "IPERF3V_NOTICES_REQUIRED", False)
+    files = notice_entries(tmp_path, monkeypatch, "windows-x86_64", "probe", notices=False)
+    notice = files["THIRD_PARTY_NOTICES.txt"].decode()
+    assert "attached to the release" not in notice and "THIRD_PARTY_NOTICES.txt." not in notice
+    assert files["licenses/iperf3v/windows-x86_64/LICENSE"] == b"BSD windows-x86_64"
+
+
+def test_missing_fork_notices_stop_the_build_once_required(tmp_path, monkeypatch):
+    import pytest
+    fake_fork_release(tmp_path, monkeypatch, notices=False)
+    monkeypatch.setattr(bp, "IPERF3V_NOTICES_REQUIRED", True)
+    with pytest.raises(SystemExit):
+        bp.iperf3v_bundles()
+
+
+def test_a_python_without_zstd_falls_back_on_the_zstd_tool(tmp_path, monkeypatch):
+    """Le Python de la CI peut être construit sans compression.zstd : l'outil zstd lit l'archive, sinon arrêt net."""
+    import shutil
+    import sys
+    import pytest
+    fake_python_full(tmp_path, monkeypatch, "x86_64-unknown-linux-gnu")
+    archive = next(tmp_path.glob("*.tar.zst"))
+    monkeypatch.setitem(sys.modules, "compression.zstd", None)  # import compression.zstd : ImportError
+    if shutil.which("zstd"):
+        assert dict(bp._zst_members(archive, "python/licenses/"))["LICENSE.cpython.txt"] == b"PSF"
+    monkeypatch.setattr(bp.shutil, "which", lambda name: None)
+    with pytest.raises(SystemExit):
+        bp._zst_members(archive, "python/licenses/")

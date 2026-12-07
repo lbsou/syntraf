@@ -18,6 +18,10 @@ iperf3v : les archives de la release IPERF3V_TAG du fork, vérifiées contre son
 Le paquet du serveur porte aussi les bundles des trois plateformes (app/iperf3v/), qu'il livre à ses sondes, et la
 release GitHub les joint avec leur manifeste signé (syntraf-iperf3v-<v>.json). La construction a besoin d'Internet
 et de Docker (wheels musl) ; pas l'installation.
+
+Licences des tiers : THIRD_PARTY_NOTICES.txt (à côté de README.txt, et installé avec le code dans app/) dit, pour
+chaque composant, sa version, sa licence, où en est le texte (app/licenses/) et où en obtenir la source quand la
+licence l'exige (Grafana : AGPL ; cygwin1.dll : LGPL ; Berkeley DB de Python : Sleepycat). Voir third_party_files().
 """
 import argparse
 import hashlib
@@ -43,7 +47,7 @@ HERE = Path(__file__).resolve().parent
 CACHE = HERE / "cache"
 DIST = ROOT / "dist"
 PY_VERSION, PY_BUILD = "3.14.10", "20261124"
-IPERF3V_TAG = "v3.22.1-v5"  # v5 : deux correctifs d'ESnet (jeton RSA indéchiffrable, cookie) ; hors d'ordre depuis v4
+IPERF3V_TAG = "v3.22.1-v6"  # v6 : notices des tiers et source de Cygwin ; v5 : deux correctifs d'ESnet ; hors d'ordre depuis v4
 VM_VERSION, GRAFANA_VERSION = "v1.157.0", "13.3.2"
 
 TARGETS = {
@@ -119,19 +123,34 @@ def wheels(target, role):
 
 # Bundles iperf3v (un par plateforme) : livrés aux sondes par la mise à jour à distance (lib/st_iperf3_bundle.py).
 # Tirés des archives de la release du fork, vérifiées contre son SHA256SUMS ; Linux aussi (statique musl construit
-# par la CI du fork : plus de compilation locale). Contenu à plat : le binaire, et ses DLL sous Windows.
+# par la CI du fork : plus de compilation locale). Contenu à plat : le binaire, ses DLL sous Windows, et ses notices
+# de licence (BSD d'iperf3 : à reproduire avec tout binaire ; bibliothèques liées ou livrées avec lui).
 BUNDLE_PLATFORMS = {"linux-x86_64": "tar.gz", "windows-x86_64": "zip", "macos-arm64": "tar.gz"}
+# THIRD_PARTY_NOTICES.txt : dans les archives du fork depuis v3.22.1-v6 (OpenSSL, musl, Cygwin, zlib)
+IPERF3V_NOTICES = ("LICENSE", "THIRD_PARTY_NOTICES.txt")
+IPERF3V_NOTICES_REQUIRED = True  # depuis v3.22.1-v6 : une notice absente arrête la construction
 
 
 def _bundle_members(platform, asset):
-    """[(nom, octets)] utiles de l'archive du fork : le binaire (et les DLL sous Windows), à plat."""
+    """[(nom, octets)] utiles de l'archive du fork, à plat : le binaire (et les DLL sous Windows), ses notices."""
     if platform == "windows-x86_64":
         with zipfile.ZipFile(asset) as z:
             return sorted((Path(n).name, z.read(n)) for n in z.namelist()
-                          if not n.endswith("/") and n.lower().endswith((".exe", ".dll")))
+                          if not n.endswith("/") and (n.lower().endswith((".exe", ".dll"))
+                                                      or n.count("/") == 1 and Path(n).name in IPERF3V_NOTICES))
     with tarfile.open(asset) as z:
-        binary = next(m for m in z.getmembers() if m.isfile() and m.name.endswith("/bin/iperf3v"))
-        return [("iperf3v", z.extractfile(binary).read())]
+        files = [m for m in z.getmembers() if m.isfile()]
+        binary = next(m for m in files if m.name.endswith("/bin/iperf3v"))
+        notices = [m for m in files if m.name.count("/") == 1 and Path(m.name).name in IPERF3V_NOTICES]
+        return sorted([("iperf3v", z.extractfile(binary).read())]
+                      + [(Path(m.name).name, z.extractfile(m).read()) for m in notices])
+
+
+def iperf3v_notices(platform):
+    """[(nom, octets)] : les notices de licence du bundle iperf3v de la plateforme (LICENSE, THIRD_PARTY_NOTICES.txt)."""
+    _, bundles = iperf3v_bundles()
+    with tarfile.open(bundles[platform]) as t:
+        return [(m.name, t.extractfile(m).read()) for m in t.getmembers() if m.name in IPERF3V_NOTICES]
 
 
 def _write_bundle(path, files):
@@ -153,8 +172,14 @@ def iperf3v_bundles():
     out = {}
     for platform, ext in BUNDLE_PLATFORMS.items():
         asset = iperf3v_asset(f"iperf3v-{version}-{platform}.{ext}")
-        out[platform] = _write_bundle(CACHE / "bundles" / f"iperf3v-{version}-{platform}.tar.gz",
-                                      _bundle_members(platform, asset))
+        files = _bundle_members(platform, asset)
+        missing = [n for n in IPERF3V_NOTICES if n not in dict(files)]
+        if missing and IPERF3V_NOTICES_REQUIRED:
+            sys.exit(f"{', '.join(missing)} absent de l'archive iperf3v {platform} ({IPERF3V_TAG}) : arrêt")
+        if missing:
+            print(f"ATTENTION : {', '.join(missing)} absent de l'archive iperf3v {platform} ({IPERF3V_TAG}) : "
+                  f"notices de licence incomplètes (le fork les livre depuis v3.22.1-v6)")
+        out[platform] = _write_bundle(CACHE / "bundles" / f"iperf3v-{version}-{platform}.tar.gz", files)
     return version, out
 
 
@@ -248,6 +273,156 @@ def grafana(target):
     path = fetch(url, name)
     expected = fetch(url + ".sha256", name + ".sha256").read_text(encoding="ascii").split()
     return _verified(path, expected[0] if expected else None, name + ".sha256")
+
+
+# ------------------------------------------------------------------------------------------- licences des tiers
+PBS_RELEASE = "https://github.com/astral-sh/python-build-standalone/releases/download/{}/"
+IPERF3V_PLATFORM = {"linux-static": "linux-x86_64", "windows": "windows-x86_64", "macos": "macos-arm64"}
+
+
+def python_licenses(target):
+    """{nom: octets} : licences de CPython et des bibliothèques liées au Python portable de la cible (OpenSSL, libffi,
+    sqlite, Berkeley DB...). L'archive install_only n'a que celle de CPython ; les autres sont dans l'archive « full »
+    de la même construction (debug : la plus petite, mêmes bibliothèques), vérifiée contre le SHA256SUMS de la
+    release. Seul python/licenses/ en est gardé, en cache ; l'archive (40 Mio) est retirée."""
+    triple = TARGETS[target]["python"]
+    out = CACHE / "python-licenses" / f"{PY_VERSION}+{PY_BUILD}-{triple}"
+    if not out.is_dir():
+        name = f"cpython-{PY_VERSION}+{PY_BUILD}-{triple}-debug-full.tar.zst"
+        base = PBS_RELEASE.format(PY_BUILD)
+        path = fetch(base + name, name)
+        sums = fetch(base + "SHA256SUMS", f"python-{PY_BUILD}-SHA256SUMS")
+        expected = {line.split()[-1].lstrip("*"): line.split()[0]
+                    for line in sums.read_text(encoding="ascii").splitlines() if line.strip()}
+        _verified(path, expected.get(name), f"SHA256SUMS de python-build-standalone {PY_BUILD}")
+        tmp = out.with_name(out.name + ".part")
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        for rel, data in _zst_members(path, "python/licenses/"):
+            if rel and "/" not in rel:
+                (tmp / rel).write_bytes(data)
+        if not any(tmp.iterdir()):
+            sys.exit(f"{name} : aucune licence sous python/licenses/")
+        tmp.rename(out)
+        path.unlink(missing_ok=True)
+    return {f.name: f.read_bytes() for f in sorted(out.iterdir())}
+
+
+def _zst_members(path, prefix):
+    """[(chemin sous prefix, octets)] des fichiers d'une archive .tar.zst : tarfile si ce Python lit le zstd
+    (compression.zstd, 3.14, selon sa construction), sinon l'outil zstd en flux."""
+    def walk(t):
+        return [(m.name[len(prefix):], t.extractfile(m).read()) for m in t
+                if m.isfile() and m.name.startswith(prefix)]
+    try:
+        import compression.zstd  # noqa: F401
+    except ImportError:
+        if not shutil.which("zstd"):
+            sys.exit(f"{Path(path).name} : ni compression.zstd dans ce Python ni l'outil zstd pour la lire")
+        with subprocess.Popen(["zstd", "-dc", str(path)], stdout=subprocess.PIPE) as proc:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as t:
+                out = walk(t)
+        if proc.returncode:
+            sys.exit(f"{Path(path).name} : zstd -dc a échoué ({proc.returncode})")
+        return out
+    with tarfile.open(path, "r:zst") as t:
+        return walk(t)
+
+
+def victoriametrics_license():
+    """Texte de la licence de VictoriaMetrics (Apache-2.0) : l'archive officielle n'a que l'exécutable."""
+    url = f"https://raw.githubusercontent.com/VictoriaMetrics/VictoriaMetrics/{VM_VERSION}/LICENSE"
+    return fetch(url, f"victoria-metrics-{VM_VERSION}-LICENSE").read_bytes()
+
+
+def _wheel_names(wheel_files):
+    """« Projet version » de chaque wheel (nom de fichier : projet-version-tags.whl)."""
+    return sorted({" ".join(Path(w).name.split("-")[:2]) for w in wheel_files}, key=str.lower)
+
+
+def third_party_files(target, role, wheel_files):
+    """[(chemin relatif, octets)] : THIRD_PARTY_NOTICES.txt et les textes de licence (licenses/...) du package.
+
+    Le texte dit, pour chaque composant tiers, sa version, sa licence, où en lire le texte, et où obtenir la source
+    quand la licence le demande : Grafana (AGPL-3.0, §6 : source correspondant), cygwin1.dll (LGPL-3.0, source
+    jointe à la release du fork), Berkeley DB de Python (Sleepycat, clause 3). Notices iperf3v : celles de chaque
+    plateforme livrée (le paquet serveur porte les bundles des trois : licenses/iperf3v/<plateforme>/)."""
+    import textwrap
+    t = TARGETS[target]
+    licenses = python_licenses(target)
+    files = [(f"licenses/python/{n}", data) for n, data in licenses.items()]
+    py = PY_VERSION.replace(".", "")
+    libs = ", ".join(n[len("LICENSE."):-len(".txt")] for n in licenses if n != "LICENSE.cpython.txt")
+    wrap = lambda text: textwrap.fill(text, 116, initial_indent="  ", subsequent_indent="  ",  # noqa: E731
+                                 break_on_hyphens=False)
+    windows = t["os"] == "windows"
+    sections = [f"""Python {PY_VERSION} (python-build-standalone {PY_BUILD})
+{wrap("License: Python Software Foundation License, licenses/python/LICENSE.cpython.txt. The libraries that "
+      "python-build-standalone links into its builds are under their own licenses, in licenses/python/ "
+      f"({libs}); not all of them are present on every platform."
+      + (" Windows: vcruntime140.dll and vcruntime140_1.dll are the Microsoft Visual C++ runtime, redistributed "
+         "under the Visual Studio redistribution terms; libtommath.dll (used by Tcl) is public domain." if windows
+         else ""))}
+  Source: CPython https://www.python.org/downloads/release/python-{py}/ ; build recipe, and the URL and digest of
+  the exact source archive of every linked library (Berkeley DB included):
+  https://github.com/astral-sh/python-build-standalone/blob/{PY_BUILD}/pythonbuild/downloads.py"""]
+    sections.append(wrap("Python packages, installed from wheels: " + ", ".join(_wheel_names(wheel_files))
+                         + ". Each package keeps its license in its *.dist-info directory under Python's "
+                         "site-packages.").replace("  ", "", 1))
+    platform = IPERF3V_PLATFORM.get(t["iperf"])
+    platforms = list(BUNDLE_PLATFORMS) if role == "server" else [platform] if platform else []
+    if platforms:
+        release = f"https://github.com/lbsou/iperf3v/releases/tag/{IPERF3V_TAG}"
+        notices = {plat: dict(iperf3v_notices(plat)) for plat in platforms}
+        complete = all("THIRD_PARTY_NOTICES.txt" in n for n in notices.values())
+        where = "licenses/iperf3v/<platform>/" if len(platforms) > 1 else f"licenses/iperf3v/{platforms[0]}/"
+        text = f"""iperf3v {IPERF3V_TAG[1:]} (fork of ESnet iperf3)
+  License: BSD-3-Clause (The Regents of the University of California, through Lawrence Berkeley National
+  Laboratory), plus the notices of the code it includes (cJSON...): {where}LICENSE.
+  Source: https://github.com/lbsou/iperf3v/tree/{IPERF3V_TAG} ; release: {release}"""
+        if complete:
+            text += "\n" + wrap(
+                "Libraries linked into the binary or shipped with it (OpenSSL: Apache-2.0; Linux: musl, MIT; Windows: "
+                f"the Cygwin DLL, LGPL-3.0, and zlib): {where}THIRD_PARTY_NOTICES.txt. Windows: the complete source "
+                "code of the shipped cygwin1.dll is attached to the release above.")
+        if role == "server":
+            text += "\n" + wrap("The server also carries the iperf3v bundles it delivers to the probes (app/iperf3v/); "
+                                "each bundle contains the notices of its platform.")
+        sections.append(text)
+        for plat, entries in notices.items():
+            files += [(f"licenses/iperf3v/{plat}/{name}", data) for name, data in entries.items()]
+    if role == "server":
+        files.append(("licenses/victoriametrics/LICENSE", victoriametrics_license()))
+        sections.append(f"""VictoriaMetrics {VM_VERSION} (single-node)
+  License: Apache-2.0, licenses/victoriametrics/LICENSE. The Go modules compiled into the binary keep their
+  licenses in the vendor/ directory of the source at that tag.
+  Source: https://github.com/VictoriaMetrics/VictoriaMetrics/tree/{VM_VERSION}""")
+        sections.append(f"""Grafana OSS {GRAFANA_VERSION}
+  License: GNU Affero General Public License v3.0 (AGPL-3.0). The official archive is installed unmodified, with
+  its LICENSE and NOTICE.md, in <prefix>/grafana/. SYNTRAF only provisions its configuration (a data source and
+  dashboards) and talks to it over HTTP: it is a separate program.
+  Corresponding Source: https://github.com/grafana/grafana/tree/v{GRAFANA_VERSION}
+  (archive: https://github.com/grafana/grafana/archive/refs/tags/v{GRAFANA_VERSION}.tar.gz).
+  Grafana is a trademark of Grafana Labs; SYNTRAF is not affiliated with Grafana Labs.""")
+        sections.append("""Web interface libraries (Bootstrap, jQuery, bootstrap-table, Cytoscape.js, D3, dc.js, crossfilter,
+  Font Awesome Free...): MIT, BSD-3-Clause, Apache-2.0, CC BY 4.0 and SIL OFL 1.1. Versions, copyrights and
+  license texts: app/lib/webui/static/THIRD_PARTY_LICENSES.txt; each file also keeps its own license header.""")
+    sections.append(textwrap.fill(
+        "This notice describes the package as built. A remote update installs newer SYNTRAF code (and its Python "
+        "packages) under <prefix>/releases/; the iperf3v bundles it delivers carry their own notices.", 116))
+    changes = (" except for one license header comment (see the web interface libraries)" if role == "server"
+               else "")
+    head = f"""SYNTRAF {DefaultValues.SYNTRAF_VERSION} ({role}, {target}) - third-party software
+{"=" * 80}
+
+""" + textwrap.fill(
+        "This package includes the third-party software listed below, redistributed under the terms of its license, "
+        f"as published by its authors or distributors; SYNTRAF changes none of it{changes}. License texts are in the "
+        "licenses/ directory (in this package: payload/app/licenses/; once installed: <prefix>/app/licenses/). "
+        "Where a license requires it, the place to obtain the complete source code is given.", 116,
+        break_on_hyphens=False) + "\n\n"
+    notice = head + "\n\n".join(sections) + "\n"
+    return [("THIRD_PARTY_NOTICES.txt", notice.encode("utf-8"))] + sorted(files)
 
 
 # ------------------------------------------------------------------------------------------- versions embarquées
@@ -419,13 +594,18 @@ def build(target, role, version):
         a.add_file("install.sh", templates / "install.sh", 0o755)
         a.add_file("uninstall.sh", templates / "uninstall.sh", 0o755)
     a.add_file("README.txt", templates / "README.txt")
+    wheel_files = sorted(wheels(target, role).glob("*.whl"))
+    for name, data in third_party_files(target, role, wheel_files):  # licences des tiers : avec le code installé
+        if name == "THIRD_PARTY_NOTICES.txt":
+            a.add_bytes("THIRD_PARTY_NOTICES.txt", data)  # à côté de README.txt, lisible avant l'installation
+        a.add_bytes(f"payload/app/{name}", data)
     a.add_bytes("payload/ROLE", f"{role}\n".encode())
     a.add_bytes("payload/VERSION", f"{version}\n".encode())
     a.add_bytes("payload/TARGET", f"{target}\n".encode())
     if t.get("glibc"):  # vérifiée par install.sh avant de rien installer
         a.add_bytes("payload/GLIBC_MIN", f"{t['glibc'][role]}\n".encode())
     a.add_file("payload/python.tar.gz", python_archive(target))
-    for whl in sorted(wheels(target, role).glob("*.whl")):
+    for whl in wheel_files:
         a.add_file(f"payload/wheels/{whl.name}", whl)
     a.add_file("payload/requirements.txt", ROOT / r["requirements"])
     if role == "server":  # requirements_server.txt inclut requirements_client.txt (-r)
