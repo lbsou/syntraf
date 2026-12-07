@@ -46,9 +46,9 @@ from lib.st_global import DefaultValues  # noqa: E402
 HERE = Path(__file__).resolve().parent
 CACHE = HERE / "cache"
 DIST = ROOT / "dist"
-PY_VERSION, PY_BUILD = "3.14.10", "20261124"
+PY_VERSION, PY_BUILD = "3.14.10", "20261201"
 IPERF3V_TAG = "v3.22.1-v6"  # v6 : notices des tiers et source de Cygwin ; v5 : deux correctifs d'ESnet ; hors d'ordre depuis v4
-VM_VERSION, GRAFANA_VERSION = "v1.157.0", "13.3.2"
+VM_VERSION, GRAFANA_VERSION = "v1.158.0", "13.3.2"
 
 TARGETS = {
     "linux-x86_64": {"python": "x86_64-unknown-linux-gnu", "os": "linux", "iperf": "linux-static",
