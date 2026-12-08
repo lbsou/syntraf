@@ -31,6 +31,7 @@ from lib import st_capacity
 from lib import st_cc_commands
 from lib import st_flow_catalog
 from lib import st_syslog
+from lib import st_nat
 from lib import st_toml
 from lib import st_topology
 
@@ -1062,7 +1063,8 @@ def list_clients(state):
         c.setdefault("MESH_GROUP_UID_LIST", [])
         c["PINNED"] = bool(c.get("PUBLIC_KEY_SHA256"))
         c["OWN_TOKEN"] = bool(c.pop("TOKEN", None))  # jamais la valeur du jeton
-        c["BEHIND_NAT"] = bool(c.get("BEHIND_NAT"))
+        c["BEHIND_NAT"] = bool(c.get("BEHIND_NAT"))  # déclaré (formulaire)
+        c["NO_INBOUND"] = c["UID"] in st_nat.NO_INBOUND  # annoncé par la sonde (installée sans droits admin)
         c["PAUSED"] = c.get("PAUSED") is True
         # NAT constaté à la dernière connexion : adresse vue par le serveur ≠ adresses du client
         c["NAT_DETECTED"] = getattr(state["dict_of_clients"].get(c["UID"]), "nat_detected", None)
@@ -1144,7 +1146,7 @@ def client_addresses(state, uid):
                       "forced": (p.get("OVERRIDE_DST_NODE_IP") or {}).get(uid)})
     declared = str(c.get("IP_ADDRESS") or "")
     return {"uid": uid, "declared": declared, "dynamic": declared == st_addresses.DYNAMIC,
-            "current": str(me.get("IP_ADDRESS") or ""), "behind_nat": bool(c.get("BEHIND_NAT")),
+            "current": str(me.get("IP_ADDRESS") or ""), "behind_nat": st_nat.outbound_only(c),
             "learned": learned, "manual": list(c.get("EXTRA_ADDRESSES") or []),
             "preferred": str(c.get("PREFERRED_ADDRESS") or ""),
             "peers": sorted(peers, key=lambda x: x["peer"])}
@@ -2199,9 +2201,10 @@ def live_topology(state, mesh_group=None, at=None):
     for c in read_disk(state).get("SERVER_CLIENT", []):
         obj = state["dict_of_clients"].get(c["UID"])
         clients.append({"uid": c["UID"], "status": getattr(obj, "status", "NEVER_SEEN") if obj else "NEVER_SEEN",
-                        "behind_nat": bool(c.get("BEHIND_NAT")) or bool(getattr(obj, "nat_detected", False)),
-                        # déclaré : c'est lui qui décide des flux générés (et des règles NAT des flux désactivés)
-                        "nat_declared": bool(c.get("BEHIND_NAT")),
+                        "behind_nat": st_nat.outbound_only(c) or bool(getattr(obj, "nat_detected", False)),
+                        # déclaré ou annoncé par la sonde : c'est lui qui décide des flux générés (et des règles NAT
+                        # des flux désactivés)
+                        "nat_declared": st_nat.outbound_only(c),
                         "mesh_groups": c.get("MESH_GROUP_UID_LIST", []),
                         "host": st_host_stats.latest(obj)})  # charge du poste : CPU, mémoire, carte réseau
     vm = next((d for d in cfg.get("DATABASE", []) if str(d.get("DB_ENGINE", "")).lower() == "victoriametrics"), None)
@@ -2700,7 +2703,7 @@ def tcp_tests_tick(state, now=None):
         if obj is None or getattr(obj, "status", "") != "CONNECTED":
             continue
         address = getattr(obj, "ip_address", None) or c.get("IP_ADDRESS")
-        probes[uid] = {"address": address, "nat": bool(c.get("BEHIND_NAT")) or bool(getattr(obj, "nat_detected", False))}
+        probes[uid] = {"address": address, "nat": st_nat.outbound_only(c) or bool(getattr(obj, "nat_detected", False))}
     def oriented(t):
         """Paires du test ; si l'initiateur ne joint pas le répondeur (TCP coupé dans ce sens, l'autre gardé) et qu'aucun
         n'est derrière un NAT, l'autre sonde ouvre la connexion (paire inversée : le planificateur échange upload et

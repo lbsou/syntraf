@@ -63,7 +63,7 @@ def describe(exc, host=None):
 def run_killable(args, timeout, cwd=None):
     """(code, sortie, erreurs) d'une commande ; au délai, tout son arbre de processus est arrêté (sous Windows, tuer
     un .cmd laisse vivre ses enfants, qui gardent la sortie ouverte) puis subprocess.TimeoutExpired est levée."""
-    kwargs = {"start_new_session": True} if os.name != "nt" else         {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+    kwargs = {"start_new_session": True} if os.name != "nt" else         {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)}
     proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
     try:
         out, err = proc.communicate(timeout=timeout)
@@ -71,7 +71,8 @@ def run_killable(args, timeout, cwd=None):
     except subprocess.TimeoutExpired:
         try:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=10,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             else:
                 import signal
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -556,7 +557,7 @@ def run_ping(params, deadline_s):
             args += ["-Q", str(int(p["DSCP"]) << 2)]
         args.append(host)
     try:
-        r = subprocess.run(args, capture_output=True, timeout=_left(deadline_s))
+        r = subprocess.run(args, capture_output=True, timeout=_left(deadline_s), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         return {"FAILED": 1, "LOSS_PCT": 100.0}, {"error": "Timed out"}
     text = _decode(r.stdout)

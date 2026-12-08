@@ -144,7 +144,7 @@ def cpu_model_and_frequency():
         try:
             import subprocess
             model = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
-                                   timeout=5).stdout.strip()
+                                   timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             model = ""
     model = model or platform.processor() or platform.machine()
@@ -807,6 +807,11 @@ def client_key_proof(_config):
 CLIENT_CAPABILITIES = ("LIVE_CONFIG", "FLOW_SWITCHES", "TARGETS")  # TARGETS : cibles externes (st_targets)
 
 
+def client_no_inbound_greeting(_config):
+    """Annonce « aucune connexion entrante » (CLIENT.NO_INBOUND) ; rien sinon (charge inchangée pour un ancien serveur)."""
+    return {'NO_INBOUND': True} if st_nat.config_no_inbound(_config.get('CLIENT')) else {}
+
+
 def client_send_auth(_config, client_utime, ssl_conn):
     try:
         # Sending TOKEN and UID for authentication, timestamp and version
@@ -823,6 +828,7 @@ def client_send_auth(_config, client_utime, ssl_conn):
                              'CAPABILITIES': list(CLIENT_CAPABILITIES)}
         payload_greetings.update(client_iperf3_identity(_config))  # plateforme et iperf3 : bundle iperf3v à proposer
         payload_greetings.update(client_target_greeting(_config))  # cibles externes exécutables ici
+        payload_greetings.update(client_no_inbound_greeting(_config))  # sortant seulement (installée sans admin)
 
         sock_send(ssl_conn, payload_greetings, "AUTH")
         received_data = client_rcv(ssl_conn)
@@ -1218,6 +1224,17 @@ def note_capabilities(_config, generated, dict_of_clients, commands, uid, capabi
     if not st_disabled_flows.capability_matters(_config, uid):
         return []  # aucune règle qu'elle seule sait appliquer : la génération ne change pas, rien à régénérer ni pousser
     return server_push_address_change(_config, generated, dict_of_clients, commands, uid, why="FLOW SWITCHES")
+
+
+def note_no_inbound(_config, generated, dict_of_clients, commands, uid, announced):
+    """Une sonde vient d'annoncer (ou non) qu'elle ne reçoit aucune connexion (lib/st_nat.py) : si cela change, flux
+    régénérés et pairs servis, comme pour FLOW_SWITCHES ; elle-même reçoit sa configuration à sa connexion.
+    `announced` qui n'est pas exactement True vaut False. Renvoie les UID des pairs servis."""
+    announced = announced is True
+    if announced == (uid in st_nat.NO_INBOUND):
+        return []
+    (st_nat.NO_INBOUND.add if announced else st_nat.NO_INBOUND.discard)(uid)
+    return server_push_address_change(_config, generated, dict_of_clients, commands, uid, why="OUTBOUND ONLY")
 
 
 # Server side: clients declared without IP (set when the server starts), and the delayed forgetting of their IP
@@ -1677,6 +1694,13 @@ def server_auth(received_data, obj_client, _config, address, dict_of_commands_fo
                           dict_of_commands_for_network_clients, obj_client.client_uid, obj_client.capabilities)
     except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la connexion de la sonde
         server_log.error(f"CONTEXT: {obj_client.client_uid} - FLOW SWITCHES NOT APPLIED: {type(exc).__name__}:{exc}")
+    # Sortant seulement annoncé par la sonde (installée sans droits admin) : aucun port d'écoute chez elle
+    try:
+        note_no_inbound(_config, _dict_by_node_generated_config, dict_of_clients or {},
+                        dict_of_commands_for_network_clients, obj_client.client_uid,
+                        received_data['PAYLOAD'].get('NO_INBOUND'))
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la connexion de la sonde
+        server_log.error(f"CONTEXT: {obj_client.client_uid} - OUTBOUND ONLY NOT APPLIED: {type(exc).__name__}:{exc}")
 
     # Send the config to the client
     server_log.debug(f"CONTEXT: {obj_client.client_uid} - SENDING CONFIG TO THE CLIENT")

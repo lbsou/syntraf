@@ -5,9 +5,30 @@ session mesure les deux sens. Le flux de retour (pair → client) arrive sur un 
 sortie ; beaucoup de NAT n'entretiennent une correspondance qu'avec le trafic sortant (RFC 4787, REQ-6) : sans
 paquet sortant depuis ce port, elle expire (souvent 30 s à 2 min) et le flux de retour est coupé. Un datagramme
 vide, envoyé régulièrement depuis ce port vers le pair, la garde ouverte.
+
+Une sonde peut aussi annoncer elle-même qu'elle ne reçoit aucune connexion (CLIENT.NO_INBOUND, écrit par une
+installation Windows sans droits admin : pare-feu fermé) : le serveur la traite alors comme BEHIND_NAT. L'annonce vit
+en mémoire (NO_INBOUND), pas dans la config sur disque : un réglage de l'interface ne l'efface pas, et la sonde la
+renouvelle à chaque connexion. Toute lecture de « sortant seulement » passe par outbound_only().
 """
 import socket
 import struct
+
+# Serveur : UID des sondes qui ont annoncé ne recevoir aucune connexion
+NO_INBOUND = set()
+
+
+def outbound_only(client):
+    """Sonde qui n'ouvre aucun port : déclarée BEHIND_NAT, ou annoncée par elle-même (NO_INBOUND)."""
+    return bool(client.get("BEHIND_NAT")) or client.get("UID") in NO_INBOUND
+
+
+def config_no_inbound(client_section):
+    """CLIENT.NO_INBOUND de la config d'une sonde : le booléen TOML true, ou "1", "true", "yes" (casse ignorée)."""
+    value = (client_section or {}).get("NO_INBOUND")
+    if value is True:
+        return True
+    return isinstance(value, str) and value.strip().lower() in ("1", "true", "yes")
 
 KEEPALIVE_INTERVAL_S = 15
 

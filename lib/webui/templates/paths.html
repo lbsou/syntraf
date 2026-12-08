@@ -125,7 +125,7 @@
         <select class="form-select form-select-sm" id="f_result">
             <option value="">All traces</option><option value="changed">Route changed</option>
             <option value="loss">Loss at the destination</option><option value="unreached">Destination not reached</option>
-            <option value="failed">Failed</option><option value="alert">Traced for an alert</option>
+            <option value="failed">Failed or not attempted</option><option value="alert">Traced for an alert</option>
         </select>
     </div>
     <div class="col-6 col-md-2">
@@ -157,6 +157,7 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
+        <p class="mb-3" id="pd_conclusion" hidden></p>
         <div class="pt-facts" id="pd_facts"></div>
         <div id="pd_body"></div>
         <p class="small text-white-50 mt-3 mb-0" id="pd_help">A hollow node or a hatched bar: the router did not answer every probe, but the hops after it lost nothing. Routers often limit their own replies; that is not loss on the path. Loss that continues to the destination is in color.</p>
@@ -195,7 +196,24 @@ const signed = v => (v > 0 ? "+" : "") + num(v);  // +1.2, -0.4
 const trend = v => v > 1 ? "up" : (v < -1 ? "down" : "");
 const lossBadge = v => v >= 10 ? "bg-danger" : "bg-warning text-dark";
 const params = new URLSearchParams(location.search);
-const STATUS = {pending: "Waiting to be sent", running: "Tracing…", done: "Done", failed: "Failed"};
+const STATUS = {pending: "Waiting to be sent", running: "Tracing…", done: "Done", failed: "Failed", skipped: "Not attempted"};
+
+// Ce que dit la trace, en clair (lib/st_paths.conclusion)
+function conclusionText(row) {
+    const c = row.conclusion || {};
+    const texts = {
+        reached_alert: () => row.target_address
+            ? "Destination reached: the path works. If the target shows a total outage, it is the service that fails, not the network."
+            : "Destination reached: the path works. If the measurement shows a total outage, it is the measurement that fails (iperf3 or the probe at the other end), not the network.",
+        reached: () => "Destination reached.",
+        stops: () => `The path stops after hop ${c.hop} (${c.address}): nothing answers beyond it or the trace is refused (a break, or a firewall).`,
+        refused: () => `The destination (${c.address}) answered but refused the trace (firewall): the path works up to it.`,
+        silent: () => "No router answered: the path stops in the network of the source (local network or firewall).",
+        not_attempted: () => "Not attempted: the source probe was disconnected and could not receive the request.",
+        no_result: () => "No result: the source probe stopped answering, probably cut off itself.",
+    };
+    return texts[c.kind] ? texts[c.kind]() : "";
+}
 const METRICS = {loss: "Loss", jitter: "Jitter", rtt: "Round trip", mos: "Voice score (MOS)", tcp: "TCP bitrate",
                  owd_fwd: "One-way delay", owd_rev: "One-way delay"};
 let rows = [], byId = {}, timer = null;
@@ -241,11 +259,12 @@ function strip(row) {
 }
 
 function statusCell(v, row) {
-    const out = [];
-    if (row.status !== "done") out.push(st.esc(STATUS[row.status] || row.status));
+    const out = [], said = row.conclusion && row.conclusion.kind !== "reached" ? conclusionText(row) : "";
+    if (row.status !== "done" && !said) out.push(st.esc(STATUS[row.status] || row.status));
     if (row.route_changed) out.push('<span class="badge pt-route">route changed</span>');
     if (row.status === "done" && !row.reached) out.push('<span class="badge bg-warning text-dark">not reached</span>');
-    if (row.error) out.push(`<div class="small text-warning">${st.esc(row.error)}</div>`);
+    if (said) out.push(`<div class="small ${row.reached ? "text-white-50" : "text-warning"}">${st.esc(said)}</div>`);
+    else if (row.error) out.push(`<div class="small text-warning">${st.esc(row.error)}</div>`);
     return out.join(" ");
 }
 
@@ -268,7 +287,7 @@ function matches(r) {
     if (f.result === "changed" && !r.route_changed) return false;
     if (f.result === "loss" && !(e && e.loss_pct)) return false;
     if (f.result === "unreached" && !(r.status === "done" && !r.reached)) return false;
-    if (f.result === "failed" && r.status !== "failed") return false;
+    if (f.result === "failed" && !["failed", "skipped"].includes(r.status)) return false;
     if (f.result === "alert" && r.reason !== "alert") return false;
     if (f.q) {
         const text = [r.source, r.destination, r.address, ...(r.hops || []).flatMap(h => [h.address, ...(h.others || [])])]
@@ -365,13 +384,16 @@ async function openTrace(id) {
     el("pd_title").textContent = `${row.source} → ${row.destination}`;
     el("pd_meta").innerHTML = [why(row), `Requested ${when(row.requested_at)}`, row.tool ? `Tool: ${row.tool}` : ""]
         .filter(Boolean).map(t => `<span>${st.esc(t)}</span>`).join(" · ");
+    el("pd_conclusion").textContent = conclusionText(row);
+    el("pd_conclusion").className = `mb-3 ${row.reached ? "text-success" : "text-warning"}`;
+    el("pd_conclusion").hidden = !row.conclusion;
     if (row.status === "done") {
         el("pd_facts").innerHTML = facts(row);
         el("pd_body").innerHTML = spine(row);
         el("pd_help").hidden = false;
     } else {
         el("pd_facts").innerHTML = "";
-        el("pd_body").innerHTML = `<p>${st.esc(STATUS[row.status] || row.status)}</p>${row.error ? `<p class="text-warning">${st.esc(row.error)}</p>` : ""}`;
+        el("pd_body").innerHTML = `${row.conclusion ? "" : `<p>${st.esc(STATUS[row.status] || row.status)}</p>`}${row.error && !row.conclusion ? `<p class="text-warning">${st.esc(row.error)}</p>` : ""}`;
         el("pd_help").hidden = true;
     }
     el("pd_compare_prev").hidden = !(row.previous_id && byId[row.previous_id]);

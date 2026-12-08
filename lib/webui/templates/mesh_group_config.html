@@ -336,7 +336,7 @@ function renderMembersTable() {
     const hubs = new Set(topologyBody().HUBS), searchText = membersSearchText();
     // membres actuels en tête, puis ordre alphabétique
     const rows = clientRows.map(c => ({UID: c.UID, DESCRIPTION: c.DESCRIPTION || "", PAUSED: c.PAUSED,
-                                       BEHIND_NAT: c.BEHIND_NAT, HUB: hubs.has(c.UID)}))
+                                       BEHIND_NAT: c.BEHIND_NAT || c.NO_INBOUND, HUB: hubs.has(c.UID)}))
         .sort((a, b) => (initialMembers.has(b.UID) - initialMembers.has(a.UID)) || a.UID.localeCompare(b.UID));
     $members.bootstrapTable("destroy").bootstrapTable({
         data: rows, search: true, searchText: searchText, showSearchClearButton: true, searchAlign: "left",
@@ -491,7 +491,7 @@ async function fillTopology(group) {
         initialMembers = new Set(clientRows.filter(c => (c.MESH_GROUP_UID_LIST || []).includes(group.UID)).map(c => c.UID));
         selected = new Set(initialMembers);
     }
-    outboundOnly = new Set(r.ok ? r.data.filter(c => c.BEHIND_NAT).map(c => c.UID) : []);
+    outboundOnly = new Set(r.ok ? r.data.filter(c => c.BEHIND_NAT || c.NO_INBOUND).map(c => c.UID) : []);
     const options = '<option value="">— choose —</option>' + declaredClients.map(u => `<option value="${st.esc(u)}">${st.esc(u)}</option>`).join("");
     document.getElementById("mg_hub1").innerHTML = options;
     document.getElementById("mg_hub2").innerHTML = options;

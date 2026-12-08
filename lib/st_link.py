@@ -275,7 +275,8 @@ def _describe_linux(name):
     out = {"type": kind, "speed_mbps": _speed(name)}
     if kind == "wifi":
         try:
-            r = subprocess.run(["iw", "dev", name, "link"], capture_output=True, timeout=5)
+            r = subprocess.run(["iw", "dev", name, "link"], capture_output=True, timeout=5,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             wifi = parse_iw_link(r.stdout.decode("utf-8", "replace"))
             if wifi:
                 out["wifi"] = wifi

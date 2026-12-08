@@ -127,8 +127,9 @@ def test_tick_sends_the_trace_to_the_source_probe_with_the_destination_address(t
     assert commands == {"A": [{"ACTION": "PATH_TRACE", "ID": rid, "ADDRESS": "10.0.0.2", "PEER": "B",
                                "ROUNDS": sp.ROUNDS, "MAX_HOPS": sp.MAX_HOPS}]}
     by = {r["source"]: r for r in store.list()}
-    assert by["A"]["status"] == "running" and by["C"]["status"] == "failed"
-    assert "not connected" in by["C"]["error"]
+    # sonde source déconnectée : la trace n'est pas tentée (ce n'est pas un échec du chemin)
+    assert by["A"]["status"] == "running" and by["C"]["status"] == "skipped"
+    assert by["C"]["error"] == "not attempted: source probe disconnected"
 
 
 def test_a_destination_that_is_down_is_still_traced_at_its_declared_address(tmp_path):
@@ -292,3 +293,75 @@ def test_a_trace_to_an_external_target_uses_its_address(tmp_path):
     commands = {}
     sp.tick(clients(A="CONNECTED"), {}, commands, store, now=1003)
     assert commands == {} and store.list(destination="X")[0]["status"] == "failed"
+
+
+# ------------------------------------------------------------------------- conclusion lisible d'une trace
+
+def trace_hop(n, address=None):
+    return {"hop": n, "address": address, "sent": 5, "received": 5 if address else 0, "loss_pct": 0.0 if address else 100.0,
+            "rtt_avg": 1.0 * n if address else None, "rtt_min": None, "rtt_max": None, "others": []}
+
+
+def concluded(tmp_path, reason="manual", **values):
+    store = sp.PathStore(tmp_path / "paths.json")
+    rid = store.request("A", "B", reason, now=1000)["id"]
+    store.update(rid, **values)
+    return next(r for r in store.list() if r["id"] == rid)["conclusion"]
+
+
+def test_a_trace_that_reaches_the_destination_during_an_alert_blames_the_measurement(tmp_path):
+    """Pendant une panne à 100 %, une destination atteinte veut dire : le réseau passe, c'est la mesure qui échoue."""
+    c = concluded(tmp_path, "alert", status="done", reached=True, hops=[trace_hop(1, "10.0.0.254"), trace_hop(2, "10.0.0.2")])
+    assert c == {"kind": "reached_alert"}
+    assert concluded(tmp_path, status="done", reached=True, hops=[trace_hop(1, "10.0.0.2")]) == {"kind": "reached"}
+
+
+def test_an_unreached_destination_names_the_last_router_that_answered(tmp_path):
+    hops = [trace_hop(1, "192.168.1.1"), trace_hop(2, "10.1.0.1"), trace_hop(3), trace_hop(4)]
+    c = concluded(tmp_path, "alert", status="done", reached=False, hops=hops)
+    assert c == {"kind": "stops", "hop": 2, "address": "10.1.0.1"}
+
+
+def test_a_trace_where_no_router_answers_stops_at_the_source(tmp_path):
+    assert concluded(tmp_path, status="done", reached=False, hops=[trace_hop(1), trace_hop(2)]) == {"kind": "silent"}
+
+
+def test_a_trace_not_attempted_or_without_answer_says_why(tmp_path):
+    assert concluded(tmp_path, status="skipped", error="not attempted: source probe disconnected") ==         {"kind": "not_attempted"}
+    assert concluded(tmp_path, status="failed", error="no result from the probe") == {"kind": "no_result"}
+    assert concluded(tmp_path, status="failed", error="destination address unknown") is None
+    assert concluded(tmp_path) is None                                                  # en attente
+
+
+def test_the_paths_page_shows_the_conclusion_and_the_not_attempted_status():
+    page = (Path(__file__).resolve().parents[2] / "lib/webui/templates/paths.html").read_text(encoding="utf-8")
+    assert 'skipped: "Not attempted"' in page
+    assert "function conclusionText(" in page and page.count("conclusionText(row)") >= 2
+    body = page.split("function conclusionText(")[1].split("\n}\n")[0]
+    for kind in ("reached_alert", "reached", "stops", "silent", "not_attempted", "no_result"):
+        assert f"{kind}:" in body, kind
+    assert '["failed", "skipped"].includes(r.status)' in page
+
+
+def test_a_trace_with_a_conclusion_does_not_repeat_its_status():
+    """« Non tentée » puis « Non tentée : la sonde source était déconnectée… » : la conclusion suffit."""
+    page = (Path(__file__).resolve().parents[2] / "lib/webui/templates/paths.html").read_text(encoding="utf-8")
+    assert 'if (row.status !== "done" && !said) out.push(st.esc(STATUS[row.status] || row.status));' in page
+    assert "${row.conclusion ? \"\" : `<p>${st.esc(STATUS[row.status] || row.status)}</p>`}" in page
+
+
+def test_a_destination_that_refuses_the_trace_is_not_a_break(tmp_path):
+    """Relecture opus (P2) : une destination qui répond par un ICMP « interdit » (firewalld : icmp-host-prohibited)
+    donne reached False ; la conclusion disait « le chemin s'arrête après le saut N (adresse de la destination) ».
+    Le chemin fonctionne jusqu'à elle : c'est elle qui refuse la trace."""
+    store = sp.PathStore(tmp_path / "paths.json")
+    rid = store.request("A", "B", "alert", now=1000)["id"]
+    store.update(rid, status="done", reached=False, address="10.0.0.9",
+                 hops=[trace_hop(1, "10.0.0.1"), trace_hop(2, "10.0.0.9")])
+    assert next(r for r in store.list() if r["id"] == rid)["conclusion"] == {"kind": "refused", "address": "10.0.0.9"}
+
+
+def test_the_paths_page_explains_a_refusal_and_a_router_that_refuses():
+    page = (Path(__file__).resolve().parents[2] / "lib/webui/templates/paths.html").read_text(encoding="utf-8")
+    body = page.split("function conclusionText(")[1].split("\n}\n")[0]
+    assert "refused:" in body and "nothing answers beyond it or the trace is refused" in body

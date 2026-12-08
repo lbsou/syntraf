@@ -36,6 +36,7 @@ import threading
 import time
 
 from lib import st_cc_commands
+from lib import st_nat
 
 log = logging.getLogger("syntraf." + __name__)
 
@@ -575,7 +576,7 @@ def auto_requests(config, declared, dict_of_clients, reach_store, now):
         if not _connected(dict_of_clients, uid):
             continue
         since.setdefault(uid, now)
-        if c.get("BEHIND_NAT") or c.get("PAUSED") is True or now - since[uid] < AUTO_SETTLE_S:
+        if st_nat.outbound_only(c) or c.get("PAUSED") is True or now - since[uid] < AUTO_SETTLE_S:
             continue
         last = reach_store.latest(uid)
         address = getattr(dict_of_clients[uid], "ip_address", None)

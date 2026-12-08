@@ -44,7 +44,8 @@ def iperf3_features(binary):
     """Options de cet iperf3 (lues dans son --help, une fois). Illisible : toutes supposées présentes."""
     if binary not in _FEATURES:
         try:
-            out = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=10)
+            out = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=10,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             text = (out.stdout or "") + (out.stderr or "")
         except (OSError, subprocess.SubprocessError, ValueError):
             text = ""
@@ -243,7 +244,8 @@ def iperf3_client(config, connector_key, connector_value, threads_n_processes):
                                           f"WAS REMOVED BY A NEW CONFIGURATION WHILE IT STARTED")
             return
 
-        p = subprocess.Popen(args, close_fds=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE, stdin=None, text=True, env=env_var, bufsize=1)
+        p = subprocess.Popen(args, close_fds=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE, stdin=None, text=True, env=env_var, bufsize=1,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if not iperf3_obj_proc_n_thread.adopt(p):  # NEWCONFIG a retiré ce connecteur pendant le lancement
             iperf3_connectors_log.warning(f"IPERF3 CLIENT FOR CONNECTOR '{connector_key}' STOPPED AT ONCE: THE "
                                           f"CONNECTOR WAS REMOVED BY A NEW CONFIGURATION WHILE IT STARTED")
@@ -327,7 +329,8 @@ def iperf3_server(config, listener_key, listener_value, threads_n_processes):
         arguments = arguments.join(args)
         # iperf3_listeners_log.error(arguments)
 
-        p = subprocess.Popen(args, close_fds=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE, stdin=None, text=True, bufsize=1)
+        p = subprocess.Popen(args, close_fds=True, stderr=subprocess.PIPE, stdout=subprocess.PIPE, stdin=None, text=True, bufsize=1,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if not iperf3_obj_proc_n_thread.adopt(p):  # NEWCONFIG a retiré ce listener pendant le lancement
             iperf3_listeners_log.warning(f"IPERF3 SERVER FOR LISTENER '{listener_key}' STOPPED AT ONCE: THE "
                                          f"LISTENER WAS REMOVED BY A NEW CONFIGURATION WHILE IT STARTED")

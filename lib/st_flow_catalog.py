@@ -15,6 +15,7 @@ import datetime as dt
 import logging
 import threading
 
+from lib import st_nat
 from lib import st_topology
 
 log = logging.getLogger("syntraf." + __name__)
@@ -57,7 +58,7 @@ def echo_only_flows(config, generated, flows):
     RTT les attende et que les vues UDP les ignorent ; le retour aussi si l'émetteur est derrière un NAT (son
     connecteur porte les deux sens)."""
     groups = {g.get("UID"): g for g in config.get("MESH_GROUP", [])}
-    nat = {c.get("UID") for c in config.get("SERVER_CLIENT", []) if c.get("BEHIND_NAT")}
+    nat = {c.get("UID") for c in config.get("SERVER_CLIENT", []) if st_nat.outbound_only(c)}
     known = {(f["MESH_GROUP"], f["CLIENT"], f["SERVER"]) for f in flows}
     out = {}
     for node in (generated or {}).values():
@@ -106,7 +107,7 @@ def nat_pairs(config):
         if g.get("DISABLED"):
             continue
         nat = sorted((c for c in config.get("SERVER_CLIENT", [])
-                      if c.get("BEHIND_NAT") and c.get("PAUSED") is not True
+                      if st_nat.outbound_only(c) and c.get("PAUSED") is not True
                       and g.get("UID") in (c.get("MESH_GROUP_UID_LIST") or [])), key=lambda c: c["UID"])
         # seulement les paires que le groupe mesurerait sans le NAT (topologie, INCLUDE_ONLY, EXCLUDED, pause) : pas de
         # case « NAT » là où aucun flux n'est attendu

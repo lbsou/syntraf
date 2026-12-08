@@ -294,7 +294,10 @@ def test_restart_request_stops_the_running_version_and_starts_the_new_one(base):
     marker = base / "started_once"
     (base / "syntraf.py").write_text(
         f"import os, sys, time\nm = {str(marker)!r}\n"
-        "if os.path.exists(m):\n    sys.exit(0)\nopen(m, 'w').close()\ntime.sleep(60)\n")
+        "if os.path.exists(m):\n    sys.exit(0)\nopen(m, 'w').close()\n"
+        # comme syntraf.py (start_stop_watcher) : l'enfant, sans console sous Windows, s'arrête au fichier d'arrêt
+        "stop = os.environ.get('SYNTRAF_STOP_FILE')\nend = time.time() + 60\n"
+        "while time.time() < end and not (stop and os.path.exists(stop)):\n    time.sleep(0.05)\n")
     def restart_once_started():  # quand la première version tourne vraiment (pas un délai fixe : machine chargée)
         import time
         deadline = time.time() + 30

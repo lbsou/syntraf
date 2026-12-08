@@ -55,11 +55,15 @@ def connect(srv):
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
     s = ctx.wrap_socket(socket.create_connection(srv.server_address, timeout=5))
     s.settimeout(5)
+    before = getattr(srv.dict_of_clients.get(UID), "session", None)
     auth = dict(payload("shared", uid=UID)["PAYLOAD"], TIMESTAMP=time.time())
     st_mesh.sock_send(s, auth, "AUTH")
     assert st_mesh.sock_rcv(s)["COMMAND"] == "AUTHENTICATION SUCCESSFUL"
-    # la fiche de la sonde n'est rattachée à son nom qu'après la réponse : attendre la fin de l'authentification
-    assert wait_until(lambda: UID in srv.dict_of_clients and "127.0.0.1" not in srv.dict_of_clients)
+    # la fiche de la sonde n'est rattachée à cette session qu'après la réponse : attendre qu'elle lui appartienne.
+    # (Pour une seconde connexion, « UID connu » était déjà vrai : le test fermait parfois l'ancienne session avant
+    # le rattachement, et elle marquait la sonde déconnectée.)
+    assert wait_until(lambda: UID in srv.dict_of_clients and "127.0.0.1" not in srv.dict_of_clients
+                      and getattr(srv.dict_of_clients[UID], "session", None) not in (None, before))
     return s
 
 

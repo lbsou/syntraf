@@ -1,11 +1,22 @@
 <#
 Désinstallation de SYNTRAF (serveur ou sonde) sous Windows. -Purge efface aussi la configuration, les données et
 les journaux (C:\ProgramData\SYNTRAF\<rôle>).
+Sonde installée sans droits admin (install.ps1 -User) : .\uninstall.ps1 -User, dans un terminal ordinaire (pris de
+lui-même sans admin quand %LOCALAPPDATA%\Programs\SYNTRAF\probe\USER_MODE existe) ; retire aussi le raccourci du
+dossier Démarrage.
 #>
-param([string]$Prefix = "", [string]$DataDir = "", [switch]$Purge)
+param([string]$Prefix = "", [string]$DataDir = "", [switch]$Purge, [switch]$User)
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $role = (Get-Content "$here\payload\ROLE" -Raw).Trim()
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+$userPrefix = Join-Path $env:LOCALAPPDATA "Programs\SYNTRAF\$role"
+$userMode = $User -or (-not $admin -and -not $Prefix -and (Test-Path (Join-Path $userPrefix "USER_MODE")))
+if ($userMode) {
+    if (-not $Prefix) { $Prefix = $userPrefix }
+    if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA "SYNTRAF\$role" }
+}
 if (-not $Prefix) { $Prefix = Join-Path $env:ProgramFiles "SYNTRAF\$role" }
 if (-not $DataDir) { $DataDir = Join-Path $env:ProgramData "SYNTRAF\$role" }
 # .syntraf-preserved doit être un dossier : un fichier ou un lien (même vers un dossier) ferait échouer la mise à l'abri
@@ -20,12 +31,18 @@ function Assert-PreservedDirectory([string]$PrefixDir) {
 }
 
 if (-not $Purge) { Assert-PreservedDirectory $Prefix }
-foreach ($task in "SYNTRAF $role", "SYNTRAF grafana", "SYNTRAF victoriametrics") {
-    if ($role -ne "server" -and $task -ne "SYNTRAF $role") { continue }
-    if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $task -Confirm:$false
+if (-not $userMode) {
+    foreach ($task in "SYNTRAF $role", "SYNTRAF grafana", "SYNTRAF victoriametrics") {
+        if ($role -ne "server" -and $task -ne "SYNTRAF $role") { continue }
+        if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
+            Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $task -Confirm:$false
+        }
     }
+} else {
+    # mode utilisateur : le raccourci du dossier Démarrage d'abord (plus de relance à l'ouverture de session)
+    $lnk = Join-Path ([Environment]::GetFolderPath("Startup")) "SYNTRAF probe.lnk"
+    if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }
 }
 Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$Prefix\*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -86,9 +103,19 @@ function Remove-PrefixKeepingPreserved([string]$PrefixDir) {
     if (@(Get-ChildItem -LiteralPath $PrefixDir -Force).Count -eq 0) { Remove-Item -LiteralPath $PrefixDir }
 }
 
+# Dossier parent « SYNTRAF » (Program Files, ProgramData, %LOCALAPPDATA%\Programs, %LOCALAPPDATA%) : retiré s'il est
+# vide (aucun autre rôle ni autre sonde) ; jamais un autre dossier
+function Remove-EmptySyntrafParent([string]$Path) {
+    $parent = Split-Path -Parent $Path
+    if ($parent -and (Split-Path -Leaf $parent) -eq "SYNTRAF" -and (Test-Path -LiteralPath $parent -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $parent -Force).Count -eq 0) { Remove-Item -LiteralPath $parent }
+}
+
 if ($Purge) {
     if (Test-Path $Prefix) { Remove-Item -Recurse -Force $Prefix }
     if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
+    Remove-EmptySyntrafParent $Prefix
+    Remove-EmptySyntrafParent $DataDir
     Write-Host "SYNTRAF $role désinstallé (configuration, données et journaux effacés)."
 } else {
     Save-AppData $Prefix

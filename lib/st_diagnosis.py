@@ -14,6 +14,8 @@ sortent entières, valeurs comprises, chacune sur une ligne : l'interface les tr
 """
 import time
 
+from lib import st_nat
+
 ORDER = ("declared", "paused", "maintenance", "session", "version", "clock", "groups", "flows", "listeners", "ports",
          "addresses", "reach", "data", "link")
 TITLES = {"declared": "Declared", "paused": "Pause", "maintenance": "Maintenance", "session": "Control channel",
@@ -258,7 +260,7 @@ def gather(state, uid, now=None, logdir=None):
             "groups": groups, "inbound": inbound, "disabled_inbound": cut,
             "listeners_expected": len((generated.get(uid) or {}).get("LISTENERS") or {}),
             "listeners_running": running, "port_problems": _safe(lambda: port_problems(logdir, uid, now), []),
-            "behind_nat": bool(decl.get("BEHIND_NAT")), "own_addresses": own,
+            "behind_nat": st_nat.outbound_only(decl), "own_addresses": own,
             "peer_addresses": addresses.get("peers") or [], "reach": reach,
             "silent": _safe(lambda: st_flow_watch.silent_flows(state, now), []),
             "last_data": st_flow_watch.WATCH.last_seen_towards(uid),

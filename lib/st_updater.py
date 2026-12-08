@@ -325,7 +325,8 @@ def hold_possible(base, release_id, now=None):
 # ---------------------------------------------------------------------------------------------- installation
 
 def _run(cmd):
-    subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+    subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def release_python(directory):
@@ -1210,7 +1211,7 @@ def _trial(python, source_dir, base, expected, timeout=TRIAL_TIMEOUT_S):
             shutil.copyfile(os.path.join(source_dir, name), os.path.join(folder, name))
         try:
             result = subprocess.run([python, "-I", "-c", _TRIAL_CODE, tmp, base], cwd=tmp, capture_output=True,
-                                    text=True, timeout=timeout)
+                                    text=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             raise UpdateError(f"trial of the new supervisor timed out after {timeout} s")
         except OSError as exc:
@@ -1500,11 +1501,27 @@ def request_restart(base):
     _write_state(base, state)
 
 
+def _parent_streams():
+    """Sortie et erreurs du superviseur, passées telles quelles à l'enfant. Sous Windows, avec CREATE_NO_WINDOW, un
+    enfant lancé sans flux explicite reçoit une console cachée à lui : sa sortie serait perdue (syntraf.py -h dans un
+    terminal n'affichait plus rien). Sous pythonw.exe, ce sont les flux du lanceur (console.log)."""
+    out = {}
+    for name in ("stdout", "stderr"):
+        try:
+            out[name] = getattr(sys, name).fileno()
+        except (AttributeError, OSError, ValueError):
+            pass
+    return out
+
+
 def _start(cmd, env):
-    # Groupe de processus à part : l'arrêt atteint aussi les iperf3 lancés par SYNTRAF
+    # Groupe de processus à part : l'arrêt atteint aussi les iperf3 lancés par SYNTRAF. Windows : sans console
+    # (sonde en mode utilisateur, superviseur sous pythonw.exe : sinon une fenêtre s'ouvrirait), avec les flux du
+    # superviseur ; arrêt par le fichier d'arrêt (_stop)
     if os.name == "nt":
-        return subprocess.Popen(cmd, env=env, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
-    return subprocess.Popen(cmd, env=env, start_new_session=True)
+        return subprocess.Popen(cmd, env=env, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                                | getattr(subprocess, "CREATE_NO_WINDOW", 0), **_parent_streams())
+    return subprocess.Popen(cmd, env=env, start_new_session=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def start_stop_watcher(poll_s=0.5):
@@ -1527,26 +1544,27 @@ def start_stop_watcher(poll_s=0.5):
 
 
 def _stop(child, timeout=30, stop_file=None):
-    """Arrêt propre (SIGTERM ; Windows : CTRL_BREAK, ou le fichier d'arrêt sans console : SYNTRAF arrête ses
-    iperf3), puis forcé sur tout l'arbre de processus."""
+    """Arrêt propre (SIGTERM ; Windows : le fichier d'arrêt, sinon CTRL_BREAK : SYNTRAF arrête ses iperf3), puis
+    forcé sur tout l'arbre de processus."""
     if child.poll() is not None:
         return
     try:
         if os.name == "nt":
-            try:
-                child.send_signal(signal.CTRL_BREAK_EVENT)
-            except OSError:  # pas de console : l'enfant (depuis cette version) surveille le fichier d'arrêt
-                if not stop_file:
-                    raise
+            # L'enfant est lancé sans console (_start) : CTRL_BREAK ne l'atteindrait pas, même quand le superviseur a
+            # une console ; il surveille le fichier d'arrêt
+            if stop_file:
                 with open(stop_file, "w"):
                     pass
+            else:
+                child.send_signal(signal.CTRL_BREAK_EVENT)
         else:
             os.killpg(child.pid, signal.SIGTERM)
         child.wait(timeout)
     except (subprocess.TimeoutExpired, OSError):
         if os.name == "nt":
             try:
-                subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True, timeout=30)
+                subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True, timeout=30,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except (subprocess.TimeoutExpired, OSError) as exc:
                 log.warning(f"taskkill of {child.pid} failed ({exc}): killing the process itself")
                 child.kill()

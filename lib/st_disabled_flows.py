@@ -19,6 +19,7 @@ Bibliothèque standard et st_topology (importé par la génération de la config
 """
 import datetime as dt
 
+from lib import st_nat
 from lib import st_topology
 
 TESTS = ("echo", "iperf3-udp", "iperf3-tcp")
@@ -104,7 +105,7 @@ def clean(group, log):
 
 
 def _nat(cfg, uid):
-    return any(c.get("UID") == uid and bool(c.get("BEHIND_NAT")) for c in cfg.get("SERVER_CLIENT", []))
+    return any(c.get("UID") == uid and st_nat.outbound_only(c) for c in cfg.get("SERVER_CLIENT", []))
 
 
 def _ordered(tests):
@@ -301,7 +302,7 @@ def plan_pair(group, a, b, capable=None):
     vers dst. Une règle qui exigerait IPERF3 = false ou ECHO = false d'une sonde hors `capable` laisse l'ancienne forme."""
     capable = CAPABLE if capable is None else capable
     ua, ub = a["UID"], b["UID"]
-    nat_a, nat_b = bool(a.get("BEHIND_NAT")), bool(b.get("BEHIND_NAT"))
+    nat_a, nat_b = st_nat.outbound_only(a), st_nat.outbound_only(b)
     pairs = ((ua, ub), (ub, ua))
     listeners = {d: False for d in pairs}
     connectors = {d: None for d in pairs}

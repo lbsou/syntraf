@@ -590,6 +590,8 @@ def build(target, role, version):
         a.add_file("uninstall.ps1", templates / "uninstall.ps1")
         a.add_file("install.cmd", templates / "install.cmd")  # sans dépendre de la stratégie d'exécution
         a.add_file("uninstall.cmd", templates / "uninstall.cmd")
+        if role == "probe":  # installation sans droits admin (install.ps1 -User) : lancé par pythonw.exe
+            a.add_file("payload/syntraf-user.pyw", templates / "syntraf-user.pyw")
     else:
         a.add_file("install.sh", templates / "install.sh", 0o755)
         a.add_file("uninstall.sh", templates / "uninstall.sh", 0o755)
@@ -612,10 +614,7 @@ def build(target, role, version):
         a.add_file("payload/requirements_client.txt", ROOT / "requirements_client.txt")
     for rel in st_release._included(str(ROOT), r["profile"]):
         a.add_file(f"payload/app/{rel}", ROOT / rel, 0o755 if rel == "syntraf.py" else 0o644)
-    if role == "server":  # documentation servie par l'interface (/docs)
-        for f in sorted((ROOT / "docs" / "html").rglob("*")):
-            if f.is_file():
-                a.add_file(f"payload/app/docs/html/{f.relative_to(ROOT / 'docs' / 'html').as_posix()}", f)
+    # (serveur : la release « full » contient aussi docs/html, la documentation servie par l'interface)
     if role == "server":  # VictoriaMetrics + Grafana, reliés à l'installation
         ext = "zip" if t["os"] == "windows" else "tar.gz"
         a.add_file(f"payload/stack/victoria-metrics.{ext}", victoriametrics(target))

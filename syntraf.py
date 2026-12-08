@@ -13,6 +13,18 @@
 if __name__ == "__main__":
     import os as _os
     import sys as _sys
+    # pythonw.exe (sonde installée sans droits admin) : ni stdout ni stderr, et toute écriture console lèverait
+    # AttributeError (print_sys à l'arrêt) ; le superviseur lance l'enfant avec le même interpréteur. La sortie va
+    # dans <journaux>/console.log (-l), comme celle du lanceur syntraf-user.pyw : une trace de plantage reste lisible.
+    if _sys.stdout is None or _sys.stderr is None:
+        _args = _sys.argv[1:]
+        _logs = _args[_args.index("-l") + 1] if "-l" in _args[:-1] else None
+        try:
+            _console = open(_os.path.join(_logs, "console.log"), "a", encoding="utf-8", buffering=1)
+        except (OSError, TypeError):
+            _console = open(_os.devnull, "w", encoding="utf-8")
+        _sys.stdout = _sys.stdout or _console
+        _sys.stderr = _sys.stderr or _console
     if not _os.environ.get("SYNTRAF_SUPERVISED") and _os.environ.get("SYNTRAF_NO_SUPERVISOR") != "1":
         _base = _os.path.dirname(_os.path.abspath(__file__))
         _sys.path.insert(0, _base)

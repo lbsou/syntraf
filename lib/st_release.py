@@ -29,6 +29,9 @@ class ReleaseError(Exception):
 # d'exclusions y laissait passer .env, un config.toml posé à la racine, ses versions, ses jetons...)
 INCLUDED_TOP_FILES = {"syntraf.py", "requirements_client.txt", "requirements_server.txt"}
 INCLUDED_TOP_DIRS = {"lib"}
+# Documentation servie par l'interface (/docs) : release du serveur seulement (B264 : un serveur mis à jour depuis la
+# page Mises à jour tourne sur cette release ; sans elle, « Documentation not installed »)
+SERVER_DOC_DIR = "docs/html"
 CODE_SUFFIXES = (".py", ".html", ".js", ".css", ".json", ".svg", ".png", ".jpg", ".gif", ".ico", ".woff", ".woff2",
                  ".ttf", ".eot", ".otf", ".map", ".txt", ".md")
 SECRET_NAMES = ("syntraf_client_token", "syntraf_client_uid", "credentials")
@@ -67,6 +70,12 @@ def _included(root, profile="full"):
                     out.append(os.path.normpath(os.path.join(rel_dir, name)).replace(os.sep, "/"))
     if profile == "client":
         out = [rel for rel in out if _for_clients(rel)]
+    else:
+        for dirpath, dirnames, filenames in os.walk(os.path.join(root, SERVER_DOC_DIR)):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            rel_dir = os.path.relpath(dirpath, root)
+            out += [os.path.normpath(os.path.join(rel_dir, name)).replace(os.sep, "/")
+                    for name in filenames if _shippable(name) and not name.endswith(EXCLUDED_SUFFIXES)]
     return sorted(out)
 
 

@@ -14,6 +14,19 @@ Windows       :  .\install.cmd -Server <adresse du serveur> -Token <jeton>      
 Le jeton est dans Server > Tokens de l'interface du serveur (ou affiché à l'installation du serveur). La sonde se
 présente au serveur, qui l'admet et lui envoie ses flux.
 
+Sans droits admin (poste de travail Windows géré) :
+    .\install.cmd -User -Server <adresse du serveur> -Token <jeton>             (terminal ordinaire)
+La sonde s'installe dans votre profil (%LOCALAPPDATA%\Programs\SYNTRAF\probe pour le code,
+%LOCALAPPDATA%\SYNTRAF\probe pour la configuration, les données et les journaux), démarre à l'ouverture de votre
+session (raccourci « SYNTRAF probe » du dossier Démarrage, sans fenêtre) et mesure tant que la session est ouverte.
+Elle n'ouvre aucun port : elle annonce au serveur qu'elle ne reçoit aucune connexion et mesure elle-même les deux
+sens (serveur 0.45.298 ou plus récent ; avec un serveur plus ancien, cocher Behind NAT dans sa fiche). Si la
+politique du poste interdit d'exécuter des programmes depuis le profil (AppLocker, antivirus) ou les scripts
+PowerShell, l'installation le dit : voir avec le service informatique. Désinstallation : .\uninstall.cmd -User.
+Mises à jour : le serveur met à jour le code de la sonde (page Updates), mais pas son lanceur (superviseur), qui
+n'est remplacé que par une réinstallation ; quand l'interface affiche REINSTALLATION NEEDED pour cette sonde, relancer
+.\install.cmd -User avec le package d'une version plus récente (identité et configuration gardées).
+
 Serveur
 -------
 Linux / macOS :  sudo ./install.sh

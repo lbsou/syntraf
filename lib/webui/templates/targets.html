@@ -8,6 +8,9 @@
 .st-cell { cursor: pointer; }
 .st-cell.ok { color: #3fb950; } .st-cell.warn { color: #d29922; } .st-cell.failed { color: #f85149; }
 .st-cell.muted { color: rgba(255,255,255,.4); }
+.st-row, .st-probe { cursor: pointer; }
+.st-grid .st-worst { text-align: left; }
+.st-spark { width: 180px; }
 .st-type-card { cursor: pointer; } .st-type-card:hover, .st-type-card:focus { border-color: #0d6efd; }
 </style>{% endblock %}
 {% block content %}
@@ -27,22 +30,26 @@
 <div class="tab-content">
 <div class="tab-pane fade show active" id="pane-results" role="tabpanel" aria-labelledby="tab-results">
     <div class="row g-2 align-items-end mb-2">
-        <div class="col-sm-4 col-lg-3">
+        <div class="col-sm-3 col-lg-2">
             <label for="f_group" class="form-label small mb-1">Mesh group</label>
             <select class="form-select form-select-sm" id="f_group"><option value="">All</option></select>
         </div>
-        <div class="col-sm-4 col-lg-3">
+        <div class="col-sm-3 col-lg-2">
+            <label for="f_probe" class="form-label small mb-1">Probe</label>
+            <select class="form-select form-select-sm" id="f_probe"><option value="">All</option></select>
+        </div>
+        <div class="col-sm-3 col-lg-2">
             <label for="f_type" class="form-label small mb-1">Type</label>
             <select class="form-select form-select-sm" id="f_type"><option value="">All</option></select>
         </div>
-        <div class="col-sm-4 col-lg-3 pb-1">
+        <div class="col-sm-3 col-lg-3 pb-1">
             <div class="form-check form-switch">
                 <input class="form-check-input" type="checkbox" role="switch" id="f_problems">
                 <label class="form-check-label small" for="f_problems">Problems only</label>
             </div>
         </div>
     </div>
-    <p class="small text-white-50 mb-2"><span class="st-cell ok">●</span> within thresholds · <span class="st-cell warn">▲</span> over threshold · <span class="st-cell failed">✖</span> failed · <span class="st-cell muted">—</span> not assigned · <span class="st-cell muted">skipped</span> cannot run on this probe · <i class="fas fa-stopwatch"></i> synchronized. Refreshed every 30 s.</p>
+    <p class="small text-white-50 mb-2"><span class="st-cell ok">●</span> within thresholds · <span class="st-cell warn">▲</span> over threshold · <span class="st-cell failed">✖&#xFE0E;</span> failed · <span class="st-cell muted">…</span> waiting · <span class="st-cell muted">skipped</span> cannot run on the probe · <i class="fas fa-stopwatch"></i> synchronized. Click a target for the result of each probe. Refreshed every 30 s.</p>
     <div class="table-responsive"><table class="table table-sm table-hover st-grid" id="grid"></table></div>
     <p id="grid_empty" class="text-white-50" hidden>No target yet. Create one in the Configure tab.</p>
 
@@ -130,7 +137,7 @@
 <script>
 const el = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const STATES = {ok: ["●", "ok", "Within thresholds"], warn: ["▲", "warn", "Over threshold"], failed: ["✖", "failed", "Failed"],
+const STATES = {ok: ["●", "ok", "Within thresholds"], warn: ["▲", "warn", "Over threshold"], failed: ["✖︎", "failed", "Failed"],
                 unassigned: ["—", "muted", "Not assigned"], pending: ["…", "muted", "Waiting for the first result"],
                 disabled: ["off", "muted", "Disabled"], skipped: ["skipped", "muted", ""]};
 let TYPES = {}, TEMPLATES = [], GROUPS = [], CLIENTS = [], grid = null, chosenType = null, prefill = null, panel = null;
@@ -145,6 +152,7 @@ async function loadRegistry() {
     if (g.ok) GROUPS = g.data;
     if (c.ok) CLIENTS = c.data.map(x => x.UID).sort();
     el("f_group").append(...GROUPS.map(x => new Option(x.UID, x.UID)));
+    el("f_probe").append(...CLIENTS.map(x => new Option(x, x)));
     el("f_type").append(...Object.entries(TYPES).map(([k, v]) => new Option(v.label, k)));
 }
 
@@ -154,48 +162,149 @@ async function refreshGrid() {
     if (!r.ok) return;
     grid = r.data;
     drawGrid();
-    if (panel) openPanel(panel.target, panel.client, false);
+    if (!panel) return;
+    if (panel.mode === "compare") openCompare(panel.target);
+    else if (panel.mode === "list") openTarget(panel.target, false);
+    else openPanel(panel.target, panel.client, false);
+}
+
+// Sondes retenues par les filtres Mesh group et Probe
+function visibleProbes() {
+    const group = GROUPS.find(g => g.UID === el("f_group").value), probe = el("f_probe").value;
+    return grid.probes.filter(p => (!group || (group.MEMBER_UIDS || []).includes(p.uid)) && (!probe || p.uid === probe));
+}
+
+// Synthèse d'une cible sur les sondes retenues : nombre de sondes par état, et le pire résultat (l'état le plus
+// grave, puis la pire valeur de la métrique principale : la plus petite si son seuil est « < », sinon la plus grande)
+function targetSummary(t, probes, cells, types) {
+    const counts = {}, rank = {failed: 3, warn: 2, ok: 1};
+    const lowWorse = ((((types[t.type] || {}).thresholds || {})[t.main_metric]) || [])[0] === "<";
+    let worst = null;
+    probes.forEach(probe => {
+        const c = cells[`${t.uid}|${probe}`] || {state: "unassigned"};
+        counts[c.state] = (counts[c.state] || 0) + 1;
+        if (!rank[c.state]) return;
+        const found = {probe, state: c.state, value: c.value, unit: c.unit};
+        if (!worst || rank[c.state] > rank[worst.state]) { worst = found; return; }
+        if (rank[c.state] < rank[worst.state] || typeof c.value !== "number") return;
+        if (typeof worst.value !== "number" || (lowWorse ? c.value < worst.value : c.value > worst.value)) worst = found;
+    });
+    return {counts, worst};
+}
+
+const COUNTED = ["ok", "warn", "failed", "pending", "skipped", "disabled"];
+function countsHtml(counts) {
+    return COUNTED.filter(k => counts[k]).map(k => {
+        const [sym, cls, label] = STATES[k];
+        return `<span class="st-cell ${cls} me-2" title="${st.esc(label || "Cannot run on the probe")}">${st.esc(sym)} ${counts[k]}</span>`;
+    }).join("") || `<span class="text-white-50">${st.esc("No probe")}</span>`;
+}
+
+function worstHtml(w) {
+    if (!w) return '<span class="st-cell muted">—</span>';
+    const [sym, cls, label] = STATES[w.state];
+    const value = typeof w.value === "number" ? ` ${fmt(w.value, w.unit)}` : "";
+    return `<span class="st-cell ${cls}" title="${st.esc(label)}">${st.esc(sym + value)}</span> <span class="small text-white-50">${st.esc(w.probe)}</span>`;
 }
 
 function drawGrid() {
-    const group = GROUPS.find(g => g.UID === el("f_group").value);
-    const probes = grid.probes.filter(p => !group || (group.MEMBER_UIDS || []).includes(p.uid));
+    const probes = visibleProbes().map(p => p.uid);
     let targets = grid.targets.filter(t => !el("f_type").value || t.type === el("f_type").value);
+    const sums = new Map(targets.map(t => [t.uid, targetSummary(t, probes, grid.cells, TYPES)]));
     if (el("f_problems").checked)
-        targets = targets.filter(t => t.error || probes.some(p => ["warn", "failed"].includes((grid.cells[`${t.uid}|${p.uid}`] || {}).state)));
+        targets = targets.filter(t => t.error || sums.get(t.uid).counts.warn || sums.get(t.uid).counts.failed);
     el("grid_empty").hidden = grid.targets.length > 0;
-    const head = `<thead><tr><th class="st-target">Target</th>${probes.map(p =>
-        `<th title="${st.esc(p.connected ? "Connected" : "Not connected")}">${st.esc(p.uid)}${p.connected ? "" : ' <i class="fas fa-plug text-white-50"></i>'}</th>`).join("")}</tr></thead>`;
+    const head = `<thead><tr><th class="st-target">Target</th><th>Probes</th><th>Worst result</th></tr></thead>`;
     const rows = targets.map(t => {
-        const name = `<button type="button" class="btn btn-link btn-sm p-0 text-start st-target-name" data-target="${st.esc(t.uid)}">${st.esc(t.uid)}</button>`
+        const name = `<strong>${st.esc(t.uid)}</strong>`
             + (t.synchronized ? ' <i class="fas fa-stopwatch text-info" title="Synchronized"></i>' : "")
             + `<div class="small text-white-50">${st.esc((TYPES[t.type] || {}).label || t.type)} · ${st.esc(t.target || "")} · ${st.esc(t.every || "")}</div>`
             + (t.error ? `<div class="small text-danger">${st.esc("Invalid in the configuration file:")} ${st.esc(Object.values(t.error).join("; "))}</div>` : "")
             + (t.no_probe ? `<div class="small text-warning"><i class="fas fa-exclamation-triangle"></i> <span>No probe runs this target: assign it a mesh group or a probe</span></div>` : "")
             + (t.warning ? `<div class="small text-warning"><i class="fas fa-exclamation-triangle"></i> ${st.esc(t.warning)}</div>` : "");
-        const cells = probes.map(p => {
-            const c = grid.cells[`${t.uid}|${p.uid}`] || {state: "unassigned"};
-            const [sym, cls, label] = STATES[c.state] || STATES.pending;
-            const title = c.state === "skipped" ? c.reason : label;
-            const value = ["ok", "warn"].includes(c.state) ? ` <span class="small">${st.esc(fmt(c.value, c.unit))}</span>` : "";
-            return `<td class="st-cell ${cls}" data-target="${st.esc(t.uid)}" data-client="${st.esc(p.uid)}" title="${st.esc(title)}" tabindex="0">${st.esc(sym)}${value}</td>`;
-        }).join("");
-        return `<tr><td class="st-target">${name}</td>${cells}</tr>`;
+        const s = sums.get(t.uid);
+        return `<tr class="st-row" data-target="${st.esc(t.uid)}" tabindex="0"><td class="st-target">${name}</td><td>${countsHtml(s.counts)}</td><td class="st-worst">${worstHtml(s.worst)}</td></tr>`;
     }).join("");
     el("grid").innerHTML = head + `<tbody>${rows}</tbody>`;
 }
 
 el("grid").addEventListener("click", e => {
-    const cell = e.target.closest("td.st-cell"), name = e.target.closest(".st-target-name");
-    if (cell && cell.dataset.client) openPanel(cell.dataset.target, cell.dataset.client, true);
-    else if (name) openCompare(name.dataset.target);
+    const row = e.target.closest("tr.st-row");
+    if (row) openTarget(row.dataset.target, true);
 });
 el("grid").addEventListener("keydown", e => {
-    const cell = e.target.closest("td.st-cell");
-    if (cell && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openPanel(cell.dataset.target, cell.dataset.client, true); }
+    const row = e.target.closest("tr.st-row");
+    if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openTarget(row.dataset.target, true); }
 });
-["f_group", "f_type", "f_problems"].forEach(id => el(id).addEventListener("change", () => grid && drawGrid()));
+["f_group", "f_probe", "f_type", "f_problems"].forEach(id => el(id).addEventListener("change", () => {
+    if (!grid) return;
+    drawGrid();
+    if (panel && panel.mode === "list") openTarget(panel.target, false);
+}));
 el("panel_close").addEventListener("click", () => { el("panel").hidden = true; panel = null; });
+el("panel_body").addEventListener("click", e => {
+    if (!panel) return;
+    const probe = e.target.closest("tr.st-probe");
+    if (e.target.closest("#panel_back")) openTarget(panel.target, false);
+    else if (e.target.closest("#panel_compare")) openCompare(panel.target);
+    else if (probe) openPanel(panel.target, probe.dataset.client, true);
+});
+el("panel_body").addEventListener("keydown", e => {
+    const probe = e.target.closest("tr.st-probe");
+    if (panel && probe && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openPanel(panel.target, probe.dataset.client, true); }
+});
+const backLink = () => `<button type="button" class="btn btn-link btn-sm p-0 mb-2" id="panel_back"><i class="fas fa-arrow-left me-1"></i>${st.esc("All probes")}</button>`;
+
+// Détail d'une cible : une ligne par sonde affectée (retenue par les filtres), avec la courbe de ses 24 h. Un seul
+// appel d'historique pour toutes les sondes, gardé 5 min (le rafraîchissement toutes les 30 s ne le refait pas).
+let sparks = {};
+async function openTarget(target, fresh) {
+    const t = grid.targets.find(x => x.uid === target);
+    if (!t) return;
+    panel = {target, client: null, mode: "list"};
+    el("panel").hidden = false;
+    el("panel_title").textContent = target;
+    el("panel_run").hidden = false;
+    el("panel_trace").hidden = true;
+    el("panel_history").innerHTML = "";
+    const shown = visibleProbes();
+    const probes = shown.filter(p => (grid.cells[`${target}|${p.uid}`] || {state: "unassigned"}).state !== "unassigned");
+    const rows = probes.map(p => {
+        const c = grid.cells[`${target}|${p.uid}`];
+        const [sym, cls, label] = STATES[c.state] || STATES.pending;
+        const value = ["ok", "warn"].includes(c.state) ? fmt(c.value, c.unit) : (c.state === "skipped" ? c.reason : label);
+        const plug = p.connected ? "" : ` <i class="fas fa-plug text-white-50" title="${st.esc("Not connected")}"></i>`;
+        return `<tr class="st-probe" data-client="${st.esc(p.uid)}" tabindex="0"><td>${st.esc(p.uid)}${plug}</td>
+            <td class="st-cell ${cls}" title="${st.esc(label)}">${st.esc(sym)}</td><td>${st.esc(value || "")}</td>
+            <td class="small text-white-50">${st.esc(when(c.at))}</td><td class="st-spark" data-spark="${st.esc(p.uid)}"></td></tr>`;
+    }).join("");
+    const compare = t.synchronized ? `<button type="button" class="btn btn-link btn-sm p-0 mb-2" id="panel_compare"><i class="fas fa-stopwatch me-1"></i>${st.esc("Same instant on every probe")}</button>` : "";
+    const others = shown.length - probes.length;
+    el("panel_body").innerHTML = compare + (probes.length
+        ? `<div class="table-responsive"><table class="table table-sm table-hover mb-0"><thead><tr><th>Probe</th><th>State</th><th>${st.esc(t.main_metric || "Value")}</th><th>Last result</th><th>${st.esc("Last 24 hours")}</th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<p class="mb-0">${st.esc("No probe shown runs this target.")}</p>`)
+        + (others ? `<p class="small text-white-50 mt-2 mb-0">${st.esc(`${others} other probe(s) not assigned to this target.`)}</p>` : "");
+    if (fresh) el("panel").scrollIntoView({behavior: "smooth", block: "nearest"});
+    let h = sparks[target];
+    if (fresh || !h || Date.now() - h.at > 300000) {
+        const r = await st.api("GET", `/api/v1/targets/${encodeURIComponent(target)}/history`);
+        h = sparks[target] = {at: Date.now(), data: r.ok ? r.data : null};
+    }
+    if (!panel || panel.mode !== "list" || panel.target !== target || !h.data) return;
+    el("panel_body").querySelectorAll("td.st-spark").forEach(td => { td.innerHTML = spark(h.data, td.dataset.spark, t.main_metric); });
+}
+
+// Courbe des 24 h d'une sonde dans le détail d'une cible (métrique principale ; trait rouge : échec)
+function spark(data, client, metric) {
+    const main = data.series.find(s => s.client === client && s.metric === metric);
+    const failed = data.series.find(s => s.client === client && s.metric === "FAILED");
+    const fails = (failed ? failed.values : []).filter(v => v[1] > 0);
+    if ((!main || !main.values.length) && !fails.length) return `<span class="small text-white-50">${st.esc("No measurement")}</span>`;
+    const W = 180, H = 28, values = main ? main.values : [], ymax = Math.max(...values.map(v => v[1]), 1);
+    const X = x => (x - data.from) / Math.max(data.to - data.from, 60) * W, Y = y => H - 2 - y / ymax * (H - 4);
+    const marks = fails.map(([x]) => `<line x1="${X(x).toFixed(1)}" x2="${X(x).toFixed(1)}" y1="0" y2="${H}" stroke="#f85149" stroke-opacity=".6"/>`).join("");
+    return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" preserveAspectRatio="none" role="img" aria-label="${st.esc("History")}">${marks}${historyShapes(values, X, Y)}</svg>`;
+}
 
 function fieldsTable(fields, detail) {
     const rows = Object.entries(fields || {}).filter(([k]) => k !== "DETAIL")
@@ -208,7 +317,7 @@ function fieldsTable(fields, detail) {
 }
 
 async function openPanel(target, client, fetchHistory) {
-    panel = {target, client};
+    panel = {target, client, mode: "probe"};
     const t = grid.targets.find(x => x.uid === target) || {};
     const c = grid.cells[`${target}|${client}`] || {state: "unassigned"};
     el("panel").hidden = false;
@@ -216,17 +325,36 @@ async function openPanel(target, client, fetchHistory) {
     el("panel_run").hidden = el("panel_trace").hidden = c.state === "unassigned";
     let body = `<p class="mb-2"><span>${st.esc(c.state === "skipped" ? c.reason : (STATES[c.state] || STATES.pending)[2])}</span>${c.at ? ` · ${st.esc(when(c.at))}` : ""}</p>`;
     if (c.fields) body += fieldsTable(c.fields, c.detail);
-    el("panel_body").innerHTML = body;
+    el("panel_body").innerHTML = backLink() + body;
     if (fetchHistory) {
         el("panel").scrollIntoView({behavior: "smooth", block: "nearest"});
         drawHistory(target, client, t.main_metric);
     }
 }
 
+// Tracé de l'historique : une ligne par suite de mesures rapprochées, coupée aux trous (plus de 3 fois l'écart habituel,
+// 3 min au moins) ; une mesure isolée est un point. Une polyline d'un seul point ne trace rien : une seule mesure en
+// 24 h donnait un graphique vide sous son en-tête (B265).
+function historyShapes(values, X, Y) {
+    const steps = values.slice(1).map((v, i) => v[0] - values[i][0]).sort((a, b) => a - b);
+    const hole = Math.max(180, 3 * (steps.length ? steps[Math.floor(steps.length / 2)] : 0));
+    const runs = [];
+    values.forEach((v, i) => {
+        if (!i || v[0] - values[i - 1][0] > hole) runs.push([]);
+        runs[runs.length - 1].push(v);
+    });
+    const at = ([x, y]) => `${X(x).toFixed(1)},${Y(y).toFixed(1)}`;
+    return runs.map(run => run.length > 1
+        ? `<polyline fill="none" stroke="#58a6ff" stroke-width="1.5" points="${run.map(at).join(" ")}"/>`
+        : `<path d="M${at(run[0])} h0" stroke="#58a6ff" stroke-width="5" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`).join("");
+}
+
 async function drawHistory(target, client, metric) {
     const box = el("panel_history");
     box.textContent = "Loading the last 24 hours…";
     const r = await st.api("GET", `/api/v1/targets/${encodeURIComponent(target)}/history?${new URLSearchParams({client})}`);
+    // réponse tardive : le panneau montre peut-être une autre sonde, ou la liste
+    if (!panel || panel.mode !== "probe" || panel.target !== target || panel.client !== client) return;
     if (!r.ok) { box.textContent = r.error.message; return; }
     const main = r.data.series.find(s => s.metric === metric), failed = r.data.series.find(s => s.metric === "FAILED");
     if (!main || !main.values.length) { box.textContent = "No measurement in the last 24 hours."; return; }
@@ -234,18 +362,17 @@ async function drawHistory(target, client, metric) {
     // axe du temps : de la première mesure (fenêtre plus courte que 24 h) à maintenant
     const x0 = Math.max(r.data.from, xs[0] - 60), x1 = Math.max(r.data.to, x0 + 60), ymax = Math.max(...ys, 1);
     const X = x => (x - x0) / (x1 - x0) * W, Y = y => H - 4 - y / ymax * (H - 8);
-    const line = main.values.map(([x, y]) => `${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join(" ");
     const fails = (failed ? failed.values : []).filter(v => v[1] > 0)
         .map(([x]) => `<line x1="${X(x).toFixed(1)}" x2="${X(x).toFixed(1)}" y1="0" y2="${H}" stroke="#f85149" stroke-opacity=".5"/>`).join("");
     box.innerHTML = `<div class="small text-white-50">${st.esc(metric)} (${st.esc(r.data.unit || "")}) · <span>${st.esc("last 24 hours; red: failed")}</span> · max ${st.esc(fmt(Math.max(...ys)))}</div>
         <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="none" role="img" aria-label="${st.esc("History")}">
-        ${fails}<polyline fill="none" stroke="#58a6ff" stroke-width="1.5" points="${line}"/></svg>`;
+        ${fails}${historyShapes(main.values, X, Y)}</svg>`;
 }
 
 function openCompare(target) {
     const t = grid.targets.find(x => x.uid === target);
     if (!t) return;
-    panel = null;
+    panel = {target, client: null, mode: "compare"};
     el("panel").hidden = false;
     el("panel_title").textContent = target;
     el("panel_run").hidden = false;
@@ -253,18 +380,16 @@ function openCompare(target) {
     el("panel_history").innerHTML = "";
     const cells = grid.probes.map(p => [p.uid, grid.cells[`${target}|${p.uid}`]]).filter(([, c]) => c && c.fields);
     if (!t.synchronized || !cells.length) {
-        el("panel_body").innerHTML = `<p class="mb-0">${st.esc(t.synchronized ? "No result yet." : "Not synchronized: each probe runs at its own instant. Click a cell for its details.")}</p>`;
-        panel = {target, client: null};
+        el("panel_body").innerHTML = backLink() + `<p class="mb-0">${st.esc(t.synchronized ? "No result yet." : "Not synchronized: each probe runs at its own instant.")}</p>`;
         return;
     }
     const slot = Math.max(...cells.map(([, c]) => c.fields.SLOT || 0));
     const same = cells.filter(([, c]) => c.fields.SLOT === slot);
     const metrics = (TYPES[t.type] || {}).metrics || [];
-    el("panel_body").innerHTML = `<p class="small text-white-50"><span>${st.esc("Same instant on every probe:")}</span> ${st.esc(when(slot))} (${same.length}/${cells.length})</p>
+    el("panel_body").innerHTML = backLink() + `<p class="small text-white-50"><span>${st.esc("Same instant on every probe:")}</span> ${st.esc(when(slot))} (${same.length}/${cells.length})</p>
         <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Probe</th>${metrics.map(m => `<th>${st.esc(m)}</th>`).join("")}<th>Clock bound</th></tr></thead><tbody>
         ${same.map(([uid, c]) => `<tr><td>${st.esc(uid)}</td>${metrics.map(m => `<td>${st.esc(fmt(c.fields[m]))}</td>`).join("")}<td>${st.esc(c.fields.ALIGNED ? fmt(c.fields.CLOCK_BOUND_MS, "ms") : "not aligned")}</td></tr>`).join("")}
         </tbody></table></div>`;
-    panel = {target, client: null};
 }
 
 el("panel_run").addEventListener("click", () => panel && runNow(panel.target));
@@ -453,7 +578,7 @@ const crud = st.crud({
     await refreshGrid();
     if (params.get("target")) {
         if (params.get("client")) openPanel(params.get("target"), params.get("client"), true);
-        else openCompare(params.get("target"));
+        else openTarget(params.get("target"), true);
     }
     setInterval(refreshGrid, 30000);
 })();

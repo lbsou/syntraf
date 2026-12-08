@@ -7,16 +7,37 @@ Installation hors ligne de SYNTRAF (serveur ou sonde) sous Windows. PowerShell e
 Réinstaller par-dessus une installation existante la met à jour : la configuration et les données sont gardées.
 Chaque service est une tâche planifiée (« SYNTRAF <rôle> », et pour le serveur « SYNTRAF victoriametrics » et
 « SYNTRAF grafana ») lancée au démarrage sous le compte SYSTEM et relancée si elle s'arrête.
+
+Sonde sans droits admin (poste de travail) : .\install.ps1 -User -Server 10.0.0.5 -Token <jeton>, dans un terminal
+ordinaire (sans admin et sans -NoService, le mode utilisateur est pris de lui-même). Code et données sous
+%LOCALAPPDATA%, démarrage à l'ouverture de session par un raccourci du dossier Démarrage (pythonw.exe, sans fenêtre),
+et la sonde annonce au serveur qu'elle ne reçoit aucune connexion (NO_INBOUND) : elle ouvre elle-même les deux sens.
 #>
 param(
     [string]$Server = "", [string]$Token = "", [string]$Uid = "",
     [int]$ServerPort = 6531, [int]$WebuiPort = 5000, [int]$GrafanaPort = 3000, [int]$RetentionMonths = 12,
-    [string]$Prefix = "", [string]$DataDir = "", [switch]$NoService, [switch]$NoStack
+    [string]$Prefix = "", [string]$DataDir = "", [switch]$NoService, [switch]$NoStack, [switch]$User
 )
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $role = (Get-Content "$here\payload\ROLE" -Raw).Trim()
 $version = (Get-Content "$here\payload\VERSION" -Raw).Trim()
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+# -User en administrateur : la sonde démarrerait avec un jeton élevé (ses fichiers secrets illisibles ensuite sans
+# élévation) et, élevée avec un autre compte, s'installerait dans le profil de ce compte
+if ($User -and $admin) { throw "-User s'utilise dans un terminal ordinaire (sans administrateur), ouvert par l'utilisateur du poste. En administrateur, installer sans -User (service)." }
+# Mode utilisateur (sonde sans droits admin, poste de travail) : -User, ou lancé sans admin et sans -NoService
+$userMode = $User -or (-not $admin -and -not $NoService)
+if ($userMode) {
+    if ($role -ne "probe") { throw "Le serveur s'installe en administrateur." }
+    if ((Test-Path (Join-Path $env:ProgramData "SYNTRAF\probe\config.toml")) -or
+        (Get-ScheduledTask -TaskName "SYNTRAF probe" -ErrorAction SilentlyContinue)) {
+        throw "Une sonde SYNTRAF est déjà installée en administrateur sur ce poste : la désinstaller d'abord, ou relancer l'installation en administrateur (sans -User) pour la mettre à jour."
+    }
+    if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA "Programs\SYNTRAF\$role" }
+    if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA "SYNTRAF\$role" }
+}
 if (-not $Prefix) { $Prefix = Join-Path $env:ProgramFiles "SYNTRAF\$role" }
 if (-not $DataDir) { $DataDir = Join-Path $env:ProgramData "SYNTRAF\$role" }
 $conf = Join-Path $DataDir "config.toml"
@@ -27,9 +48,6 @@ $stack = ($role -eq "server") -and (Test-Path "$here\payload\stack\victoria-metr
 $tasks = @($task)
 if ($stack) { $tasks = @("SYNTRAF victoriametrics", "SYNTRAF grafana", $task) }
 
-$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
-    [Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $NoService -and -not $admin) { throw "Lancer PowerShell en administrateur, ou utiliser -NoService." }
 if ($Token -and ($Token.Length -lt 5 -or $Token.Length -gt 255)) { throw "Le jeton doit faire de 5 à 255 caractères." }
 if ($role -eq "probe" -and -not (Test-Path $conf) -and (-not $Server -or -not $Token)) {
     throw "Première installation d'une sonde : -Server et -Token sont nécessaires."
@@ -49,8 +67,10 @@ function Assert-PreservedDirectory([string]$PrefixDir) {
 Write-Host "SYNTRAF $role $version -> $Prefix"
 Assert-PreservedDirectory $Prefix
 if (-not $NoService) {
-    foreach ($t in $tasks) {
-        if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
+    if (-not $userMode) {
+        foreach ($t in $tasks) {
+            if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
+        }
     }
     Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$Prefix\*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -136,6 +156,17 @@ if (Test-Path "$Prefix\python") { Remove-Item -Recurse -Force "$Prefix\python" }
 tar -xzf "$here\payload\python.tar.gz" -C "$Prefix"
 if ($LASTEXITCODE) { throw "Extraction de Python impossible" }
 $py = Join-Path $Prefix "python\python.exe"
+
+# Mode utilisateur : la politique du poste (AppLocker, antivirus) peut interdire d'exécuter des programmes depuis le
+# profil ; le dire clairement plutôt qu'une sonde qui ne démarre jamais
+function Assert-Runnable([string]$exe, [string[]]$arguments) {
+    if (-not $userMode) { return }
+    $saved = $ErrorActionPreference; $ErrorActionPreference = "Continue"  # PowerShell 5.1 : stderr redirigé ≠ erreur
+    try { & $exe @arguments *> $null; $ok = ($LASTEXITCODE -eq 0) } catch { $ok = $false }
+    finally { $ErrorActionPreference = $saved }
+    if (-not $ok) { throw "La politique de ce poste empêche d'exécuter $exe depuis votre profil (AppLocker, antivirus) : voir avec votre service informatique." }
+}
+Assert-Runnable $py @("-c", "import ssl")
 & $py -m pip install --no-index --find-links "$here\payload\wheels" --disable-pip-version-check --quiet --no-warn-script-location -r "$here\payload\requirements.txt"
 if ($LASTEXITCODE) { throw "Installation des dépendances impossible" }
 
@@ -149,6 +180,7 @@ Show-OldCopies $Prefix
 New-Item -ItemType Directory -Force "$Prefix\bin" | Out-Null
 Copy-Item "$here\payload\bin\*" "$Prefix\bin\" -Force
 $iperf = Join-Path $Prefix "bin\iperf3v.exe"
+Assert-Runnable $iperf @("--version")
 
 function Write-Utf8($path, $text) { [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false)) }
 function New-Secret($n) {
@@ -264,17 +296,28 @@ if ($role -eq "probe" -and (Test-Path $conf) -and ($Server -or $Token)) {
     Write-Host "Réinscription : nouveau serveur ou jeton enregistré ; la clé du serveur sera mémorisée à la prochaine connexion."
 }
 
+# Mode utilisateur : la sonde annonce qu'elle ne reçoit aucune connexion (pare-feu d'un poste géré, sans admin)
+$noInboundLine = "NO_INBOUND = true  # installée sans droits admin : aucune connexion entrante"
+$noInbound = if ($userMode) { "`n$noInboundLine" } else { "" }
 if (-not (Test-Path $conf)) {
     $iperfToml = $iperf.Replace("\", "/")
     if ($role -eq "probe") {
-        if (-not $Uid) { $Uid = ($env:COMPUTERNAME -replace "[^A-Za-z0-9_-]", "_") }
+        if (-not $Uid) {
+            # mode utilisateur : une sonde par utilisateur du poste, donc poste-utilisateur (sinon collision)
+            $Uid = if ($userMode) { "$($env:COMPUTERNAME)-$($env:USERNAME)" } else { $env:COMPUTERNAME }
+            # -creplace : -replace ignore la casse et laisserait passer İ (U+0130) ou K (U+212A) ; le serveur
+            # n'accepte que l'ASCII, 4 à 50 caractères
+            $Uid = $Uid -creplace "[^A-Za-z0-9_-]", "_"
+            $Uid = $Uid.PadRight(4, "_")
+            $Uid = $Uid.Substring(0, [Math]::Min(50, $Uid.Length))
+        }
         $text = @"
 # Sonde SYNTRAF ($version). Ses flux viennent du serveur ; ici, seulement comment le joindre.
 [CLIENT]
 CLIENT_UID = "$Uid"
 SERVER = "$Server"
 SERVER_PORT = "$ServerPort"
-TOKEN = "$Token"
+TOKEN = "$Token"$noInbound
 
 [GLOBAL]
 IPERF3_BINARY_PATH = "$iperfToml"
@@ -362,8 +405,19 @@ LOG_LEVEL = "INFO"
 "@
     }
     Write-Utf8 $conf $text
-    # Lisible des seuls administrateurs et de SYSTEM (contient un jeton)
-    icacls $conf /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null
+    if ($userMode) {
+        # Lisible du seul utilisateur et de SYSTEM (contient un jeton)
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        icacls $conf /inheritance:r /grant:r "*${me}:F" "*S-1-5-18:F" | Out-Null
+    } else {
+        # Lisible des seuls administrateurs et de SYSTEM (contient un jeton)
+        icacls $conf /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null
+    }
+} elseif ($userMode -and -not (Select-String -Path $conf -Pattern '^\s*NO_INBOUND\s*=' -Quiet)) {
+    # Réinstallation en mode utilisateur d'une config qui ne l'annonce pas encore
+    $lines = [Collections.Generic.List[string]](Get-Content -LiteralPath $conf -Encoding UTF8)
+    $at = $lines.IndexOf("[CLIENT]")
+    if ($at -ge 0) { $lines.Insert($at + 1, $noInboundLine); Write-Utf8 $conf (($lines -join "`r`n") + "`r`n") }
 }
 
 # Lanceur : la tâche planifiée ne sait pas fixer de variable d'environnement
@@ -375,7 +429,22 @@ cd /d "$dataSub"
 "$py" "$Prefix\app\syntraf.py" -c "$conf" -l "$logDir"
 "@
 
-if (-not $NoService) {
+if ($userMode) {
+    # Démarrage à l'ouverture de session : raccourci du dossier Démarrage, pythonw.exe (aucune fenêtre)
+    Copy-Item "$here\payload\syntraf-user.pyw" (Join-Path $Prefix "syntraf-user.pyw") -Force
+    $lnk = Join-Path ([Environment]::GetFolderPath("Startup")) "SYNTRAF probe.lnk"
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    $shortcut.TargetPath = Join-Path $Prefix "python\pythonw.exe"
+    $shortcut.Arguments = "`"$Prefix\syntraf-user.pyw`" `"$dataSub`" -c `"$conf`" -l `"$logDir`""
+    $shortcut.WorkingDirectory = $dataSub
+    $shortcut.WindowStyle = 7
+    $shortcut.Description = "SYNTRAF probe $version"
+    $shortcut.Save()
+    New-Item -ItemType File -Force (Join-Path $Prefix "USER_MODE") | Out-Null
+    Start-Process -FilePath $lnk
+}
+
+if (-not $NoService -and -not $userMode) {
     $launchers = @{ $task = $launcher }
     if ($stack) {
         $launchers["SYNTRAF victoriametrics"] = Join-Path $Prefix "run-victoriametrics.cmd"
@@ -400,7 +469,11 @@ Write-Host "  config     : $conf"
 Write-Host "  données    : $dataSub"
 Write-Host "  journaux   : $logDir"
 Write-Host "  iperf3     : $iperf"
-if ($NoService) { Write-Host "  démarrer   : $((Get-ChildItem $Prefix -Filter *.cmd | ForEach-Object FullName) -join ' ')" }
+if ($userMode) {
+    Write-Host "  démarrage  : $lnk"
+    Write-Host "Sonde installée pour $env:USERNAME : elle démarre à chaque ouverture de session et mesure tant que la session est ouverte."
+    Write-Host "Elle n'ouvre aucun port : elle mesure elle-même les deux sens (serveur 0.45.298 ou plus récent ; sinon cocher Behind NAT dans sa fiche)."
+} elseif ($NoService) { Write-Host "  démarrer   : $((Get-ChildItem $Prefix -Filter *.cmd | ForEach-Object FullName) -join ' ')" }
 else { Write-Host "  services   : tâches planifiées $(($tasks | ForEach-Object { "« $_ »" }) -join ', ')" }
 if ($role -eq "server") {
     Write-Host "  interface  : https://<ce serveur>:$WebuiPort (mot de passe admin initial : $conf.initial_admin_password)"

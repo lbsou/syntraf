@@ -439,7 +439,8 @@ def _run(config, command, queue, enqueue):
         auth, env = _auth(config, role)
         if role == "server":
             args = server_args(binary, command["PORT"], command.get("IDLE_S", 60), auth)
-            p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
                 p.wait(timeout=float(command.get("IDLE_S", 60)))  # arrêté avant la plage suivante
             except subprocess.TimeoutExpired:
@@ -449,7 +450,7 @@ def _run(config, command, queue, enqueue):
 
         def attempt(t):
             args = client_args(binary, t, command["ADDRESS"], command["PORT"], command.get("DIRECTION", "upload"), auth)
-            return subprocess.run(args, capture_output=True, text=True, env=env,
+            return subprocess.run(args, capture_output=True, text=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                   timeout=int(t.get("DURATION") or 10) + int(t.get("OMIT") or 1) + 30)
         start = time.time()
         r = attempt(test)

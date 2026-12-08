@@ -193,11 +193,13 @@ def trace(address, rounds=ROUNDS, max_hops=MAX_HOPS):
             tool, samples = "native", trace_native(ip, rounds, max_hops)
         elif sys.platform == "win32":
             r = subprocess.run(["tracert", "-d", "-w", "1000", "-h", str(max_hops), ip], capture_output=True,
-                               encoding="oem", errors="replace", timeout=max_hops * 4 + 30)
+                               encoding="oem", errors="replace", timeout=max_hops * 4 + 30,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             tool, samples = "tracert", parse_tracert(r.stdout, ip)
         else:
             r = subprocess.run(["traceroute", "-n", "-q", str(rounds), "-w", "1", "-m", str(max_hops), ip],
-                               capture_output=True, text=True, errors="replace", timeout=max_hops * rounds * 2 + 30)
+                               capture_output=True, text=True, errors="replace", timeout=max_hops * rounds * 2 + 30,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             tool, samples = "traceroute", parse_traceroute(r.stdout, ip)
     except (OSError, subprocess.SubprocessError) as exc:
         return {"tool": None, "reached": False, "hops": [], "error": f"{type(exc).__name__}: {exc}"}
@@ -315,6 +317,8 @@ def store():
 
 
 AUTO = {"enabled": True}  # GLOBAL.PATH_TRACE_ON_ALERT, recopié à chaque passage de la surveillance
+NOT_ATTEMPTED = "not attempted: source probe disconnected"
+NO_RESULT = "no result from the probe"
 
 
 def on_alert_open(info, now, path_store=None):
@@ -339,12 +343,13 @@ def tick(dict_of_clients, declared, commands, path_store=None, now=None):
     now = now if now is not None else time.time()
     for rec in path_store.list():
         if rec["status"] == "running" and now - (rec["sent_at"] or now) > RUNNING_TIMEOUT_S:
-            path_store.update(rec["id"], status="failed", error="no result from the probe", finished_at=now)
+            path_store.update(rec["id"], status="failed", error=NO_RESULT, finished_at=now)
         if rec["status"] != "pending":
             continue
         src = dict_of_clients.get(rec["source"])
         if src is None or getattr(src, "status", "") != "CONNECTED":
-            path_store.update(rec["id"], status="failed", error="source probe not connected", finished_at=now)
+            # pas un échec du chemin : la sonde (souvent celle qui a perdu son réseau) ne peut pas recevoir l'ordre
+            path_store.update(rec["id"], status="skipped", error=NOT_ATTEMPTED, finished_at=now)
             continue
         if rec.get("target_address"):  # cible externe : adresse donnée avec la demande
             address = rec["target_address"]
@@ -379,13 +384,36 @@ def same_route(hops_a, hops_b):
     return all(_same_router(x, y) is not False for x, y in zip(hops_a, hops_b))
 
 
+def conclusion(rec):
+    """Ce que dit la trace, pour l'interface : reached_alert (pendant une alerte, destination atteinte : le réseau
+    passe, c'est la mesure qui échoue), reached, stops (hop, address : dernier routeur qui a répondu ; au-delà, rien
+    ne répond), silent (aucun routeur ne répond : le chemin s'arrête au réseau de la source), not_attempted (sonde
+    source déconnectée), refused (la destination répond mais refuse la trace), no_result (la sonde n'a pas rendu la trace : coupée elle-même, sans doute) ; None sinon."""
+    status = rec.get("status")
+    if status == "skipped":
+        return {"kind": "not_attempted"}
+    if status == "failed":
+        return {"kind": "no_result"} if rec.get("error") == NO_RESULT else None
+    if status != "done":
+        return None
+    if rec.get("reached"):
+        return {"kind": "reached_alert" if rec.get("reason") == "alert" else "reached"}
+    last = next((h for h in reversed(rec.get("hops") or []) if h.get("address")), None)
+    if last is None:
+        return {"kind": "silent"}
+    if last["address"] == rec.get("address"):
+        # la destination a répondu, par un refus (ICMP « interdit », firewalld) : le chemin va jusqu'à elle
+        return {"kind": "refused", "address": last["address"]}
+    return {"kind": "stops", "hop": last["hop"], "address": last["address"]}
+
+
 def annotate(records):
     """Copies des traces ; chaque trace terminée reçoit previous_id (dernière trace d'avant, même sens, qui a atteint
     sa destination) et route_changed (True / False ; None sans trace d'avant). B202 : une trace qui n'atteint pas sa
     destination ne compare que les sauts qu'elle a vus, et ne sert pas de référence aux suivantes."""
     last, out = {}, []
     for r in sorted(records, key=lambda r: r["requested_at"]):
-        r = dict(r, previous_id=None, route_changed=None)
+        r = dict(r, previous_id=None, route_changed=None, conclusion=conclusion(r))
         if r.get("status") == "done" and r.get("hops"):
             key = (r["source"], r["destination"])
             prev = last.get(key)

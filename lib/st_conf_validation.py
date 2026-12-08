@@ -6,6 +6,7 @@ from lib.st_influxdb import *
 from lib.st_obj_mesh import *
 from lib.st_map import *
 
+from lib import st_nat
 from lib import st_topology
 
 # SYNTRAF SERVER IMPORT
@@ -1600,8 +1601,9 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
         client2_ip = st_addresses.choose(client, client2)[0]
 
         # Manage bidirectionnal connection in case there is a node behind a firewall/NAT
-        client_behind_nat = client['BEHIND_NAT'] if 'BEHIND_NAT' in client else False
-        client2_behind_nat = client2['BEHIND_NAT'] if 'BEHIND_NAT' in client2 else False
+        # déclarée BEHIND_NAT, ou annoncée sortant seulement par la sonde (lib/st_nat.py)
+        client_behind_nat = st_nat.outbound_only(client)
+        client2_behind_nat = st_nat.outbound_only(client2)
 
         # Objets de CETTE paire seulement (avant : « in locals() » reprenait ceux de la paire précédente quand un côté
         # derrière un NAT n'en créait pas : connecteur vers soi-même, port d'écoute sur le client derrière le NAT)
@@ -1610,7 +1612,7 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
 
         # Two client behind NAT, do not create connector/listener
         if client_behind_nat and client2_behind_nat:
-            log.warning(f"CLIENT {client['UID']} AND {client2['UID']} ARE BOTH BEHIND A NAT: NO MEASUREMENT BETWEEN THEM")
+            log.warning(f"CLIENT {client['UID']} AND {client2['UID']} ARE BOTH OUTBOUND ONLY (BEHIND A NAT OR NO INBOUND CONNECTION): NO MEASUREMENT BETWEEN THEM")
             continue
 
         plan = plans[(mesh_group['UID'], client['UID'], client2['UID'])]
@@ -1845,7 +1847,8 @@ def _run_iperf3_help(args):
     # Sortie dans un fichier temporaire plutôt que dans un tube : sous Windows, un tube tenu par un processus enfant
     # (script enveloppant iperf3) bloquerait la lecture même après kill().
     with tempfile.TemporaryFile() as out:
-        with subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT) as proc:
+        with subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
             try:
                 proc.wait(timeout=IPERF3_PROBE_TIMEOUT_S)
             except subprocess.TimeoutExpired:
