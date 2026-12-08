@@ -152,7 +152,6 @@ async function loadRegistry() {
     if (g.ok) GROUPS = g.data;
     if (c.ok) CLIENTS = c.data.map(x => x.UID).sort();
     el("f_group").append(...GROUPS.map(x => new Option(x.UID, x.UID)));
-    el("f_probe").append(...CLIENTS.map(x => new Option(x, x)));
     el("f_type").append(...Object.entries(TYPES).map(([k, v]) => new Option(v.label, k)));
 }
 
@@ -161,11 +160,44 @@ async function refreshGrid() {
     const r = await st.api("GET", "/api/v1/targets/status");
     if (!r.ok) return;
     grid = r.data;
+    const focus = focusedRow();
+    fillProbeFilter();
     drawGrid();
-    if (!panel) return;
-    if (panel.mode === "compare") openCompare(panel.target);
-    else if (panel.mode === "list") openTarget(panel.target, false);
-    else openPanel(panel.target, panel.client, false);
+    if (panel) {
+        if (!grid.targets.some(t => t.uid === panel.target)) { closePanel(); return; }
+        if (panel.mode === "compare") openCompare(panel.target);
+        else if (panel.mode === "list") openTarget(panel.target, false);
+        else openPanel(panel.target, panel.client, false);
+    }
+    restoreFocus(focus);
+}
+
+// Filtre Probe : les sondes de la dernière réponse. Une sonde choisie qui a disparu (supprimée, renommée) revient à
+// « All » ; la première option (All, traduite au chargement) est gardée.
+function fillProbeFilter() {
+    const box = el("f_probe"), chosen = box.value, uids = grid.probes.map(p => p.uid);
+    while (box.options.length > 1) box.remove(1);
+    box.append(...uids.map(u => new Option(u, u)));
+    box.value = uids.includes(chosen) ? chosen : "";
+}
+
+// Ligne qui a le focus clavier (grille ou liste des sondes), retrouvée après le redessin du rafraîchissement
+function focusedRow() {
+    const a = document.activeElement;
+    if (!a || !a.matches) return null;
+    if (a.matches("tr.st-row")) return `tr.st-row[data-target="${CSS.escape(a.dataset.target)}"]`;
+    if (a.matches("tr.st-probe")) return `tr.st-probe[data-client="${CSS.escape(a.dataset.client)}"]`;
+    return null;
+}
+
+function restoreFocus(selector) {
+    const row = selector && document.querySelector(selector);
+    if (row && document.activeElement !== row) row.focus({preventScroll: true});
+}
+
+function closePanel() {
+    el("panel").hidden = true;
+    panel = null;
 }
 
 // Sondes retenues par les filtres Mesh group et Probe
@@ -241,7 +273,7 @@ el("grid").addEventListener("keydown", e => {
     drawGrid();
     if (panel && panel.mode === "list") openTarget(panel.target, false);
 }));
-el("panel_close").addEventListener("click", () => { el("panel").hidden = true; panel = null; });
+el("panel_close").addEventListener("click", closePanel);
 el("panel_body").addEventListener("click", e => {
     if (!panel) return;
     const probe = e.target.closest("tr.st-probe");
@@ -260,7 +292,7 @@ const backLink = () => `<button type="button" class="btn btn-link btn-sm p-0 mb-
 let sparks = {};
 async function openTarget(target, fresh) {
     const t = grid.targets.find(x => x.uid === target);
-    if (!t) return;
+    if (!t) { closePanel(); return; }
     panel = {target, client: null, mode: "list"};
     el("panel").hidden = false;
     el("panel_title").textContent = target;
@@ -317,6 +349,7 @@ function fieldsTable(fields, detail) {
 }
 
 async function openPanel(target, client, fetchHistory) {
+    if (!grid.targets.some(x => x.uid === target)) { closePanel(); return; }   // cible supprimée, lien périmé
     panel = {target, client, mode: "probe"};
     const t = grid.targets.find(x => x.uid === target) || {};
     const c = grid.cells[`${target}|${client}`] || {state: "unassigned"};
@@ -371,7 +404,7 @@ async function drawHistory(target, client, metric) {
 
 function openCompare(target) {
     const t = grid.targets.find(x => x.uid === target);
-    if (!t) return;
+    if (!t) { closePanel(); return; }
     panel = {target, client: null, mode: "compare"};
     el("panel").hidden = false;
     el("panel_title").textContent = target;

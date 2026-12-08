@@ -103,3 +103,36 @@ def test_a_late_history_answer_does_not_draw_over_another_panel():
     draw = page.split("async function drawHistory(")[1].split("\n}\n")[0]
     guard = 'if (!panel || panel.mode !== "probe" || panel.target !== target || panel.client !== client) return;'
     assert guard in draw and draw.index("await st.api") < draw.index(guard)
+
+
+def _body(page, head):
+    return page.split(head)[1].split("\n}\n")[0]
+
+
+def test_a_deleted_target_closes_its_panel():
+    """Mineur reporté (audit 4) : la cible supprimée pendant que son détail est ouvert laissait le panneau périmé, et
+    « Run now » visait une cible qui n'existe plus."""
+    page = PAGE.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "function closePanel()" in page
+    assert "if (!grid.targets.some(t => t.uid === panel.target)) { closePanel(); return; }" in _body(page, "async function refreshGrid(")
+    for head in ("async function openTarget(", "function openCompare(", "async function openPanel("):
+        assert "closePanel(); return;" in _body(page, head), head
+
+
+def test_the_focused_row_keeps_the_focus_after_the_refresh():
+    """Mineur reporté (audit 4) : le rafraîchissement de 30 s réécrit la grille et la liste des sondes ; la ligne
+    choisie au clavier perdait le focus."""
+    page = PAGE.read_text(encoding="utf-8").replace("\r\n", "\n")
+    refresh = _body(page, "async function refreshGrid(")
+    assert "const focus = focusedRow();" in refresh and refresh.index("focusedRow()") < refresh.index("drawGrid()")
+    assert "restoreFocus(focus);" in refresh
+
+
+def test_the_probe_filter_follows_the_probes_of_each_refresh():
+    """Mineur reporté (audit 4) : les options du filtre Probe n'étaient remplies qu'au chargement ; une sonde choisie
+    puis supprimée laissait toutes les cibles à « No probe » sans explication."""
+    page = PAGE.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert 'el("f_probe").append(...CLIENTS' not in page
+    assert "fillProbeFilter();" in _body(page, "async function refreshGrid(")
+    fill = _body(page, "function fillProbeFilter(")
+    assert 'box.value = uids.includes(chosen) ? chosen : "";' in fill
