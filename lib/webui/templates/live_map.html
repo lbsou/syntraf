@@ -61,11 +61,12 @@
       <div id="lm_menu" class="dropdown-menu dropdown-menu-dark shadow" role="menu" aria-label="Line" style="position: absolute; z-index: 1000">
         <button type="button" class="dropdown-item" id="lm_menu_disable" role="menuitem"><i class="fas fa-ban me-2" aria-hidden="true"></i>Disable measurements…</button>
         <button type="button" class="dropdown-item" id="lm_menu_enable" role="menuitem"><i class="fas fa-undo me-2" aria-hidden="true"></i>Re-enable measurements…</button>
+        <div id="lm_menu_trace"></div>
       </div>
       <!-- Clic droit sur une sonde (ou sur le fond de la carte : le mesh group seul) -->
       <div id="lm_node_menu" class="dropdown-menu dropdown-menu-dark shadow" role="menu" aria-label="Probe" style="position: absolute; z-index: 1000"></div>
     </div>
-    <div class="col-lg-3"><div id="lm_detail" class="small"><p class="text-white-50">Point at a line or a probe for its details; click a probe to keep only its lines; right-click a probe to edit it or its mesh group. Near each probe: what it receives, and the quality it measured.</p></div></div>
+    <div class="col-lg-3"><div id="lm_detail" class="small"><p class="text-white-50">Point at a line or a probe for its details; click a probe to keep only its lines; right-click a probe to edit it or its mesh group, or a line to trace its path or disable measurements. Near each probe: what it receives, and the quality it measured.</p></div></div>
   </div>
   <details class="mt-2 small" id="lm_key_box" open>
     <summary class="text-white-50">Legend</summary>
@@ -539,15 +540,89 @@ function disabledDetail(l, d) {
 // ---- Clic droit sur une ligne : menu, puis fenêtre de désactivation ou de réactivation
 let menuFor = null;
 function openMenu(edge, pos) {
-    if (replay.at !== null) { st.toast("Go back to Live to disable or re-enable measurements.", "warning"); return; }
+    // en relecture, désactiver ou réactiver des mesures n'a pas de sens ; tracer le chemin (maintenant) en garde
+    const live = replay.at === null;
     menuFor = {link: edge.data("raw"), dir: edge.data("dir") || null};
+    menuFor.pairs = tracePairs(menuFor.link, menuFor.dir);
     const menu = el("lm_menu");
-    el("lm_menu_enable").hidden = !menuFor.link.directions.some(d => d.disabled);
+    el("lm_menu_disable").hidden = !live;
+    el("lm_menu_enable").hidden = !live || !menuFor.link.directions.some(d => d.disabled);
+    el("lm_menu_trace").innerHTML = traceItems(menuFor.pairs, live);
     menu.style.left = `${pos.x + 12}px`;
     menu.style.top = `${pos.y}px`;
     menu.classList.add("show");
-    el("lm_menu_disable").focus();
+    // près du bord droit ou du bas de la carte : le menu passe de l'autre côté du clic au lieu de déborder
+    const box = menu.parentElement.getBoundingClientRect(), r = menu.getBoundingClientRect();
+    if (r.right > box.right) menu.style.left = `${Math.max(0, pos.x - 12 - r.width)}px`;
+    if (r.bottom > box.bottom) menu.style.top = `${Math.max(0, pos.y - r.height)}px`;
+    const first = [...menu.querySelectorAll(".dropdown-item")].find(x => !x.hidden && x.offsetParent);
+    if (first) first.focus();
 }
+
+// Sens d'une ligne pour la trace du chemin : celui de la flèche cliquée d'abord (ligne d'une paire : a → b), puis l'autre
+function tracePairs(l, dir) {
+    const first = dir ? [dir.from, dir.to] : [l.a, l.b];
+    return [first, [first[1], first[0]]];
+}
+
+// Trace du chemin depuis le menu d'une ligne : un sens, l'autre ou les deux (administrateurs), puis la page Paths.
+// live false (relecture) : la trace se fait maintenant, pas à l'instant rejoué ; le menu le dit.
+function traceItems(pairs, live) {
+    const readOnly = document.body.classList.contains("st-read-only");  // lecture seule : voir les traces, pas en lancer
+    const [ab, ba] = pairs;
+    // noms des sondes hors traduction (une sonde « Line » devenait « Ligne »)
+    const names = pair => `<span data-no-i18n>${st.esc(pair[0])} → ${st.esc(pair[1])}</span>`;
+    const item = (action, icon, html, admin) => admin && readOnly ? "" : `<button type="button" class="dropdown-item${admin ? " st-admin-only" : ""}" role="menuitem" data-trace="${action}"><i class="fas ${icon} me-2" aria-hidden="true"></i>${html}</button>`;
+    return (live ? '<div class="dropdown-divider"></div>' : `<h6 class="dropdown-header">${st.esc("Path traces are made now, not at the replayed time")}</h6>`)
+        + item("forward", "fa-route", `${st.esc("Trace the path")} ${names(ab)}`, true)
+        + item("back", "fa-route", `${st.esc("Trace the path")} ${names(ba)}`, true)
+        + item("both", "fa-exchange-alt", st.esc("Trace both directions"), true)
+        + item("show", "fa-list", st.esc("Show the traces of this pair"), false);
+}
+
+// Page Paths de la paire ; en relecture, avec l'instant rejoué (elle ouvre la trace la plus proche)
+const pathsUrl = (pair, at) => `/paths.html?${new URLSearchParams(Object.assign({source: pair[0], destination: pair[1]}, at ? {at: Math.round(at)} : {}))}`;
+
+let tracing = false;  // une demande à la fois : un second clic pendant la première n'en relance pas une autre
+async function requestTraces(pairs) {
+    if (tracing) return;
+    tracing = true;
+    const asked = [];
+    try {
+        for (const [source, destination] of pairs) {
+            const r = await st.api("POST", "/api/v1/paths", {SOURCE: source, DESTINATION: destination});
+            if (!r.ok) {
+                const f = r.error.fields || {}, why = f.DESTINATION || f.SOURCE || r.error.message;
+                // un sens déjà demandé est dit, sinon il serait redemandé en double
+                if (asked.length) st.toast(`Path trace requested: ${asked.join(", ")}; refused for ${source} → ${destination}: ${why}`, "warning");
+                else st.toast(`Path trace refused for ${source} → ${destination}: ${why}`, "danger");
+                return;
+            }
+            asked.push(`${source} → ${destination}`);
+        }
+        st.toast(`Path trace requested: ${asked.join(", ")}. The probe runs it within a few seconds.`, "success",
+                 {label: "Show the traces", onClick: () => { location.href = pathsUrl(pairs[0]); }});
+    } finally {
+        tracing = false;
+    }
+}
+
+el("lm_menu_trace").addEventListener("click", e => {
+    const b = e.target.closest("[data-trace]");
+    if (!b || !menuFor) return;
+    const [ab, ba] = menuFor.pairs;
+    closeMenu();
+    if (b.dataset.trace === "show") location.href = pathsUrl(ab, replay.at);
+    else requestTraces({forward: [ab], back: [ba], both: [ab, ba]}[b.dataset.trace]);
+});
+el("lm_menu").addEventListener("keydown", e => {
+    if (!["ArrowDown", "ArrowUp"].includes(e.key)) return;
+    e.preventDefault();
+    const items = [...el("lm_menu").querySelectorAll(".dropdown-item")].filter(x => !x.hidden && x.offsetParent);
+    const i = items.indexOf(document.activeElement);
+    const next = items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length];
+    if (next) next.focus();
+});
 function closeMenu() { el("lm_menu").classList.remove("show"); el("lm_node_menu").classList.remove("show"); }
 el("lm_cy").addEventListener("contextmenu", e => e.preventDefault());
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });

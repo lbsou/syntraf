@@ -1371,7 +1371,6 @@
  "Disable measurements…": "Désactiver des mesures…",
  "Escape": "Échap",
  "Firewall, ticket… Required with Other.": "Pare-feu, billet… Obligatoire avec Autre.",
- "Go back to Live to disable or re-enable measurements.": "Revenez au direct pour désactiver ou réactiver des mesures.",
  "Large change": "Changement important",
  "Line": "Ligne",
  "Measurements": "Mesures",
@@ -1517,7 +1516,6 @@
  "{0} · kept {1} days, across server restarts": "{0} · gardées {1} jours, même après un redémarrage du serveur",
  "Edit mesh group": "Modifier le mesh group",
  "Edit this probe…": "Modifier cette sonde…",
- "Point at a line or a probe for its details; click a probe to keep only its lines; right-click a probe to edit it or its mesh group. Near each probe: what it receives, and the quality it measured.": "Pointez une ligne ou une sonde pour ses détails ; cliquez une sonde pour ne garder que ses lignes ; clic droit sur une sonde pour la modifier, ou son mesh group. Près de chaque sonde : ce qu'elle reçoit, et la qualité qu'elle a mesurée.",
  "The edit window did not open.": "La fenêtre d'édition ne s'est pas ouverte.",
  "“{0}” not found.": "« {0} » introuvable.",
  "A hollow node or a hatched bar: the router did not answer every probe, but the hops after it lost nothing. Routers often limit their own replies; that is not loss on the path. Loss that continues to the destination is in color.": "Un nœud creux ou une barre hachurée : le routeur n'a pas répondu à toutes les sondes, mais les sauts suivants n'ont rien perdu. Les routeurs limitent souvent leurs propres réponses : ce n'est pas une perte sur le chemin. La perte qui continue jusqu'à la destination est en couleur.",
@@ -1757,5 +1755,14 @@
  "Not attempted: the source probe was disconnected and could not receive the request.": "Non tentée : la sonde source était déconnectée et ne pouvait pas recevoir la demande.",
  "No result: the source probe stopped answering, probably cut off itself.": "Aucun résultat : la sonde source ne répond plus, sans doute coupée elle-même.",
  "The path stops after hop {0} ({1}): nothing answers beyond it or the trace is refused (a break, or a firewall).": "Le chemin s'arrête après le saut {0} ({1}) : plus rien ne répond au-delà, ou la trace est refusée (coupure, ou pare-feu).",
- "The destination ({0}) answered but refused the trace (firewall): the path works up to it.": "La destination ({0}) a répondu mais refuse la trace (pare-feu) : le chemin fonctionne jusqu'à elle."
+ "The destination ({0}) answered but refused the trace (firewall): the path works up to it.": "La destination ({0}) a répondu mais refuse la trace (pare-feu) : le chemin fonctionne jusqu'à elle.",
+ "Trace both directions": "Tracer les deux sens",
+ "Show the traces of this pair": "Voir les traces de cette paire",
+ "Show the traces": "Voir les traces",
+ "Point at a line or a probe for its details; click a probe to keep only its lines; right-click a probe to edit it or its mesh group, or a line to trace its path or disable measurements. Near each probe: what it receives, and the quality it measured.": "Pointez une ligne ou une sonde pour son détail ; cliquez une sonde pour ne garder que ses lignes ; clic droit sur une sonde pour la modifier ou modifier son mesh group, ou sur une ligne pour tracer son chemin ou désactiver des mesures. Près de chaque sonde : ce qu'elle reçoit, et la qualité qu'elle a mesurée.",
+ "Trace the path": "Tracer le chemin",
+ "Path traces are made now, not at the replayed time": "Les traces se font maintenant, pas à l'instant rejoué",
+ "Path trace requested: {0}. The probe runs it within a few seconds.": "Trace du chemin demandée : {0}. La sonde la lance d'ici quelques secondes.",
+ "Path trace refused for {0} → {1}: {2}": "Trace du chemin refusée pour {0} → {1} : {2}",
+ "Path trace requested: {0}; refused for {1} → {2}: {3}": "Trace du chemin demandée : {0} ; refusée pour {1} → {2} : {3}"
 }
