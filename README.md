@@ -1,187 +1,108 @@
 # SYNTRAF
 
-**Synthetic traffic for network quality of experience.** SYNTRAF runs continuous, low-rate UDP flows with
-[iperf3](https://github.com/esnet/iperf) between probes placed across your network, stores **loss, jitter and
-throughput** for every direction of every pair in VictoriaMetrics or InfluxDB 2, and shows them in Grafana. A central
-server manages the probes, their configuration and their whole lifecycle from a web interface and a REST API.
+**Know how your network feels to your users — before they call the help desk.**
 
-📖 **Full documentation: [`docs/html/index.html`](docs/html/index.html)** (installation, web interface, topologies,
-security, NAT, logs and syslog/CEF, remote updates, configuration reference, REST API, lab, troubleshooting).
+SYNTRAF continuously measures the quality of the connections between your sites: packet loss, jitter, latency and
+the voice quality your calls actually get. Small agents (*probes*) placed in your offices, data centers and remote
+sites exchange light test traffic around the clock; a central server collects the results, shows them on dashboards
+and a live map, and raises an alert as soon as a link behaves worse than usual.
 
-Looking for collaborators! Email me at shadow131 @ hotmail [dot] com
+[**Download**](https://github.com/lbsou/syntraf/releases/latest) ·
+[**Installation guide**](https://lbsou.github.io/syntraf-web/) ·
+[**Documentation**](docs/html/index.html) ·
+[**Technical guide**](docs/TECHNICAL.md)
 
-![Dashboard](docs/html/img/home.png)
+![SYNTRAF dashboard](docs/html/img/home.png)
 
-## Features
+## Why SYNTRAF
 
-- **Central management, live.** Mesh groups, iperf3 profiles, clients, databases, tokens, logs, updates and data
-  retention are managed from the web interface (English or French) or the API. Every change is validated, previewed
-  (diff, affected clients, impact) and applied live: only the clients whose measurements change reconnect.
-- **Topologies.** Full mesh, hub & spoke or dual hub, chosen by clicking a picture; the connections and bandwidth per
-  node are shown before saving. **Capacity guardrails** refuse or ask confirmation for changes that would multiply
-  the flows.
-- **Enrollment & security.** New probes ask to join with a shared token and are approved in the interface; their key
-  is pinned and each gets a token of its own and proves it holds its key. Probes pin the server key, and releases are
-  signed. Sign-in, API tokens, CSRF protection, HTTPS and security headers on the web interface; certificate
-  signing requests (CSR) and installation of certificates signed by your certificate authority; audited changes.
-- **Clients behind a NAT or a firewall.** A probe that cannot receive connections measures both directions itself
-  (`iperf3 --bidir`) and keeps its NAT mappings open. A NAT is detected automatically, and an **inbound reachability
-  test** (its peers try to reach its ports) shows a firewall that blocks all or part of them.
-- **Rename a probe without losing its history** (its VictoriaMetrics series are rewritten under the new name).
-- **Remote updates.** The server ships its own release; probes install it beside the current one and roll back
-  automatically if it does not reconnect. Deployment groups (pilot, waves) for staged updates.
-- **Light probes.** The release sent to probes is the probe code only (about 100 KB, no web interface) and needs
-  three Python packages: `cryptography`, `psutil` and `toml`.
-- **Logs.** Probe logs are forwarded to the server, searchable in one view (node, type, level, keywords), kept by
-  size and age, and can be forwarded to a SIEM over syslog (RFC 5424 or **CEF**, UDP/TCP/TLS).
-- **Governance.** Audit log of every change, versions of the configuration file that can be compared and restored,
-  data retention status, VictoriaMetrics snapshots and purge of orphan data.
-- **Dashboards.** Grafana dashboards showing the parameters of each group, only the flows the configuration expects
-  (a missing flow shows *no data*), and configuration changes as annotations. A correlation matrix of loss and jitter
-  between flows points to flows that degrade together (common link or bottleneck). A voice quality score (MOS,
-  ITU-T E-model) per flow for the codec of its profile, loss bursts (episodes, burst ratio, longest burst), and the
-  round-trip latency between probes (TWAMP-Light), measured from behind a NAT too. A live map of the probes and
-  their links, colored by loss, MOS, latency or jitter.
-- **Scheduled TCP tests.** Short recurring TCP throughput tests between the probes of a mesh group (frequency,
-  duration, direction, streams, window, MSS, congestion control, DSCP), one at a time across the mesh. Auto mode sizes
-  the window from the measured round trip and the link capacity (bandwidth-delay product), like AMPR-NG.
+- **Calls and video meetings break up, but every monitoring screen is green.** Bandwidth graphs show how full a link
+  is, not how well it carries a conversation. SYNTRAF measures what users experience: loss, jitter, delay and a voice
+  quality score (MOS) per link and per direction.
+- **"Is it the network?"** Every site is measured against every other one, all the time, so the answer is already
+  there — with the history to show when it started and which links are affected.
+- **Hold your carriers to their commitments.** Weeks of measurements per link and per direction give you factual
+  evidence when you discuss a contract or a service level with a provider.
+- **See a problem before it becomes an outage.** Alerts compare each link with its own normal behavior: a link that
+  is suddenly worse than usual is flagged, even if it is still "up".
 
-| Topology choice | Grafana |
-| --- | --- |
-| ![Topology](docs/html/img/topology.png) | ![Grafana](docs/html/img/grafana.png) |
+## What you get
+
+**See**
+- A **live map** of your sites and their links, colored by loss, voice quality, latency or jitter, that you can
+  replay to any moment in the past.
+- Ready-made **Grafana dashboards** per group of sites, with the configuration changes shown on the timeline.
+- **Tests toward the services your users rely on** (web sites, DNS, Microsoft Teams relays, any server), from every
+  site.
+
+**Be alerted**
+- **Alerts** when a link leaves its usual behavior, opened and closed automatically, quiet during **maintenance
+  windows**.
+- **Logs** of every site in one searchable view, forwarded to your **SIEM** (syslog or CEF) if you wish.
+
+**Diagnose**
+- The **route between two sites, hop by hop**, as it was at the moment of a problem, and the comparison of two routes.
+- A **probe diagnosis** that explains in plain words why a site does not report.
+- A **correlation** of the links that degrade together, pointing to a shared link or bottleneck.
 
 ## How it works
 
 ```
- browser ──HTTP──▶ SYNTRAF server (web UI + API :5000, control channel TLS :6531) ──▶ VictoriaMetrics / InfluxDB 2 ──▶ Grafana
-                         ▲                     ▲
-                   control channel        control channel
-                         │                     │
-                     client A ◀── iperf3 UDP flows ──▶ client B
+   Head office                 Branch                    Data center
+  ┌───────────┐            ┌───────────┐              ┌───────────┐
+  │  probe    │◀──────────▶│  probe    │◀────────────▶│  probe    │
+  └─────┬─────┘  light     └─────┬─────┘  test        └─────┬─────┘
+        │        test traffic    │        traffic           │
+        └──────────────┬─────────┴──────────────────────────┘
+                       ▼   results, logs (encrypted)
+              ┌──────────────────┐
+              │  SYNTRAF server  │──▶  dashboards · live map · alerts
+              └──────────────────┘
 ```
 
-The server holds the configuration and generates, for each client, its iperf3 *listeners* (receivers) and
-*connectors* (senders). The receiving side measures. Clients connect outbound to the server, receive their
-configuration, run iperf3, and send back their measurements (buffered while the server is unreachable) and their logs.
+1. **Install the server** on one machine (Linux, Windows or macOS). It comes complete: web interface, database and
+   dashboards, already connected together.
+2. **Install a probe** at each site — a small service on any Linux, Windows or Mac computer or virtual machine.
+3. **Approve the probes** in the web interface and choose which sites measure which. Measurements start at once.
 
-## Quick start
+The test traffic is light and configurable (a voice call profile uses about 87 Kbps in each direction of a link), and everything is
+managed from the web interface: no file to edit on the sites.
 
-**Offline packages** (Debian, RHEL, Alpine, Windows, macOS on Apple silicon): `python packaging/build_packages.py`
-builds, for each platform, a server and a probe archive with a portable Python, the dependencies and iperf3v (the
-server archive also carries VictoriaMetrics and Grafana, installed already bound together); on the
-target, `sudo ./install.sh` (server) or `sudo ./install.sh --server <address> --token <token>` (probe), or
-`install.cmd` on Windows, installs without Internet access and creates the service. See the documentation, section
-*Installation › Offline packages*. The manual installation below is for development.
+## Built for enterprise IT
 
-Requirements: Python 3, iperf3 ≥ 3.9 with timestamps (the
-[keepalive branch](https://github.com/davidBar-On/iperf/tree/issue-812-835-control-connection-keepalive) is
-recommended), VictoriaMetrics (recommended) or InfluxDB 2, Grafana, and synchronized clocks (NTP). An official
-iperf3 also works (Linux packages, Windows builds): the probe then runs without the control-connection keepalive.
-iperf3 authentication needs an iperf3 built with OpenSSL. Probes run on Linux, Windows and macOS.
+- **On your premises.** Server, database and dashboards run on your own infrastructure; no data leaves your network
+  and no cloud account is needed. Packages install **without Internet access**.
+- **Secure by design.** Encrypted and mutually authenticated connections between probes and server, probes approved
+  one by one, HTTPS, administrator and **read-only** roles, API tokens, and an **audit log** of every change.
+- **Signed updates, rolled out in stages.** The server updates its probes remotely, in waves (pilot first), and a
+  probe that does not come back is rolled back automatically. Every release is signed.
+- **Fits your network as it is.** Probes connect outbound to the server; a site behind NAT or a firewall that refuses
+  inbound connections is still measured in both directions.
+- **Light on the sites.** A probe is a small background service; on Windows it can run without administrator rights
+  and shows its state in the notification area.
+- **Controlled changes.** Every configuration change is validated and previewed (what changes, which sites are
+  affected) before it is applied, and previous configurations can be compared and restored.
+- **Scales with you.** From a handful of sites in full mesh to hub-and-spoke designs for large networks, with
+  guardrails that refuse a change that would multiply the test traffic.
+- **Interface in English and French**, and a complete REST API for automation.
 
-**Server**
+| Choosing a topology | Dashboards |
+| --- | --- |
+| ![Topology](docs/html/img/topology.png) | ![Grafana](docs/html/img/grafana.png) |
 
-```
-git clone https://github.com/lbsou/syntraf.git /opt/syntraf && cd /opt/syntraf
-python3 -m venv venv && . venv/bin/activate && pip install -r requirements_server.txt
-python syntraf.py -c /etc/syntraf/config.toml -l /var/log/syntraf
-```
+## Getting started
 
-```toml
-[GLOBAL]
-IPERF3_BINARY_PATH = "DISABLE"
+1. Open the [**installation guide**](https://lbsou.github.io/syntraf-web/), choose *server* or *probe* and your
+   platform: it gives the download and the exact commands.
+2. Install the server, sign in, and create your first group of sites.
+3. Install a probe on two or more sites, approve them on the **Clients** page: the first measurements appear within
+   a minute.
 
-[SERVER]
-BIND_ADDRESS = "0.0.0.0"
-SERVER_PORT = "6531"
-MESH_LISTENERS_PORT_RANGE = "15000-16000"
-TOKEN = { site_a = "a-long-random-enrollment-token" }
+The [documentation](docs/html/index.html) covers each page of the interface, alerts, security, NAT, logs, remote
+updates and the API. Engineers will find the architecture, manual installation, sizing and the test lab in the
+[technical guide](docs/TECHNICAL.md).
 
-[[DATABASE]]
-DB_UID = "VM"
-DB_ENGINE = "VictoriaMetrics"
-DB_SERVER = "10.0.0.10"
-DB_PORT = "8428"
-DB_SERVER_USE_SSL = false
-```
+## Contact
 
-Open `http://server:5000`, create a mesh group (topology, bandwidth, DSCP, packet size, interval, or a profile).
-
-**Clients**
-
-```
-pip install -r requirements_client.txt     # cryptography, psutil, toml
-python syntraf.py -c /etc/syntraf/config.toml -l /var/log/syntraf
-```
-
-After the first installation, a probe can be brought to the light package by a remote update (**Updates** page): it
-then runs the probe code only, without the web interface.
-
-```toml
-[CLIENT]
-CLIENT_UID = "PARIS_01"
-SERVER = "syntraf.example.org"
-SERVER_PORT = "6531"
-TOKEN = "a-long-random-enrollment-token"
-
-[GLOBAL]
-IPERF3_BINARY_PATH = "/usr/local/bin/iperf3"
-```
-
-Sign in as `admin` with the password the server wrote to `<config>.initial_admin_password` (or set
-`SYNTRAF_ADMIN_PASSWORD` before the first start), change it on the **Server** page (*Access*) and enable HTTPS there.
-Clients pin the server key on their first connection; to protect that one too, copy the fingerprint shown on the
-Server page (*Control channel*) into `SERVER_CERT_SHA256` in their `[CLIENT]` section.
-
-Approve each new client on the **Clients** page and choose its mesh groups. Run `syntraf.py` from the installation
-directory under systemd (or a Windows service wrapper): it supervises the running release, restarts it on request
-and rolls back a failed update. Open TCP 6531 (server) and TCP/UDP 15000-16000 (clients, unless behind a NAT); keep
-the web interface (TCP 5000) reachable by administrators only.
-
-## Scale
-
-| Topology | Flows for n probes | 50 probes |
-| --- | --- | --- |
-| Full mesh | n(n−1) | 2 450 |
-| Hub & spoke | 2(n−1) | 98 |
-| Dual hub | 4n−6 | 194 |
-
-Each flow is one iperf3 process on each side and one point per interval in the database. Example: a G.711 voice
-profile (218-byte packets, 87.2 Kbps, DSCP 46) in a full mesh of 16 probes uses 16 × 15 × 87.2 Kbps ≈ 21 Mbps in
-total, 1.3 Mbps out of each probe.
-
-## Building iperf3
-
-Linux: install `build-essential libssl-dev libtool` (Debian/Ubuntu) or `"Development Tools" openssl-devel` (RHEL),
-then `./configure && make && make install && ldconfig`.
-
-Windows (Cygwin x32, package Devel): extract the iperf sources, `sh bootstrap.sh && ./configure --with-openssl`,
-replace `iprintf` by `newprintf` in the sources
-(`find ./src -iname "*.[ch]" | xargs -n1 sed -i 's#iprintf#newprintf#g'`), `make && make install`, then copy
-`iperf3.exe` with `cygwin1.dll`, `cygcrypto-1.1.dll`, `cyggcc_s-1.dll`, `cygstdc++-6.dll` and `cygz.dll`. ESnet does
-not support iperf3 on Windows.
-
-Check the build with `iperf3 --help`: SYNTRAF uses `--rsa-public-key-path` (iperf3 authentication: configure must
-find OpenSSL, Cygwin package `libssl-devel`) and `--cntl-ka`. Cygwin's `<netinet/tcp.h>` uses `u_int16_t` without
-including `<sys/types.h>`, so configure's `TCP_KEEPIDLE` check fails and `--cntl-ka` silently disappears: add
-`#include <sys/types.h>` to that check in `configure.ac` and `configure`. A build with both (iperf 3.22.1, Cygwin,
-shipped with `cygwin1.dll`, `cygcrypto-3.dll` and `cygz.dll`) runs SYNTRAF probes on Windows with authentication.
-
-## Test lab
-
-`lab/` runs a complete SYNTRAF in Docker (server, four probes including a satellite site behind a NAT,
-VictoriaMetrics, Grafana) with fault injection (`labctl.py degrade | cut | flap | heal`), unit tests, Docker
-scenarios and a browser end-to-end test. See [`lab/README.md`](lab/README.md).
-
-## Versioning
-
-Every commit increments the last digit of the version (`DefaultValues.SYNTRAF_VERSION` in `lib/st_global.py`:
-0.45 → 0.45.1 → 0.45.2…) through the `.githooks/pre-commit` hook; enable it once per clone with
-`git config core.hooksPath .githooks`. `python tools/bump_version.py --minor` (or `--major`) marks a notable version;
-`SYNTRAF_NO_BUMP=1 git commit …` skips the increment once. Packages and probe updates carry this version.
-
-## Known issues
-
-- `IPERF3: ERROR - TEST AUTHORIZATION FAILED`: clock skew between nodes above the threshold (10 s by default):
-  synchronize the clocks or raise *Clock skew tolerated* on the Server page (*Global*).
-- `UserWarning: libuv only supports millisecond timer resolution`: harmless.
+SYNTRAF is developed in the open, and contributions and feedback are welcome: open an
+[issue](https://github.com/lbsou/syntraf/issues) or write to shadow131 @ hotmail [dot] com.
