@@ -812,6 +812,21 @@ def syslog_test():
     return jsonify(ops.syslog_test(_state(), _actor()))
 
 
+@st_api_v1.get("/config/notifications")
+def get_notifications_config():
+    return jsonify(ops.get_notifications(_state()))
+
+
+@st_api_v1.put("/config/notifications")
+def update_notifications_config():
+    return jsonify(ops.update_notifications(_state(), _body(), _actor(), _dry_run()))
+
+
+@st_api_v1.post("/notifications/test")
+def notifications_test():
+    return jsonify(ops.notifications_test(_state(), _body(), _actor()))
+
+
 @st_api_v1.get("/config/logging")
 def get_logging_config():
     return jsonify(ops.get_logging(_state()))
@@ -1069,6 +1084,11 @@ OPENAPI = {
         "/api/v1/config/syslog": {"get": _op("Syslog forwarding settings and status"),
                                   "put": _op("Update syslog forwarding (empty host: disabled)", False, True)},
         "/api/v1/logging/syslog/test": {"post": _op("Send a test message to the syslog collector")},
+        "/api/v1/config/notifications": {"get": _op("Alert email settings (the SMTP password is never returned) and "
+                                                    "status"),
+                                         "put": _op("Update alert emails (empty relay: disabled; empty password: "
+                                                    "unchanged)", False, True)},
+        "/api/v1/notifications/test": {"post": _op("Send a test email (TO: addresses, else the default recipients)")},
         "/api/v1/config/logging": {"get": _op("Logging settings (levels, file size and count, retention in days)"),
                                    "put": _op("Update logging settings", False, True)},
         "/api/v1/alerts/history": {"get": _op("Closed alerts kept on disk (since, until, kind=flow|health|target, metric, q, "

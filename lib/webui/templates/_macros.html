@@ -59,9 +59,12 @@
 {%- endmacro %}
 
 {# Champ de formulaire avec aide et message d'erreur associé au nom du paramètre. #}
-{% macro field(id, name, label, type="text", help="", attrs="") -%}
+{% macro tip(text) -%}
+<button type="button" class="st-tip" data-st-tip title="{{ text }}" aria-label="{{ text }}"><i class="fas fa-info-circle" aria-hidden="true"></i></button>
+{%- endmacro %}
+{% macro field(id, name, label, type="text", help="", attrs="", tip="") -%}
 <div class="mb-3">
-    <label for="{{ id }}" class="form-label">{{ label }}</label>
+    <label for="{{ id }}" class="form-label">{{ label }}</label>{% if tip %} <button type="button" class="st-tip" data-st-tip title="{{ tip }}" aria-label="{{ tip }}"><i class="fas fa-info-circle" aria-hidden="true"></i></button>{% endif %}
     <input class="form-control" id="{{ id }}" data-field="{{ name }}" type="{{ type }}" {{ attrs|safe }}{% if help %} aria-describedby="{{ id }}_help"{% endif %}>
     {% if help %}<div id="{{ id }}_help" class="form-text">{{ help }}</div>{% endif %}
     <div class="invalid-feedback" data-feedback="{{ name }}"></div>

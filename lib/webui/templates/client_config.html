@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_header, crud_table, crud_modal, field %}
+{% from "_macros.html" import page_header, crud_table, crud_modal, field, tip %}
 {% block title %}Clients{% endblock %}
 {% block head %}<script src="{{ url_for('static', filename='js/st_crud.js') }}"></script>{% endblock %}
 {% block content %}
@@ -19,13 +19,7 @@
 {{ crud_table("Client") }}
 
 {% call crud_modal() %}
-    {{ field("c_uid", "UID", "Name", help="4 to 50 characters: letters, digits, '_' or '-'. The client announces this name when it connects; it cannot be changed later.", attrs='required maxlength="50"') }}
-    <div class="mb-3">
-        <label for="c_desc" class="form-label">Description (optional)</label>
-        <textarea class="form-control" id="c_desc" data-field="DESCRIPTION" rows="3" maxlength="500" aria-describedby="c_desc_help"></textarea>
-        <div id="c_desc_help" class="form-text">Notes for administrators: location, network, contact. Has no effect on the measurements.</div>
-        <div class="invalid-feedback" data-feedback="DESCRIPTION"></div>
-    </div>
+    {{ field("c_uid", "UID", "Name", tip="4 to 50 characters: letters, digits, '_' or '-'. The client announces this name when it connects; it cannot be changed later.", attrs='required maxlength="50"') }}
     <fieldset class="mb-3">
         <legend class="form-label fs-6">Address</legend>
         <div class="form-check form-check-inline">
@@ -38,54 +32,76 @@
         </div>
         <input class="form-control mt-2" id="c_ip" data-field="IP_ADDRESS" type="text" placeholder="10.0.0.1 or probe.example.org" aria-label="IP address or host name">
         <div class="invalid-feedback" data-feedback="IP_ADDRESS"></div>
-        <div class="form-check form-switch mt-2">
-            <input class="form-check-input" type="checkbox" role="switch" id="c_nat">
-            <label class="form-check-label" for="c_nat">Behind a NAT or a firewall (no inbound connection)</label>
-        </div>
-        <div class="form-text">The client then opens no port: it measures both directions itself (iperf3 --bidir) with each peer.
-            Two such clients cannot measure each other: hub &amp; spoke with a reachable hub suits them.</div>
-        <div class="small text-warning mt-1" id="c_nat_hint" hidden><i class="fas fa-exclamation-triangle me-1"></i>At its last connection, the server saw an address that is none of this client's own: it is probably behind a NAT.</div>
-        <div id="c_reach" class="mt-2 small" hidden>
-            <div class="d-flex flex-wrap align-items-center gap-2">
-                <strong>Inbound reachability</strong>
-                <button type="button" class="btn btn-sm btn-outline-info py-0" id="c_reach_run"><i class="fas fa-plug me-1"></i>Test now</button>
-                <span id="c_reach_status" class="text-white-50" aria-live="polite"></span>
-            </div>
-            <div class="form-text mt-0">The probe opens its ports for a moment and its peers (or the server) try to reach them: a firewall that blocks inbound connections shows here, a NAT too.</div>
-            <div id="c_reach_result"></div>
-        </div>
-    </fieldset>
-    <fieldset class="mb-3" id="c_addr" hidden>
-        <legend class="form-label fs-6">Addresses, and how each peer reaches this client</legend>
-        <div class="form-text mt-0 mb-2">Learned at each connection: its interfaces, and the address the server sees. A peer that shares a network with it uses its address on that network, otherwise the address above. Add an address it does not know itself (a public address mapped by a firewall). A preferred address is used by every peer, those added later too (a client with two interfaces that answers by only one of them); force the address of one peer if needed, it wins over the preferred one. Applied live: only the peers concerned get their new configuration.</div>
-        <table class="table table-sm small mb-2" id="c_addr_known" aria-label="Known addresses"></table>
-        <div class="input-group input-group-sm mb-1" style="max-width: 30rem">
-            <input class="form-control" id="c_addr_new" placeholder="198.51.100.9, 10.9.0.5/24 or a host name" aria-label="Address to add">
-            <button class="btn btn-outline-light" type="button" id="c_addr_add"><i class="fas fa-plus me-1"></i>Add</button>
-        </div>
-        <div class="small text-danger mb-2" id="c_addr_error" aria-live="polite"></div>
-        <div class="small text-info mb-2" id="c_addr_nat" hidden><i class="fas fa-info-circle me-1"></i>Behind a NAT or a firewall: its peers do not connect to it, it connects to them. These addresses are not used.</div>
-        <div class="input-group input-group-sm mb-2" style="max-width: 30rem">
-            <label class="input-group-text" for="c_addr_pref">Preferred address (every peer)</label>
-            <select class="form-select" id="c_addr_pref" aria-label="Preferred address"></select>
-        </div>
-        <table class="table table-sm small mb-2" id="c_addr_peers" aria-label="Address used by each peer"></table>
-        <button type="button" class="btn btn-sm btn-primary" id="c_addr_save" disabled>Review address changes…</button>
-        <span class="small text-white-50 ms-2" id="c_addr_status" aria-live="polite"></span>
     </fieldset>
     <fieldset class="mb-3">
         <legend class="form-label fs-6">Mesh groups</legend>
         <div id="c_groups" data-field="MESH_GROUP_UID_LIST" class="d-flex flex-wrap gap-3"></div>
         <div class="invalid-feedback d-block" data-feedback="MESH_GROUP_UID_LIST"></div>
     </fieldset>
-    <div class="row">
-        <div class="col-md-6">{{ field("c_max_bw", "MAX_BANDWIDTH", "Maximum outgoing bandwidth (optional)", help="e.g. 10M. Changes that would exceed it are refused.") }}</div>
-        <div class="col-md-6">{{ field("c_ports", "MESH_LISTENERS_PORT_RANGE", "Listener port range (optional)", help="e.g. 15000-15100. Empty: the server's range.") }}</div>
-        <div class="col-md-6">{{ field("c_deploy", "DEPLOYMENT_GROUP", "Deployment group (optional)", help="For staged updates, e.g. pilot, wave-1. Has no effect on the measurements.") }}</div>
-    </div>
-    <datalist id="c_deploy_list"></datalist>
-    <p class="small text-white-50 mb-2" id="c_targets" hidden></p>
-    <p class="small text-white-50 mb-0" id="c_advanced" hidden><i class="fas fa-info-circle me-1"></i>This client also has advanced settings (<span id="c_advanced_keys"></span>) edited in the configuration file; they are kept.</p>
+    <p class="small text-white-50 mb-3" id="c_targets" hidden></p>
+
+    <details class="st-fold" id="c_fold_reach">
+        <summary><span class="st-fold-title">Reachability</span><span class="st-fold-sum" id="c_fold_reach_sum"></span></summary>
+        <div class="st-fold-body">
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="c_nat">
+                <label class="form-check-label" for="c_nat">Behind a NAT or a firewall (no inbound connection)</label>
+                {{ tip("The client then opens no port: it measures both directions itself (iperf3 --bidir) with each peer. Two such clients cannot measure each other: hub & spoke with a reachable hub suits them.") }}
+            </div>
+            <div class="small text-warning mt-1" id="c_nat_hint" hidden><i class="fas fa-exclamation-triangle me-1"></i>At its last connection, the server saw an address that is none of this client's own: it is probably behind a NAT.</div>
+            <div id="c_reach" class="mt-2 small" hidden>
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <strong>Inbound reachability</strong>
+                    {{ tip("The probe opens its ports for a moment and its peers (or the server) try to reach them: a firewall that blocks inbound connections shows here, a NAT too.") }}
+                    <button type="button" class="btn btn-sm btn-outline-info py-0" id="c_reach_run"><i class="fas fa-plug me-1"></i>Test now</button>
+                    <span id="c_reach_status" class="text-white-50" aria-live="polite"></span>
+                </div>
+                <div id="c_reach_result"></div>
+            </div>
+        </div>
+    </details>
+
+    <details class="st-fold" id="c_fold_addr" hidden>
+        <summary><span class="st-fold-title">Addresses and peers</span><span class="st-fold-sum" id="c_fold_addr_sum"></span></summary>
+        <div class="st-fold-body">
+            <div class="small text-white-50 mb-2">Learned at each connection: its interfaces, and the address the server sees.
+                {{ tip("A peer that shares a network with it uses its address on that network, otherwise the address above. Add an address it does not know itself (a public address mapped by a firewall). A preferred address is used by every peer, those added later too; force the address of one peer if needed, it wins over the preferred one.") }}</div>
+            <table class="table table-sm small mb-2" id="c_addr_known" aria-label="Known addresses"></table>
+            <div class="input-group input-group-sm mb-1" style="max-width: 30rem">
+                <input class="form-control" id="c_addr_new" placeholder="198.51.100.9, 10.9.0.5/24 or a host name" aria-label="Address to add">
+                <button class="btn btn-outline-light" type="button" id="c_addr_add"><i class="fas fa-plus me-1"></i>Add</button>
+            </div>
+            <div class="small text-danger mb-2" id="c_addr_error" aria-live="polite"></div>
+            <div class="small text-info mb-2" id="c_addr_nat" hidden><i class="fas fa-info-circle me-1"></i>Behind a NAT or a firewall: its peers do not connect to it, it connects to them. These addresses are not used.</div>
+            <div class="input-group input-group-sm mb-2" style="max-width: 30rem">
+                <label class="input-group-text" for="c_addr_pref">Preferred address (every peer)</label>
+                <select class="form-select" id="c_addr_pref" aria-label="Preferred address"></select>
+            </div>
+            <table class="table table-sm small mb-2" id="c_addr_peers" aria-label="Address used by each peer"></table>
+            <button type="button" class="btn btn-sm btn-primary" id="c_addr_save" disabled>Review address changes…</button>
+            {{ tip("Applied live: only the peers concerned get their new configuration.") }}
+            <span class="small text-white-50 ms-2" id="c_addr_status" aria-live="polite"></span>
+        </div>
+    </details>
+
+    <details class="st-fold" id="c_fold_adv">
+        <summary><span class="st-fold-title">Advanced</span><span class="st-fold-sum" id="c_fold_adv_sum"></span></summary>
+        <div class="st-fold-body">
+            <div class="mb-3">
+                <label for="c_desc" class="form-label">Description (optional)</label>
+                {{ tip("Notes for administrators: location, network, contact. Has no effect on the measurements.") }}
+                <textarea class="form-control" id="c_desc" data-field="DESCRIPTION" rows="2" maxlength="500"></textarea>
+                <div class="invalid-feedback" data-feedback="DESCRIPTION"></div>
+            </div>
+            <div class="row">
+                <div class="col-md-6">{{ field("c_max_bw", "MAX_BANDWIDTH", "Maximum outgoing bandwidth (optional)", tip="e.g. 10M. Changes that would exceed it are refused.") }}</div>
+                <div class="col-md-6">{{ field("c_ports", "MESH_LISTENERS_PORT_RANGE", "Listener port range (optional)", tip="e.g. 15000-15100. Empty: the server's range.") }}</div>
+                <div class="col-md-6">{{ field("c_deploy", "DEPLOYMENT_GROUP", "Deployment group (optional)", tip="For staged updates, e.g. pilot, wave-1. Has no effect on the measurements.") }}</div>
+            </div>
+            <datalist id="c_deploy_list"></datalist>
+            <p class="small text-white-50 mb-0" id="c_advanced" hidden><i class="fas fa-info-circle me-1"></i>This client also has advanced settings (<span id="c_advanced_keys"></span>) edited in the configuration file; they are kept.</p>
+        </div>
+    </details>
 {% endcall %}
 
 <script>
@@ -98,8 +114,10 @@ const REASON = {forced: "forced", preferred: "preferred address", same_network: 
 
 async function loadAddresses(uid) {
     addr.uid = uid;
-    el("c_addr").hidden = !uid;
+    el("c_fold_addr").hidden = !uid;
     el("c_addr_error").textContent = el("c_addr_status").textContent = "";
+    addr.data = null;
+    summarizeAddresses();
     if (!uid) return;
     const r = await st.api("GET", `/api/v1/config/clients/${encodeURIComponent(uid)}/addresses`);
     if (!r.ok) { el("c_addr_status").textContent = r.error.message; return; }
@@ -144,6 +162,7 @@ function renderAddresses() {
           }).join("") + "</tbody>"
         : `<tbody><tr><td class="text-white-50">No peer: this client shares no mesh group with another client.</td></tr></tbody>`;
     el("c_addr_save").disabled = !addressesDirty();
+    summarizeAddresses();
 }
 
 el("c_addr_known").addEventListener("click", e => {
@@ -156,10 +175,12 @@ el("c_addr_peers").addEventListener("change", e => {
     if (!e.target.dataset.peer) return;
     addr.forced[e.target.dataset.peer] = e.target.value;
     el("c_addr_save").disabled = !addressesDirty();
+    summarizeAddresses();
 });
 el("c_addr_pref").addEventListener("change", e => {
     addr.preferred = e.target.value;
     el("c_addr_save").disabled = !addressesDirty();
+    summarizeAddresses();
 });
 el("c_addr_add").addEventListener("click", () => {
     const v = el("c_addr_new").value.trim();
@@ -185,6 +206,58 @@ el("c_addr_save").addEventListener("click", async () => {
     el("c_addr_status").textContent = sent.length ? `Applied: sent to ${sent.join(", ")}` : "Applied";
     await loadAddresses(addr.uid);
 });
+
+// ---- Sections repliables : un résumé d'une ligne dans chaque titre ; une section s'ouvre quand elle demande attention
+// (un champ refusé à l'enregistrement l'ouvre aussi : st.showFieldErrors)
+const part = (text, cls = "") => `<span class="${cls}">${st.esc(text)}</span>`;
+
+function summarizeReach() {
+    const row = reachRow, parts = [];
+    if (el("c_nat").checked) parts.push(part("outbound only", "badge bg-info text-dark"));
+    else if (row && row.NO_INBOUND) parts.push(part("outbound only (announced by the probe)", "badge bg-info text-dark"));
+    else {
+        const verdict = row && row.REACHABILITY ? row.REACHABILITY.verdict : null;
+        parts.push(verdict === "blocked" ? part("inbound blocked", "badge bg-danger")
+            : verdict === "partial" ? part("inbound partly blocked", "badge bg-warning text-dark")
+            : verdict === "open" ? part("reachable", "badge bg-success") : part("accepts inbound connections"));
+    }
+    if (!el("c_nat_hint").hidden) parts.push(part("NAT detected", "badge bg-warning text-dark"));
+    el("c_fold_reach_sum").innerHTML = parts.join(" ");
+}
+
+function summarizeAddresses() {
+    const d = addr.data;
+    if (!d) { el("c_fold_addr_sum").innerHTML = ""; return; }
+    const known = new Set([...d.learned.map(a => a.address), ...addr.manual.map(a => a.split("/")[0])]).size;
+    const forced = Object.values(addr.forced).filter(Boolean).length;
+    const parts = [part(`${known} address(es)`)];
+    if (addr.preferred) parts.push(part(`preferred ${addr.preferred}`));
+    if (forced) parts.push(part(`${forced} forced`));
+    if (addressesDirty()) parts.push(part("not applied", "badge bg-warning text-dark"));
+    el("c_fold_addr_sum").innerHTML = parts.join(" · ");
+}
+
+function summarizeAdvanced() {
+    const v = id => el(id).value.trim(), parts = [];
+    if (v("c_desc")) parts.push(part("description"));
+    if (v("c_max_bw")) parts.push(part(`max ${v("c_max_bw")}`));
+    if (v("c_ports")) parts.push(part(`ports ${v("c_ports")}`));
+    if (v("c_deploy")) parts.push(part(`deployment group ${v("c_deploy")}`));
+    if (!el("c_advanced").hidden) parts.push(part("settings from the file"));
+    el("c_fold_adv_sum").innerHTML = parts.length ? parts.join(" · ") : part("nothing set");
+}
+
+function foldAttention(row) {
+    for (const id of ["c_fold_reach", "c_fold_addr", "c_fold_adv"]) el(id).open = false;
+    const inbound = row && !row.BEHIND_NAT && !row.NO_INBOUND;
+    const verdict = row && row.REACHABILITY ? row.REACHABILITY.verdict : null;
+    if (inbound && (row.NAT_DETECTED || verdict === "blocked" || verdict === "partial")) el("c_fold_reach").open = true;
+    summarizeReach();
+    summarizeAdvanced();
+}
+
+el("c_nat").addEventListener("change", summarizeReach);
+["c_desc", "c_max_bw", "c_ports", "c_deploy"].forEach(id => el(id).addEventListener("input", summarizeAdvanced));
 
 function syncIpMode() {
     const dynamic = el("c_ip_dynamic").checked;
@@ -264,6 +337,7 @@ const crud = st.crud({
         const advanced = row ? ADVANCED.filter(k => k in row) : [];
         el("c_advanced").hidden = !advanced.length;
         el("c_advanced_keys").textContent = advanced.join(", ");
+        foldAttention(row);
     },
     read: () => ({
         UID: el("c_uid").value.trim(),
@@ -343,9 +417,12 @@ el("c_reach_run").addEventListener("click", async () => {
         await new Promise(ok => setTimeout(ok, 2000));
         if (!reachRow || reachRow.UID !== uid) break;
         const g = await st.api("GET", `/api/v1/reachability/${encodeURIComponent(r.data.id)}`);
+        if (!reachRow || reachRow.UID !== uid) break;  // fiche refermée ou rouverte sur un autre client entre-temps
         if (g.ok && (g.data.status === "done" || g.data.status === "failed")) {
             el("c_reach_status").textContent = "";
-            el("c_reach_result").innerHTML = renderReach(fullToSummary(g.data), el("c_nat").checked);
+            reachRow.REACHABILITY = fullToSummary(g.data);
+            el("c_reach_result").innerHTML = renderReach(reachRow.REACHABILITY, el("c_nat").checked);
+            summarizeReach();
             break;
         }
     }

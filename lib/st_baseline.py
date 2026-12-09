@@ -155,6 +155,22 @@ def judge(spec, base, current, k=DEFAULT_K, margin=None):
     return Verdict(deviation > limit, score, explanation, current, base.median, limit)
 
 
+# fn(event, alert) à chaque ouverture (« open ») ou fermeture (« close ») d'une alerte, quel que soit le carnet (flux,
+# santé, cibles) : courriels d'alerte (lib/st_herald.py). Appelée hors du verrou du carnet, avec une copie de l'alerte ;
+# une exception est journalisée et n'empêche ni l'alerte ni les autres auditeurs. Les alertes reprises au démarrage
+# (persist) ne sont pas annoncées.
+ALERT_LISTENERS = []
+
+
+def _announce(emitted):
+    for event, alert in emitted:
+        for listener in list(ALERT_LISTENERS):
+            try:
+                listener(event, dict(alert))
+            except Exception as exc:  # noqa: BLE001 - un auditeur en panne ne gêne pas les alertes
+                log.warning(f"ALERT LISTENER FAILED: {type(exc).__name__}:{exc}")
+
+
 class AlertBook:
     """État des alertes, avec hystérésis : ouverte après open_after jugements hors baseline de suite, fermée après
     close_after jugements franchement revenus (score < 0.5)."""
@@ -212,7 +228,7 @@ class AlertBook:
             else:
                 st["bad"] = 0
                 st["good"] = st["good"] + 1 if verdict.score < 0.5 else 0
-            alert, events = self._open.get(key), []
+            alert, events, emitted = self._open.get(key), [], []
             if alert is not None:
                 alert.update(last_at=now, explanation=verdict.explanation if verdict.anomalous else alert["explanation"],
                              score=round(max(alert["score"], verdict.score), 2))
@@ -220,27 +236,33 @@ class AlertBook:
                     alert["closed_at"] = now
                     self._closed(self._open.pop(key))
                     events.append("close")
+                    emitted.append(("close", dict(alert)))
             elif st["bad"] >= self.open_after:
                 self._open[key] = dict(info or {}, key=list(key), opened_at=now, last_at=now, closed_at=None,
                                        explanation=verdict.explanation, score=round(verdict.score, 2))
                 events.append("open")
+                emitted.append(("open", dict(self._open[key])))
             if events:
                 self._save_open()
-            return events
+        _announce(emitted)
+        return events
 
     def forget(self, keys_alive):
         """Flux qui n'existent plus (groupe retiré) : leurs alertes se ferment."""
+        emitted = []
         with self.lock:
             gone = [k for k in self._open if k not in keys_alive]
             for key in gone:
                 alert = self._open.pop(key)
                 alert["closed_at"] = alert["last_at"]
                 self._closed(alert)
+                emitted.append(("close", dict(alert)))
             # une fois par évaluation : la dernière activité des ouvertes (last_at) est gardée aussi (B212)
             if gone or self._open:
                 self._save_open()
             for key in [k for k in self.state if k not in keys_alive]:
                 del self.state[key]
+        _announce(emitted)
 
     def open_keys(self):
         with self.lock:
@@ -586,11 +608,35 @@ def health_checks(snap, settings=None):
     return out
 
 
+def health_unknown(snap):
+    """Contrôles qu'on ne peut pas juger maintenant : horloge et réponses d'une sonde déconnectée ou pas encore
+    mesurée, flux encore dans son délai de grâce. Leur alerte ouverte reste en l'état au lieu de se refermer puis de
+    se rouvrir (au redémarrage du serveur : deux courriels pour rien). (metric, subject)."""
+    out = set()
+    for c in snap.get("clients", []):
+        if not c.get("declared"):
+            continue
+        uid, connected = c["uid"], c.get("status") == "CONNECTED"
+        if not connected:
+            out.add(("probe_reply_lost", uid))
+        if not connected or c.get("clock_offset_ms") is None:
+            out |= {("probe_clock_offset", uid), ("probe_clock_drift", uid)}
+        elif c.get("clock_drift_ppm") is None:
+            out.add(("probe_clock_drift", uid))
+    for f in snap.get("unjudged_flows", []):
+        out.add(("flow_no_data", f"{f['MESH_GROUP']}:{f['CLIENT']}>{f['SERVER']}"))
+    return out
+
+
 def evaluate_health(snap, now=None, book=HEALTH_BOOK, write=None, settings=None, maintenance=None):
     now = now if now is not None else time.time()
     if settings is not None:
         book.open_after, book.close_after = settings.open_after, settings.close_after
-    alive, points = set(), []
+    # Contrôles qu'on ne peut pas juger : leur alerte OUVERTE reste en l'état, sans limite de durée, jusqu'à ce qu'ils
+    # soient jugés de nouveau ou que la sonde ou le flux quitte la configuration (une limite refermait puis rouvrait
+    # l'alerte : B306). Sans alerte ouverte, rien n'est gardé : la série hors seuil repart de zéro au retour (B300).
+    alive = {("SYNTRAF", subject, "", metric) for metric, subject in health_unknown(snap)} & book.open_keys()
+    points = []
     when = dt.datetime.fromtimestamp(now, dt.timezone.utc)
     # Fenêtres actives : zone « Maintenance » dans Grafana (un point par minute tant qu'elles durent)
     for w in (maintenance.windows if maintenance is not None else []):

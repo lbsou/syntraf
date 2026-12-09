@@ -134,20 +134,20 @@
 
 <section class="st-card" data-sub="global">
     <h2>Global</h2>
-    <p class="small text-white-50">Global settings (GLOBAL). Logging levels, file sizes, retention and syslog forwarding are in the <a href="#logs">Logs</a> section.</p>
+    <p class="small text-white-50">Settings that apply to the whole installation, grouped by theme. Log levels, file sizes, retention and syslog forwarding are set in the <a href="#logs">Logs</a>.</p>
   <form id="global_form" novalidate>
+    <div class="st-group" id="g_grp_measure">
+    <h3 class="h6">Measurements</h3>
     <div class="row">
         <div class="col-md-4 mb-3">
-            <label for="g_watchdog" class="form-label">Watchdog interval (s) <span class="badge bg-success">live</span></label>
-            <input class="form-control" id="g_watchdog" data-field="WATCHDOG_CHECK_RATE" inputmode="decimal">
-            <div class="form-text">How often the server checks and restarts its threads.</div>
-            <div class="invalid-feedback" data-feedback="WATCHDOG_CHECK_RATE"></div>
-        </div>
-        <div class="col-md-4 mb-3">
-            <label for="g_skew" class="form-label">Clock skew tolerated (s) <span class="badge bg-success">live</span></label>
-            <input class="form-control" id="g_skew" data-field="IPERF3_TIME_SKEW_THRESHOLD" inputmode="numeric">
-            <div class="form-text">By iperf3 authentication; clients reconnect to receive it.</div>
-            <div class="invalid-feedback" data-feedback="IPERF3_TIME_SKEW_THRESHOLD"></div>
+            <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" role="switch" id="g_latency">
+                <label class="form-check-label" for="g_latency">Measure the latency between probes</label>
+            </div>
+            <label for="g_latency_port" class="form-label">Latency: UDP port of the probes <span class="badge bg-success">live</span></label>
+            <input class="form-control" id="g_latency_port" data-field="LATENCY_PORT" inputmode="numeric" placeholder="8620">
+            <div class="form-text">Each probe answers round-trip measurements (TWAMP-Light) on this port: open it on the probes that are not behind a NAT or a firewall.</div>
+            <div class="invalid-feedback" data-feedback="LATENCY_PORT"></div>
         </div>
         <div class="col-md-4 mb-3">
             <label for="g_connect" class="form-label">iperf3 connection timeout (s) <span class="badge bg-success">live</span></label>
@@ -156,44 +156,58 @@
             <div class="invalid-feedback" data-feedback="IPERF3_CONNECT_TIMEOUT"></div>
         </div>
         <div class="col-md-4 mb-3">
-            <label for="g_latency_port" class="form-label">Latency: UDP port of the probes <span class="badge bg-success">live</span></label>
-            <input class="form-control" id="g_latency_port" data-field="LATENCY_PORT" inputmode="numeric" placeholder="8620">
-            <div class="form-text">Each probe answers round-trip measurements (TWAMP-Light) on this port: open it on the probes that are not behind a NAT or a firewall.</div>
-            <div class="invalid-feedback" data-feedback="LATENCY_PORT"></div>
-            <div class="form-check form-switch mt-2">
-                <input class="form-check-input" type="checkbox" role="switch" id="g_latency">
-                <label class="form-check-label" for="g_latency">Measure the latency between probes</label>
-            </div>
-        </div>
-        <div class="col-md-4 mb-3">
-            <label for="g_bl_k" class="form-label">Alerts: baseline sensitivity <span class="badge bg-success">live</span></label>
-            <input class="form-control" id="g_bl_k" data-field="BASELINE_SENSITIVITY" inputmode="decimal" placeholder="4">
-            <div class="form-text">An alert is raised when a flow leaves its own learned baseline by more than this many robust deviations (and a minimum margin per metric). Lower: more alerts; higher: only big departures.</div>
-            <div class="invalid-feedback" data-feedback="BASELINE_SENSITIVITY"></div>
-            <div class="form-check form-switch mt-2">
-                <input class="form-check-input" type="checkbox" role="switch" id="g_baseline">
-                <label class="form-check-label" for="g_baseline">Raise out-of-baseline alerts</label>
-            </div>
-            <div class="form-check form-switch mt-1">
-                <input class="form-check-input" type="checkbox" role="switch" id="g_pathtrace" aria-describedby="g_pathtrace_help">
-                <label class="form-check-label" for="g_pathtrace">Trace the path when an alert opens</label>
-                <div id="g_pathtrace_help" class="form-text">Both probes of the flow trace the route to each other, so the path of that moment is kept (Paths page).</div>
-            </div>
-            <div class="form-check form-switch mt-2">
+            <div class="form-check form-switch">
                 <input class="form-check-input" type="checkbox" role="switch" id="g_reach" aria-describedby="g_reach_help">
                 <label class="form-check-label" for="g_reach">Test the inbound reachability of the probes</label>
                 <div id="g_reach_help" class="form-text">A minute after a probe connects, then every 6 hours and when its address changes, its peers try to reach its ports: a NAT or a firewall that blocks them shows on the Clients page. Probes declared behind a NAT or a firewall are not tested automatically.</div>
             </div>
         </div>
+    </div>
+    </div>
+
+    <div class="st-group" id="g_grp_alerts">
+    <h3 class="h6">Alerts</h3>
+    <div class="row">
         <div class="col-md-4 mb-3">
-            <label for="g_logto" class="form-label">Log to <span class="badge bg-secondary">restart</span></label>
-            <select class="form-select" id="g_logto" data-field="LOG_TO">
-                <option value="">default</option><option value="all">file and console</option><option value="file">file</option><option value="stdout">console</option>
-            </select>
-            <div class="invalid-feedback" data-feedback="LOG_TO"></div>
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="g_baseline">
+                <label class="form-check-label" for="g_baseline">Raise out-of-baseline alerts</label>
+            </div>
+        </div>
+        <div class="col-md-8 mb-3">
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="g_pathtrace" aria-describedby="g_pathtrace_help">
+                <label class="form-check-label" for="g_pathtrace">Trace the path when an alert opens</label>
+                <div id="g_pathtrace_help" class="form-text">Both probes of the flow trace the route to each other, so the path of that moment is kept (Paths page).</div>
+            </div>
         </div>
     </div>
-    <h3 class="h6 mt-2">Alert fine tuning</h3>
+    <div class="row">
+        <div class="col-md-4 mb-3">
+            <label for="g_bl_k" class="form-label">Baseline sensitivity <span class="badge bg-success">live</span></label>
+            <input class="form-control" id="g_bl_k" data-field="BASELINE_SENSITIVITY" inputmode="decimal" placeholder="4">
+            <div class="form-text">An alert is raised when a flow leaves its own learned baseline by more than this many robust deviations (and a minimum margin per metric). Lower: more alerts; higher: only big departures.</div>
+            <div class="invalid-feedback" data-feedback="BASELINE_SENSITIVITY"></div>
+        </div>
+        <div class="col-md-4 mb-3">
+            <label for="g_bl_open" class="form-label">Open an alert after <span class="badge bg-success">live</span></label>
+            <div class="input-group has-validation">
+                <input class="form-control" id="g_bl_open" data-field="BASELINE_OPEN_AFTER" inputmode="decimal" placeholder="3">
+                <span class="input-group-text">min</span>
+                <div class="invalid-feedback" data-feedback="BASELINE_OPEN_AFTER"></div>
+            </div>
+            <div class="form-text">Longer on unstable links (radio, satellite) to ignore short events; an alert closes once the flow is clearly back (under half the threshold) for that long.</div>
+        </div>
+        <div class="col-md-4 mb-3">
+            <label for="g_bl_close" class="form-label">Close it after <span class="badge bg-success">live</span></label>
+            <div class="input-group has-validation">
+                <input class="form-control" id="g_bl_close" data-field="BASELINE_CLOSE_AFTER" inputmode="decimal" placeholder="3">
+                <span class="input-group-text">min</span>
+                <div class="invalid-feedback" data-feedback="BASELINE_CLOSE_AFTER"></div>
+            </div>
+        </div>
+    </div>
+    <h4 class="fs-6 fw-semibold mt-2 mb-1">Alert fine tuning</h4>
     <p class="small text-white-50">Minimum departure from a flow's baseline before an alert, per metric: a flow always at 0 % loss does not alert at 0.1 %. Empty: the default shown. A profile can also set a stricter or more lenient sensitivity for its mesh groups.</p>
     <div class="row">
         <div class="col-md mb-3">
@@ -237,28 +251,61 @@
             </div>
         </div>
     </div>
+    <h4 class="fs-6 fw-semibold mt-2 mb-2">Probe clocks</h4>
     <div class="row">
-        <div class="col-md mb-3">
-            <label for="g_bl_open" class="form-label">Open an alert after <span class="badge bg-success">live</span></label>
+        <div class="col-md-3 mb-3">
+            <label for="g_clock_off" class="form-label">Off by more than <span class="badge bg-success">live</span></label>
             <div class="input-group has-validation">
-                <input class="form-control" id="g_bl_open" data-field="BASELINE_OPEN_AFTER" inputmode="decimal" placeholder="3">
-                <span class="input-group-text">min</span>
-                <div class="invalid-feedback" data-feedback="BASELINE_OPEN_AFTER"></div>
+                <input class="form-control" id="g_clock_off" data-field="CLOCK_OFFSET_MAX_MS" inputmode="decimal" placeholder="1000">
+                <span class="input-group-text">ms</span>
+                <div class="invalid-feedback" data-feedback="CLOCK_OFFSET_MAX_MS"></div>
             </div>
         </div>
-        <div class="col-md mb-3">
-            <label for="g_bl_close" class="form-label">Close it after <span class="badge bg-success">live</span></label>
+        <div class="col-md-3 mb-3">
+            <label for="g_clock_drift" class="form-label">Drifting by more than <span class="badge bg-success">live</span></label>
             <div class="input-group has-validation">
-                <input class="form-control" id="g_bl_close" data-field="BASELINE_CLOSE_AFTER" inputmode="decimal" placeholder="3">
-                <span class="input-group-text">min</span>
-                <div class="invalid-feedback" data-feedback="BASELINE_CLOSE_AFTER"></div>
+                <input class="form-control" id="g_clock_drift" data-field="CLOCK_DRIFT_MAX_PPM" inputmode="decimal" placeholder="15">
+                <span class="input-group-text">ppm</span>
+                <div class="invalid-feedback" data-feedback="CLOCK_DRIFT_MAX_PPM"></div>
             </div>
         </div>
-        <div class="col-md-6 mb-3"><div class="form-text pt-md-4">Longer on unstable links (radio, satellite) to ignore short events; an alert closes once the flow is clearly back (under half the threshold) for that long.</div></div>
+        <div class="col-md-6 mb-3"><div class="form-text pt-md-4">Each probe's clock is compared to the server's continuously, over the control channel (like NTP). An alert opens when it is off beyond the first limit, or drifts beyond the second (15 ppm ≈ 1.3 s per day: no time synchronization) while already off by more than half the first: a synchronized clock that corrects itself in steps does not alert.</div></div>
     </div>
+    </div>
+
+    <div class="st-group" id="g_grp_networks">
+    <h3 class="h6">Networks on the live map</h3>
+    <div class="row">
+        <div class="col-md-6 mb-3">
+            <label for="g_internal" class="form-label">Internal networks (local network) <span class="badge bg-success">live</span></label>
+            <input class="form-control" id="g_internal" data-field="INTERNAL_NETWORKS" placeholder="10.0.0.0/8" autocomplete="off" spellcheck="false" aria-describedby="g_internal_help">
+            <div class="invalid-feedback" data-feedback="INTERNAL_NETWORKS"></div>
+            <div id="g_internal_help" class="form-text">A flow sent to an address in these networks travels over your local network; any other over the Internet (live map). Separated by commas, e.g. 10.0.0.0/8, 172.16.0.0/12, 142.83.130.0/23. Empty: 10.0.0.0/8.</div>
+        </div>
+        <div class="col-md-6 mb-3">
+            <label for="g_vpn" class="form-label">VPN access networks <span class="badge bg-success">live</span></label>
+            <input class="form-control" id="g_vpn" data-field="VPN_NETWORKS" placeholder="192.168.1.0/24" autocomplete="off" spellcheck="false" aria-describedby="g_vpn_help">
+            <div class="invalid-feedback" data-feedback="VPN_NETWORKS"></div>
+            <div id="g_vpn_help" class="form-text">Addresses given to VPN clients. A flow to one of them, or from a probe that has one, travels through the VPN (live map). Separated by commas. Empty: 192.168.1.0/24.</div>
+        </div>
+        <div class="col-md-6 mb-3">
+            <label for="g_vpn_mode" class="form-label">VPN tunnel <span class="badge bg-success">live</span></label>
+            <select class="form-select" id="g_vpn_mode" data-field="VPN_MODE" aria-describedby="g_vpn_mode_help">
+                <option value="">Split tunneling (default)</option>
+                <option value="split">Split tunneling</option>
+                <option value="full">Full tunnel</option>
+            </select>
+            <div class="invalid-feedback" data-feedback="VPN_MODE"></div>
+            <div id="g_vpn_mode_help" class="form-text">Split: only the traffic to the internal networks goes through the VPN, the rest over the Internet. Full: all the traffic of a VPN probe goes through the VPN.</div>
+        </div>
+    </div>
+    </div>
+
+    <div class="st-group" id="g_grp_updates">
+    <h3 class="h6">Updates</h3>
     <div class="row">
         <div class="col-md-4 mb-3">
-            <div class="form-check form-switch pt-md-4">
+            <div class="form-check form-switch">
                 <input class="form-check-input" type="checkbox" role="switch" id="g_upd_check" aria-describedby="g_upd_check_help">
                 <label class="form-check-label" for="g_upd_check">Check GitHub for new releases daily</label>
                 <div id="g_upd_check_help" class="form-text">Offered on the Updates page only when signed by the SYNTRAF project.</div>
@@ -271,73 +318,58 @@
             <div id="g_upd_proxy_help" class="form-text">Empty: direct access, or the HTTPS_PROXY variable of the service. A password (http://user:password@proxy:3128) stays in the configuration file and is never shown.</div>
         </div>
     </div>
-    <div class="row">
-        <div class="col-md-8 mb-3">
-            <label for="g_internal" class="form-label">Internal networks (local network) <span class="badge bg-success">live</span></label>
-            <input class="form-control" id="g_internal" data-field="INTERNAL_NETWORKS" placeholder="10.0.0.0/8" autocomplete="off" spellcheck="false" aria-describedby="g_internal_help">
-            <div class="invalid-feedback" data-feedback="INTERNAL_NETWORKS"></div>
-            <div id="g_internal_help" class="form-text">A flow sent to an address in these networks travels over your local network; any other over the Internet (live map). Separated by commas, e.g. 10.0.0.0/8, 172.16.0.0/12, 142.83.130.0/23. Empty: 10.0.0.0/8.</div>
-        </div>
     </div>
+
+    <div class="st-group" id="g_grp_iperf3">
+    <h3 class="h6">iperf3 program and authentication</h3>
     <div class="row">
-        <div class="col-md-8 mb-3">
-            <label for="g_vpn" class="form-label">VPN access networks <span class="badge bg-success">live</span></label>
-            <input class="form-control" id="g_vpn" data-field="VPN_NETWORKS" placeholder="192.168.1.0/24" autocomplete="off" spellcheck="false" aria-describedby="g_vpn_help">
-            <div class="invalid-feedback" data-feedback="VPN_NETWORKS"></div>
-            <div id="g_vpn_help" class="form-text">Addresses given to VPN clients. A flow to one of them, or from a probe that has one, travels through the VPN (live map). Separated by commas. Empty: 192.168.1.0/24.</div>
+        <div class="col-md-4 mb-3">
+            <div class="form-check form-switch mb-2">
+                <input class="form-check-input" type="checkbox" role="switch" id="g_auth">
+                <label class="form-check-label" for="g_auth">iperf3 authentication <span class="badge bg-secondary">restart</span></label>
+            </div>
+            <label for="g_skew" class="form-label">Clock skew tolerated (s) <span class="badge bg-success">live</span></label>
+            <input class="form-control" id="g_skew" data-field="IPERF3_TIME_SKEW_THRESHOLD" inputmode="numeric">
+            <div class="form-text">By iperf3 authentication; clients reconnect to receive it.</div>
+            <div class="invalid-feedback" data-feedback="IPERF3_TIME_SKEW_THRESHOLD"></div>
         </div>
         <div class="col-md-4 mb-3">
-            <label for="g_vpn_mode" class="form-label">VPN tunnel <span class="badge bg-success">live</span></label>
-            <select class="form-select" id="g_vpn_mode" data-field="VPN_MODE" aria-describedby="g_vpn_mode_help">
-                <option value="">Split tunneling (default)</option>
-                <option value="split">Split tunneling</option>
-                <option value="full">Full tunnel</option>
-            </select>
-            <div class="invalid-feedback" data-feedback="VPN_MODE"></div>
-            <div id="g_vpn_mode_help" class="form-text">Split: only the traffic to the internal networks goes through the VPN, the rest over the Internet. Full: all the traffic of a VPN probe goes through the VPN.</div>
-        </div>
-    </div>
-    <div class="row">
-        <div class="col-md mb-3">
-            <label for="g_clock_off" class="form-label">Probe clock off by more than <span class="badge bg-success">live</span></label>
-            <div class="input-group has-validation">
-                <input class="form-control" id="g_clock_off" data-field="CLOCK_OFFSET_MAX_MS" inputmode="decimal" placeholder="1000">
-                <span class="input-group-text">ms</span>
-                <div class="invalid-feedback" data-feedback="CLOCK_OFFSET_MAX_MS"></div>
-            </div>
-        </div>
-        <div class="col-md mb-3">
-            <label for="g_clock_drift" class="form-label">Probe clock drifting by more than <span class="badge bg-success">live</span></label>
-            <div class="input-group has-validation">
-                <input class="form-control" id="g_clock_drift" data-field="CLOCK_DRIFT_MAX_PPM" inputmode="decimal" placeholder="15">
-                <span class="input-group-text">ppm</span>
-                <div class="invalid-feedback" data-feedback="CLOCK_DRIFT_MAX_PPM"></div>
-            </div>
-        </div>
-        <div class="col-md-6 mb-3"><div class="form-text pt-md-4">Each probe's clock is compared to the server's continuously, over the control channel (like NTP). An alert opens when it is off beyond the first limit, or drifts beyond the second (15 ppm ≈ 1.3 s per day: no time synchronization) while already off by more than half the first: a synchronized clock that corrects itself in steps does not alert.</div></div>
-    </div>
-    <div class="row">
-        <div class="col-md-6 mb-3">
             <label for="g_iperf3" class="form-label">iperf3 program</label>
             <input class="form-control" id="g_iperf3" readonly>
             <div class="form-text">Set in the configuration file on the server only: a program the server runs is never chosen from the web.</div>
         </div>
-        <div class="col-md-6 mb-3">
+        <div class="col-md-4 mb-3">
             <label for="g_rsadir" class="form-label">iperf3 RSA key directory</label>
             <input class="form-control" id="g_rsadir" readonly>
             <div class="form-text">Set in the configuration file on the server only.</div>
         </div>
     </div>
-    <div class="row align-items-center">
-        <div class="col-md-4 mb-3 form-check form-switch ms-3">
-            <input class="form-check-input" type="checkbox" role="switch" id="g_auth">
-            <label class="form-check-label" for="g_auth">iperf3 authentication <span class="badge bg-secondary">restart</span></label>
+    </div>
+
+    <div class="st-group" id="g_grp_server">
+    <h3 class="h6">Server operation</h3>
+    <div class="row">
+        <div class="col-md-4 mb-3">
+            <label for="g_watchdog" class="form-label">Watchdog interval (s) <span class="badge bg-success">live</span></label>
+            <input class="form-control" id="g_watchdog" data-field="WATCHDOG_CHECK_RATE" inputmode="decimal">
+            <div class="form-text">How often the server checks and restarts its threads.</div>
+            <div class="invalid-feedback" data-feedback="WATCHDOG_CHECK_RATE"></div>
         </div>
-        <div class="col-md-4 mb-3 form-check form-switch ms-3">
-            <input class="form-check-input" type="checkbox" role="switch" id="g_purge">
-            <label class="form-check-label" for="g_purge">Delete the logs at startup <span class="badge bg-secondary">restart</span></label>
+        <div class="col-md-4 mb-3">
+            <label for="g_logto" class="form-label">Log to <span class="badge bg-secondary">restart</span></label>
+            <select class="form-select" id="g_logto" data-field="LOG_TO">
+                <option value="">default</option><option value="all">file and console</option><option value="file">file</option><option value="stdout">console</option>
+            </select>
+            <div class="invalid-feedback" data-feedback="LOG_TO"></div>
+            <div class="form-text">Log directory: <code id="g_logdir"></code> (set by the -l option)</div>
         </div>
-        <div class="col mb-3 small text-white-50">Log directory: <code id="g_logdir"></code> (set by the -l option)</div>
+        <div class="col-md-4 mb-3">
+            <div class="form-check form-switch pt-md-4">
+                <input class="form-check-input" type="checkbox" role="switch" id="g_purge">
+                <label class="form-check-label" for="g_purge">Delete the logs at startup <span class="badge bg-secondary">restart</span></label>
+            </div>
+        </div>
+    </div>
     </div>
     <button type="submit" class="btn btn-primary">Save…</button>
   </form>
@@ -375,14 +407,91 @@
   </div></div>
 </template>
 
+<section class="st-card" id="notifications" data-sub="notifications" aria-labelledby="notifications_title">
+  <h2 id="notifications_title" class="d-flex justify-content-between align-items-center">
+    <span>Alert emails <span class="badge bg-success">live</span></span>
+    <span id="nt_state" class="small fw-normal" aria-live="polite"></span>
+  </h2>
+  <p class="small text-white-50">One email per wave: alerts that open or close one after another are sent together, once 75 seconds pass without a new one (5 minutes at most). Each mesh group can send to its own addresses, or to nobody (Mesh groups page); SYNTRAF and external target alerts go to the default recipients. Nothing is sent for what a maintenance window covers.</p>
+  <form id="notifications_form" novalidate>
+    <h3 class="h6">SMTP relay</h3>
+    <div class="row g-3">
+      <div class="col-md-4">
+        <label for="nt_host" class="form-label small">Relay</label>
+        <input class="form-control form-control-sm" id="nt_host" data-field="SMTP_HOST" placeholder="empty: disabled" autocomplete="off" spellcheck="false">
+        <div class="invalid-feedback" data-feedback="SMTP_HOST"></div>
+      </div>
+      <div class="col-md-2">
+        <label for="nt_security" class="form-label small">Security</label>
+        <select class="form-select form-select-sm" id="nt_security" data-field="SMTP_SECURITY">
+          <option value="starttls">STARTTLS</option><option value="ssl">TLS (SMTPS)</option><option value="none">None</option></select>
+        <div class="invalid-feedback" data-feedback="SMTP_SECURITY"></div>
+      </div>
+      <div class="col-md-2">
+        <label for="nt_port" class="form-label small">Port</label>
+        <input class="form-control form-control-sm" id="nt_port" data-field="SMTP_PORT" inputmode="numeric" placeholder="587">
+        <div class="invalid-feedback" data-feedback="SMTP_PORT"></div>
+      </div>
+      <div class="col-md-4 d-flex align-items-end">
+        <div class="form-check form-switch mb-1">
+          <input class="form-check-input" type="checkbox" role="switch" id="nt_verify" checked>
+          <label class="form-check-label small" for="nt_verify">Verify the certificate of the relay</label>
+        </div>
+      </div>
+      <div class="col-md-4">
+        <label for="nt_user" class="form-label small">User <span class="text-white-50">(optional)</span></label>
+        <input class="form-control form-control-sm" id="nt_user" data-field="SMTP_USER" autocomplete="off" spellcheck="false">
+        <div class="invalid-feedback" data-feedback="SMTP_USER"></div>
+      </div>
+      <div class="col-md-4">
+        <label for="nt_password" class="form-label small">Password</label>
+        <input class="form-control form-control-sm" id="nt_password" data-field="SMTP_PASSWORD" type="password" autocomplete="new-password" aria-describedby="nt_password_help">
+        <div class="invalid-feedback" data-feedback="SMTP_PASSWORD"></div>
+        <div id="nt_password_help" class="form-text">Never shown again: leave empty to keep the current one.</div>
+      </div>
+      <div class="col-md-4">
+        <label for="nt_from" class="form-label small">Sender</label>
+        <input class="form-control form-control-sm" id="nt_from" data-field="SMTP_FROM" placeholder="syntraf@example.com" autocomplete="off" spellcheck="false">
+        <div class="invalid-feedback" data-feedback="SMTP_FROM"></div>
+      </div>
+    </div>
+    <h3 class="h6 mt-3">What is sent</h3>
+    <div class="row g-3">
+      <div class="col-md-6">
+        <label for="nt_to" class="form-label small">Default recipients</label>
+        <input class="form-control form-control-sm" id="nt_to" data-field="ALERT_EMAIL_TO" placeholder="noc@example.com, it@example.com" autocomplete="off" spellcheck="false">
+        <div class="invalid-feedback" data-feedback="ALERT_EMAIL_TO"></div>
+      </div>
+      <div class="col-md-2">
+        <label for="nt_language" class="form-label small">Language</label>
+        <select class="form-select form-select-sm" id="nt_language" data-field="ALERT_EMAIL_LANGUAGE">
+          <option value="en">English</option><option value="fr">Français</option></select>
+        <div class="invalid-feedback" data-feedback="ALERT_EMAIL_LANGUAGE"></div>
+      </div>
+      <div class="col-md-4 d-flex align-items-end">
+        <div class="form-check form-switch mb-1">
+          <input class="form-check-input" type="checkbox" role="switch" id="nt_close" checked>
+          <label class="form-check-label small" for="nt_close">Also tell when an alert closes</label>
+        </div>
+      </div>
+    </div>
+    <div class="d-flex justify-content-end gap-2 mt-3">
+      <button type="button" class="btn btn-sm btn-outline-light" id="nt_test">Send a test email</button>
+      <button type="submit" class="btn btn-sm btn-primary">Save…</button>
+    </div>
+  </form>
+</section>
+
 <section class="st-card st-admin-only" id="access" data-sub="access" aria-labelledby="access_title">
   <h2 id="access_title">Access</h2>
   <p class="small text-white-50">Who may use this interface and the API. Every page and every API call needs a session or an API token (Authorization: Bearer). Changes are recorded in the audit log. A read-only user or token sees everything (secrets stay masked) and changes nothing.</p>
   <div class="row g-4">
-    <div class="col-lg-6">
+    <div class="col-12">
       <h3 class="h6">Users</h3>
-      <table class="table table-sm align-middle mb-2"><thead><tr><th>Name</th><th>Role</th><th>Password changed</th><th></th></tr></thead>
+      <div class="table-responsive">
+      <table class="table table-sm align-middle mb-2"><thead><tr><th>Name</th><th>Role</th><th class="text-nowrap">Password changed</th><th></th></tr></thead>
         <tbody id="ac_users"></tbody></table>
+      </div>
       <form id="ac_user_form" class="row g-2" novalidate>
         <div class="col-sm-3"><input class="form-control form-control-sm" id="ac_name" placeholder="Name" aria-label="Name" autocomplete="off"></div>
         <div class="col-sm-4"><input class="form-control form-control-sm" id="ac_pass" type="password" placeholder="Password (12 characters or more)" aria-label="Password" autocomplete="new-password"></div>
@@ -390,10 +499,12 @@
         <div class="col-sm-2"><button type="submit" class="btn btn-sm btn-outline-light w-100">Add</button></div>
       </form>
     </div>
-    <div class="col-lg-6">
+    <div class="col-12">
       <h3 class="h6">API tokens</h3>
-      <table class="table table-sm align-middle mb-2"><thead><tr><th>Name</th><th>Scope</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+      <div class="table-responsive">
+      <table class="table table-sm align-middle mb-2"><thead><tr><th>Name</th><th>Scope</th><th>Created</th><th class="text-nowrap">Last used</th><th></th></tr></thead>
         <tbody id="ac_tokens"></tbody></table>
+      </div>
       <form id="ac_token_form" class="row g-2" novalidate>
         <div class="col-sm-6"><input class="form-control form-control-sm" id="ac_token_name" placeholder="Name (e.g. grafana, prometheus)" aria-label="Token name" autocomplete="off"></div>
         <div class="col-sm-3"><select class="form-select form-select-sm" id="ac_token_scope" aria-label="Scope"><option value="admin">Full access</option><option value="read">Read only</option></select></div>
@@ -506,7 +617,7 @@
     <p class="small text-white-50 mt-2 mb-0">The server's own logs, and those its clients send it (the client is then the syslog host). Messages at or above the minimum level and the server log level. Sent from a bounded queue: an unreachable collector never slows SYNTRAF; messages it cannot take are counted as dropped. With UDP, “sent” does not mean received.</p>
   </form>
 </section>
-<p class="small text-white-50">Tokens are managed on the <a href="/token_config.html">Tokens</a> page.</p>
+<p class="small text-white-50">Probe enrollment tokens are managed on the <a href="/token_config.html">Tokens page</a>.</p>
 
 <script>
 const el = id => document.getElementById(id);
@@ -671,12 +782,15 @@ function syslogState(s) {
         ${s.last_error ? `<div class="text-danger">${st.esc(s.last_error)}</div>` : ""}`;
 }
 
-async function loadSyslog() {
+// fields : remplir aussi le formulaire ; sinon l'état seulement (rafraîchissement : une saisie en cours reste)
+async function loadSyslog(fields = true) {
     const r = await st.api("GET", "/api/v1/config/syslog");
     if (!r.ok) return;
-    for (const [k, id] of Object.entries(SY_TEXT)) el(id).value = r.data[k] || SY_DEFAULT[k] || "";
-    for (const [k, id] of Object.entries(SY_BOOL)) el(id).checked = r.data[k] === "" || r.data[k].toLowerCase() === "true";
-    syncSyslogForm();
+    if (fields) {
+        for (const [k, id] of Object.entries(SY_TEXT)) el(id).value = r.data[k] || SY_DEFAULT[k] || "";
+        for (const [k, id] of Object.entries(SY_BOOL)) el(id).checked = r.data[k] === "" || r.data[k].toLowerCase() === "true";
+        syncSyslogForm();
+    }
     syslogState(r.data.STATUS);
 }
 
@@ -700,9 +814,80 @@ el("sy_test").addEventListener("click", async () => {
     st.toast(r.data.last_error ? `Test failed: ${r.data.last_error}` : "Test message sent.", r.data.last_error ? "danger" : "success");
 });
 loadSyslog();
-setInterval(() => { if (!document.hidden) loadSyslog(); }, 15000);
+setInterval(() => { if (!document.hidden) loadSyslog(false); }, 15000);
 
 loadSettings(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]);
+
+// ---- Courriels d'alerte (HERALD)
+const NT_TEXT = {SMTP_HOST: "nt_host", SMTP_PORT: "nt_port", SMTP_SECURITY: "nt_security", SMTP_USER: "nt_user",
+                 SMTP_FROM: "nt_from", ALERT_EMAIL_TO: "nt_to", ALERT_EMAIL_LANGUAGE: "nt_language"};
+const NT_BOOL = {SMTP_TLS_VERIFY: "nt_verify", ALERT_EMAIL_CLOSE: "nt_close"};
+const NT_PORTS = {starttls: "587", ssl: "465", none: "25"};
+let ntPasswordSet = false;
+
+function notificationsState(s) {
+    const box = el("nt_state");
+    if (!s.enabled) { box.innerHTML = '<span class="text-white-50">Disabled</span>'; return; }
+    const failing = s.last_error && (!s.last_sent || (s.last_error_time || 0) > s.last_sent);
+    box.innerHTML = `<span class="badge ${failing ? "bg-danger" : (s.last_sent ? "bg-success" : "bg-secondary")}">${failing ? "Error" : (s.last_sent ? "Sending" : "Waiting")}</span>
+        <span class="ms-1">${st.esc(s.target)} · ${s.sent} sent · ${s.failed} failed · ${s.dropped} dropped</span>
+        ${s.last_sent ? `<div class="text-white-50">Last email: ${st.esc(st.time(s.last_sent * 1000))}</div>` : ""}
+        ${failing ? `<div class="text-danger">${st.esc(s.last_error)}</div>` : ""}`;
+}
+
+function syncNotificationsForm() {
+    el("nt_port").placeholder = NT_PORTS[el("nt_security").value] || "";
+    el("nt_verify").disabled = el("nt_security").value === "none";
+    el("nt_password").placeholder = ntPasswordSet ? "unchanged" : "";
+}
+el("nt_security").addEventListener("change", syncNotificationsForm);
+
+// fields : remplir aussi le formulaire (au chargement et après un enregistrement) ; sinon l'état seulement, pour ne
+// pas effacer une saisie en cours
+async function loadNotifications(fields = true) {
+    const r = await st.api("GET", "/api/v1/config/notifications");
+    if (!r.ok) return;
+    if (fields) {
+        for (const [k, id] of Object.entries(NT_TEXT)) el(id).value = r.data[k] || "";
+        if (!r.data.SMTP_SECURITY) el("nt_security").value = "starttls";
+        if (!r.data.ALERT_EMAIL_LANGUAGE) el("nt_language").value = "en";
+        for (const [k, id] of Object.entries(NT_BOOL)) el(id).checked = r.data[k] === "" || r.data[k].toLowerCase() === "true";
+        el("nt_password").value = "";
+        ntPasswordSet = r.data.SMTP_PASSWORD_SET;
+        syncNotificationsForm();
+    }
+    notificationsState(r.data.STATUS);
+}
+
+el("notifications_form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const body = {SMTP_PASSWORD: el("nt_password").value};
+    for (const [k, id] of Object.entries(NT_TEXT)) body[k] = el(id).value.trim();
+    for (const [k, id] of Object.entries(NT_BOOL)) body[k] = el(id).checked ? "true" : "false";
+    const preview = await st.api("PUT", "/api/v1/config/notifications?dry_run=1", body);
+    st.showFieldErrors(e.target, preview.ok ? {} : preview.error.fields);
+    if (!preview.ok) { if (!Object.keys(preview.error.fields || {}).length) st.toast(preview.error.message, "danger"); return; }
+    if (!await st.confirm({title: "Apply the alert email settings?", body: st.previewNode(preview.data), confirmText: "Apply"})) return;
+    const r = await st.api("PUT", st.applyUrl("/api/v1/config/notifications", preview.data), body);
+    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    st.toast(body.SMTP_HOST ? "Alert emails applied." : "Alert emails disabled.", "success");
+    loadNotifications();
+});
+
+el("nt_test").addEventListener("click", async () => {
+    const button = el("nt_test");
+    button.disabled = true;
+    try {
+        const r = await st.api("POST", "/api/v1/notifications/test", {});
+        if (!r.ok) { st.toast(r.error.message, "warning"); return; }
+        st.toast(r.data.ok ? `Test email sent to ${r.data.to.join(", ")}.` : `Test email failed: ${r.data.error}`, r.data.ok ? "success" : "danger");
+        loadNotifications(false);
+    } finally {
+        button.disabled = false;
+    }
+});
+loadNotifications();
+setInterval(() => { if (!document.hidden) loadNotifications(false); }, 15000);
 
 // ---- Accès : administrateurs et jetons d'API
 async function loadAccess() {
@@ -710,13 +895,13 @@ async function loadAccess() {
                                           st.api("GET", "/api/v1/auth/me")]);
     if (u.ok) el("ac_users").innerHTML = u.data.map(x => `<tr data-name="${st.esc(x.NAME)}" data-role="${st.esc(x.ROLE)}"><td>${st.esc(x.NAME)}${me.ok && me.data.user === x.NAME ? ' <span class="badge bg-secondary">you</span>' : ""}</td>
         <td class="small">${x.ROLE === "read" ? "Read only" : "Administrator"}</td>
-        <td class="small">${st.esc(x.PASSWORD_CHANGED ? st.time(x.PASSWORD_CHANGED) : "")}</td>
-        <td class="text-end text-nowrap"><button type="button" class="btn btn-sm btn-outline-light" data-act="role">${x.ROLE === "read" ? "Make administrator" : "Make read only"}</button>
+        <td class="small text-nowrap">${st.esc(x.PASSWORD_CHANGED ? st.time(x.PASSWORD_CHANGED) : "")}</td>
+        <td class="text-end"><div class="d-flex flex-wrap gap-1 justify-content-end"><button type="button" class="btn btn-sm btn-outline-light" data-act="role">${x.ROLE === "read" ? "Make administrator" : "Make read only"}</button>
         <button type="button" class="btn btn-sm btn-outline-light" data-act="password">Change password…</button>
-        <button type="button" class="btn btn-sm btn-outline-danger" data-act="delete">Delete</button></td></tr>`).join("");
+        <button type="button" class="btn btn-sm btn-outline-danger" data-act="delete">Delete</button></div></td></tr>`).join("");
     if (t.ok) el("ac_tokens").innerHTML = t.data.length ? t.data.map(x => `<tr data-name="${st.esc(x.NAME)}"><td>${st.esc(x.NAME)}</td>
         <td class="small">${x.SCOPE === "read" ? "Read only" : "Full access"}</td>
-        <td class="small">${st.esc(x.CREATED ? st.time(x.CREATED) : "")}</td><td class="small">${st.esc(x.LAST_USED ? st.time(x.LAST_USED) : "never")}</td>
+        <td class="small text-nowrap">${st.esc(x.CREATED ? st.time(x.CREATED) : "")}</td><td class="small text-nowrap">${st.esc(x.LAST_USED ? st.time(x.LAST_USED) : "never")}</td>
         <td class="text-end"><button type="button" class="btn btn-sm btn-outline-danger" data-act="revoke">Revoke</button></td></tr>`).join("")
         : '<tr><td colspan="5" class="text-white-50 small">No API token.</td></tr>';
 }

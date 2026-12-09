@@ -232,6 +232,31 @@ def test_startup_settings_are_written_and_flagged(started):
     assert disk(state)["GLOBAL"]["IPERF3_AUTH"] is False  # booléen TOML, pas une chaîne
 
 
+def test_unchanged_switches_absent_everywhere_stay_absent(started):
+    """B289 : la page envoie tous ses interrupteurs. Un interrupteur absent du fichier ET de la configuration en
+    service, laissé à sa valeur par défaut, était écrit dans le fichier ; LOG_PURGE_ON_START (défaut : faux) était
+    alors annoncé « appliqué après un redémarrage » alors que rien ne changeait."""
+    state = started
+    for key in ("IPERF3_AUTH", "LOG_PURGE_ON_START", "LATENCY", "BASELINE", "PATH_TRACE_ON_ALERT",
+                "REACHABILITY_CHECK", "UPDATE_CHECK"):
+        state["config"]["GLOBAL"].pop(key, None)
+    page = global_values(BASELINE_OPEN_AFTER="4", LATENCY="true", BASELINE="true", PATH_TRACE_ON_ALERT="true",
+                         REACHABILITY_CHECK="true", UPDATE_CHECK="true")
+    result = ops.update_global(state, page, actor="x")
+    written = disk(state)["GLOBAL"]
+    assert written["BASELINE_OPEN_AFTER"] == "4"
+    assert not {"IPERF3_AUTH", "LOG_PURGE_ON_START", "LATENCY", "BASELINE", "PATH_TRACE_ON_ALERT",
+                "REACHABILITY_CHECK", "UPDATE_CHECK"} & set(written)
+    assert result["restart_required"] == []
+
+
+def test_a_switch_moved_away_from_its_default_is_still_written(state):
+    state["config"]["GLOBAL"].pop("BASELINE", None)
+    state["config"]["GLOBAL"].pop("LOG_PURGE_ON_START", None)
+    ops.update_global(state, global_values(BASELINE="false", LOG_PURGE_ON_START="true"), actor="x")
+    assert disk(state)["GLOBAL"]["BASELINE"] is False and disk(state)["GLOBAL"]["LOG_PURGE_ON_START"] is True
+
+
 def test_global_settings_are_validated(state):
     with pytest.raises(ops.OpError) as err:
         ops.update_global(state, global_values(WATCHDOG_CHECK_RATE="0", IPERF3_TIME_SKEW_THRESHOLD="x",

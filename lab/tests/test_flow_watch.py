@@ -109,3 +109,31 @@ def test_the_last_point_of_each_sender_towards_a_probe():
     w.record([point(client="C")], now=20.0)
     w.record([point(client="B", server="A")], now=30.0)
     assert w.last_seen_towards("B") == {"A": 10.0, "C": 20.0}
+
+
+def test_a_probe_reconnecting_in_a_loop_does_not_restart_the_grace_period():
+    """Une sonde qui se reconnecte sans cesse (coupure de quelques secondes entre deux évaluations) relançait le délai
+    de grâce à chaque fois : aucun flow_no_data tant que la boucle durait. Une absence courte ne le relance plus."""
+    w = fw.FlowWatch()
+    now, alerts = 0.0, []
+    while now <= fw.NO_DATA_S + 300:
+        alerts = w.silent([FLOW], {"A": now - 5, "B": 0.0}, now)   # A reconnectée 5 s avant chaque évaluation
+        now += 60
+    assert [(x["CLIENT"], x["SERVER"]) for x in alerts] == [("A", "B")]
+
+
+def test_a_real_absence_still_restarts_the_grace_period():
+    w = fw.FlowWatch()
+    silent(w, now=0.0)
+    w.record([point()], now=100.0)
+    late = 100.0 + fw.NO_DATA_S + 50
+    assert silent(w, now=late - 400, connected=("B",)) == []        # A absente plusieurs minutes
+    assert silent(w, now=late, connected_since=late - 10) == []      # de retour : délai de grâce
+    assert len(silent(w, now=late - 10 + fw.NO_DATA_S + 1, connected_since=late - 10)) == 1
+
+
+def test_probes_gone_for_long_are_forgotten():
+    w = fw.FlowWatch()
+    silent(w, now=0.0)
+    silent(w, now=fw.RECONNECT_GAP_S + 1, connected=("B",))
+    assert set(w._present) == {"B"}

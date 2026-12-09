@@ -391,3 +391,14 @@ def test_shutdown_writes_nothing_when_nothing_is_pending(tmp_path):
     (tmp_path / "targets.json").unlink()
     s.flush()
     assert not (tmp_path / "targets.json").exists()                  # rien en attente
+
+
+def test_a_connected_probe_left_out_is_logged_once(tmp_path, caplog):   # audit 5 : diagnostic de B308 au lab
+    import logging
+    caplog.set_level(logging.INFO)
+    srv.CONTEXT["forgot"], srv.CONTEXT["skipped"] = None, None
+    old = {"A": Probe("A", types=None)}
+    for _ in range(3):
+        srv.tick(config(STUN), old, {}, sent={}, target_store=store(tmp_path))
+    lines = [r.getMessage() for r in caplog.records if "LEFT OUT" in r.getMessage()]
+    assert len(lines) == 1 and "A" in lines[0] and "Probe too old" in lines[0]

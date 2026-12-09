@@ -40,6 +40,19 @@
                 <label for="mg_description" class="form-label">Description <span class="text-white-50">(optional)</span></label>
                 <input class="form-control" id="mg_description" type="text" maxlength="200">
             </div>
+            <div class="mb-3">
+                <label for="mg_alert_email_mode" class="form-label">Alert emails</label>
+                <div class="input-group has-validation">
+                    <select class="form-select flex-grow-0 w-auto" id="mg_alert_email_mode" aria-describedby="mg_alert_email_help">
+                        <option value="">Default recipients</option>
+                        <option value="list">These addresses</option>
+                        <option value="off">No email</option>
+                    </select>
+                    <input class="form-control" id="mg_alert_email" data-field="ALERT_EMAIL" placeholder="noc@example.com, it@example.com" aria-label="Addresses for the alerts of this group" autocomplete="off" spellcheck="false" hidden>
+                    <div class="invalid-feedback" data-feedback="ALERT_EMAIL"></div>
+                </div>
+                <div id="mg_alert_email_help" class="form-text">Who receives the alert emails of this group (relay and default recipients: Server › Notifications).</div>
+            </div>
             <fieldset class="mb-3" id="mg_members_box" data-field="MEMBER_UIDS">
                 <legend class="form-label fs-6">Members</legend>
                 <div class="d-flex flex-wrap align-items-center gap-3 mb-1">
@@ -543,6 +556,11 @@ function openForm(group) {
         document.getElementById("mg_bandwidth").value = hasUnit ? bw.slice(0, -1) : bw;
         document.getElementById("mg_bandwidth_unit").value = hasUnit ? suffix : "";
         document.getElementById("mg_description").value = group.DESCRIPTION || "";
+        // écrit à la main : false (booléen TOML), none, no valent off (lib/st_herald.group_value)
+        const rawEmail = group.ALERT_EMAIL, alertEmail = rawEmail === false ? "off" : String(rawEmail || "").trim();
+        const noEmail = ["off", "none", "false", "no"].includes(alertEmail.toLowerCase());
+        document.getElementById("mg_alert_email_mode").value = !alertEmail ? "" : (noEmail ? "off" : "list");
+        document.getElementById("mg_alert_email").value = noEmail ? "" : alertEmail;
         document.getElementById("mg_dscp").value = group.DSCP;
         document.getElementById("mg_packet_size").value = group.PACKET_SIZE;
         document.getElementById("mg_interval").value = group.INTERVAL;
@@ -550,9 +568,24 @@ function openForm(group) {
         document.getElementById("mg_dscp").value = 0;
         document.getElementById("mg_interval").value = 1;
     }
+    syncAlertEmail();
     formModal.show();
     setTimeout(() => (group ? document.getElementById("mg_bandwidth") : name).focus(), 300);
 }
+
+// Courriels d'alerte du groupe : liste par défaut (vide), ces adresses, ou aucun (« off »)
+function syncAlertEmail() {
+    const list = document.getElementById("mg_alert_email_mode").value === "list";
+    document.getElementById("mg_alert_email").hidden = !list;
+}
+function alertEmailValue() {
+    const mode = document.getElementById("mg_alert_email_mode").value;
+    return mode === "off" ? "off" : (mode === "list" ? document.getElementById("mg_alert_email").value.trim() : "");
+}
+document.getElementById("mg_alert_email_mode").addEventListener("change", () => {
+    syncAlertEmail();
+    if (document.getElementById("mg_alert_email_mode").value === "list") document.getElementById("mg_alert_email").focus();
+});
 
 // Deux étapes dans la même fenêtre : saisie, puis aperçu (diff et clients touchés) avant d'appliquer.
 let pending = null;   // {method, url, body} validé par l'aperçu
@@ -570,6 +603,7 @@ form.addEventListener("submit", async e => {
     const v = id => document.getElementById(id).value.trim();
     const body = {
         UID: v("mg_name"), DESCRIPTION: v("mg_description"),
+        ALERT_EMAIL: alertEmailValue(),
         BANDWIDTH: v("mg_bandwidth") ? v("mg_bandwidth") + document.getElementById("mg_bandwidth_unit").value : "",
         DSCP: v("mg_dscp"), PACKET_SIZE: v("mg_packet_size"), INTERVAL: v("mg_interval"),
         IPERF3_PROFILE: document.getElementById("mg_profile").value,
@@ -578,6 +612,10 @@ form.addEventListener("submit", async e => {
     // MEMBER_UIDS seulement si la sélection a changé : enregistrer un autre réglage ne touche pas aux membres
     const members = selectedMembers();
     if (members.length !== initialMembers.size || members.some(u => !initialMembers.has(u))) body.MEMBER_UIDS = members;
+    if (document.getElementById("mg_alert_email_mode").value === "list" && !body.ALERT_EMAIL) {  // sinon : liste par défaut, sans le dire
+        st.showFieldErrors(form, {ALERT_EMAIL: "Enter at least one address, or choose another option"});
+        return;
+    }
     const btn = document.getElementById("btn_save");
     st.setBusy(btn, true);
     const method = editing ? "PUT" : "POST";

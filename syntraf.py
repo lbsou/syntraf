@@ -199,6 +199,9 @@ def run():
         # Renvoi vers un collecteur syslog (SIEM), si configuré ; réglable à chaud depuis la page Logs
         from lib import st_syslog
         st_syslog.install(config['GLOBAL'], DefaultValues.SYNTRAF_VERSION)
+        # Courriels d'alerte (HERALD), si un relais SMTP est réglé ; réglable à chaud depuis la page Serveur
+        from lib import st_herald
+        st_herald.install(config['GLOBAL'], config.get('MESH_GROUP', []), cli_parameters.config_file)
 
     if not bool_config_valid:
         log.error(f"CONFIGURATION VALIDATION FAILED")

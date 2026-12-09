@@ -30,7 +30,7 @@ from lib import st_config_store as store
 from lib import st_capacity
 from lib import st_cc_commands
 from lib import st_flow_catalog
-from lib import st_syslog
+from lib import st_herald, st_syslog
 from lib import st_nat
 from lib import st_toml
 from lib import st_topology
@@ -149,6 +149,9 @@ def field_errors(values, with_uid=False, optional=False):
             ok = False
         if not ok:
             errors[name] = FIELD_MESSAGES[name]
+    alert_email = st_herald.group_setting_error(values.get("ALERT_EMAIL"))
+    if alert_email:
+        errors["ALERT_EMAIL"] = alert_email
     return errors
 
 
@@ -545,6 +548,13 @@ def _apply_live_server(live, old_disk, new_disk):
     return _restart_keys(old_disk, new_disk)
 
 
+def _herald_changed(old_disk, new_disk):
+    """Réglages des courriels ou destinataires d'un mesh group modifiés."""
+    old_g, new_g = old_disk.get("GLOBAL", {}) or {}, new_disk.get("GLOBAL", {}) or {}
+    emails = lambda cfg: {g.get("UID"): g.get("ALERT_EMAIL") for g in cfg.get("MESH_GROUP", []) or []}  # noqa: E731
+    return any(old_g.get(k) != new_g.get(k) for k in st_herald.KEYS) or emails(old_disk) != emails(new_disk)
+
+
 def _restart_keys(old_disk, new_disk):
     """Réglages modifiés qui ne prennent effet qu'au redémarrage du serveur : ["SERVER.SERVER_PORT", "GLOBAL", ...]."""
     keys = []
@@ -568,7 +578,7 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 LOGGING_FIELDS = ("LOG_LEVEL", "LOG_FORWARD_LEVEL", "LOG_MAX_SIZE_PER_FILE_MB", "LOG_FILE_TO_KEEP", "LOG_RETENTION_DAYS")
 LOGGING_DEFAULTS = {"LOG_LEVEL": "INFO", "LOG_FORWARD_LEVEL": "INFO", "LOG_MAX_SIZE_PER_FILE_MB": "10",
                     "LOG_FILE_TO_KEEP": "5", "LOG_RETENTION_DAYS": ""}
-GLOBAL_LIVE_KEYS = ("LOG_LEVEL", "LOG_FORWARD_LEVEL", "LOG_RETENTION_DAYS", "WATCHDOG_CHECK_RATE",
+GLOBAL_LIVE_KEYS = st_herald.KEYS + ("LOG_LEVEL", "LOG_FORWARD_LEVEL", "LOG_RETENTION_DAYS", "WATCHDOG_CHECK_RATE",
                     "IPERF3_TIME_SKEW_THRESHOLD", "IPERF3_CONNECT_TIMEOUT", "LATENCY", "LATENCY_PORT", "BASELINE",
                     "BASELINE_SENSITIVITY", "BASELINE_MARGIN_LOSS", "BASELINE_MARGIN_JITTER", "BASELINE_MARGIN_RTT",
                     "BASELINE_MARGIN_MOS", "BASELINE_MARGIN_TCP", "BASELINE_OPEN_AFTER",
@@ -682,6 +692,81 @@ def syslog_test(state, actor):
     return st_syslog.FORWARDER.send_test(actor)
 
 
+# ---------------------------------------------------------------------------------- courriels d'alerte (HERALD)
+
+def get_notifications(state):
+    """Réglages des courriels d'alerte, sans le mot de passe du relais (seulement s'il est défini), et leur état."""
+    g = read_disk(state).get("GLOBAL", {})
+    row = {k: "" if g.get(k) is None else str(g.get(k)) for k in st_herald.KEYS if k != "SMTP_PASSWORD"}
+    row["SMTP_PASSWORD_SET"] = bool(g.get("SMTP_PASSWORD"))
+    row["STATUS"] = st_herald.HERALD.status()
+    return row
+
+
+def _password_reusable(new, old):
+    """Un mot de passe enregistré peut resservir : même relais, même utilisateur, et ni chiffrement ni vérification du
+    certificat affaiblis (sinon il partirait en clair ou vers un relais non vérifié) ; les renforcer ne le redemande pas."""
+    n, o = st_herald.Settings.from_global(new), st_herald.Settings.from_global(old)
+    # en clair < chiffré sans vérification < chiffré vérifié (la vérification n'agit pas en clair ; starttls et ssl
+    # chiffrent tous deux)
+    level = lambda s: 0 if s.security == "none" else (2 if s.tls_verify else 1)  # noqa: E731
+    return (n.host, n.user) == (o.host, o.user) and level(n) >= level(o)
+
+
+def update_notifications(state, values, actor, dry_run=False):
+    """Relais SMTP et destinataires par défaut ; sans relais, les courriels sont désactivés. Appliqué à chaud.
+    Mot de passe vide : celui du fichier est gardé pour le même utilisateur (la page ne le reçoit jamais) ; sans
+    utilisateur ou sans relais, il est retiré."""
+    v = {k: str(values.get(k, "") if values.get(k) is not None else "").strip() for k in st_herald.KEYS}
+    v["SMTP_PASSWORD"] = str(values.get("SMTP_PASSWORD") or "")  # un mot de passe peut commencer par une espace
+    _raise(st_herald.setting_errors(dict(values, **{k: v[k] for k in v if k != "SMTP_PASSWORD"},
+                                         SMTP_PASSWORD=v["SMTP_PASSWORD"])))
+    cfg = read_disk(state)
+    g = cfg.setdefault("GLOBAL", {})
+    if not v["SMTP_HOST"]:
+        v["SMTP_PASSWORD"] = ""  # désactivé : les autres réglages restent, pas le mot de passe
+    elif not v["SMTP_PASSWORD"] and v["SMTP_USER"]:
+        # un compte, c'est un relais et un utilisateur : le mot de passe n'est gardé que pour les mêmes, jamais envoyé à
+        # un autre hôte ; un utilisateur sans mot de passe ne pourrait pas s'authentifier
+        if not (_password_reusable(v, g) and g.get("SMTP_PASSWORD")):
+            _raise({"SMTP_PASSWORD": "Enter the password of this user"})
+        v["SMTP_PASSWORD"] = str(g["SMTP_PASSWORD"])
+    if not v["SMTP_USER"]:
+        v["SMTP_PASSWORD"] = ""
+    for key in st_herald.KEYS:
+        value = v[key]
+        if key in st_herald.BOOLS:
+            value = _bool_text(value) if value else None
+        elif key in ("SMTP_SECURITY", "ALERT_EMAIL_LANGUAGE"):
+            value = value.lower()
+        elif key == "ALERT_EMAIL_TO":
+            value = ", ".join(st_herald.parse_addresses(value))
+        if value is None or value == "":
+            g.pop(key, None)
+        else:
+            g[key] = value
+    return _commit(state, cfg, actor, "UPDATE_NOTIFICATIONS", "Alert emails updated", dry_run)
+
+
+def notifications_test(state, values, actor):
+    """Courriel d'essai à la liste par défaut, ou aux adresses données (TO) ; attend la réponse du relais."""
+    to_text = str((values or {}).get("TO") or "").strip()
+    if to_text and not (st_herald.addresses_ok(to_text) and st_herald.parse_addresses(to_text)):
+        raise OpError(400, "Some fields are invalid", {"TO": st_herald.MESSAGES["ALERT_EMAIL_TO"]})
+    to = tuple(st_herald.parse_addresses(to_text)) or None
+    if not st_herald.HERALD.settings.enabled:
+        raise OpError(409, "Alert emails are not configured: set an SMTP relay first")
+    try:
+        result = st_herald.HERALD.send_test(to, actor=actor)
+    except ValueError as exc:
+        raise OpError(409, str(exc))
+    to_text = ", ".join(result["to"])
+    # deux phrases entières : chacune a sa traduction dans l'interface
+    summary = f"Test email sent to {to_text}" if result["ok"] else f"Test email to {to_text} failed: {result['error']}"
+    store.log_event(state["config_file_path"], actor, "NOTIFICATIONS_TEST", summary)
+    return result
+
+
 # ------------------------------------------------------------------------------------------ section GLOBAL
 
 def _bool_text(v):
@@ -760,6 +845,15 @@ def get_global(state):
     return row
 
 
+def _default_switch(key):
+    """Valeur d'un interrupteur GLOBAL absent de la configuration (None : inconnue, il sera écrit)."""
+    from lib.st_global import DefaultValues
+    if key in GLOBAL_TRUE_BY_DEFAULT:
+        return True
+    return {"IPERF3_AUTH": DefaultValues.DEFAULT_IPERF3_AUTH,
+            "LOG_PURGE_ON_START": DefaultValues.DEFAULT_LOG_PURGE_ON_START}.get(key)
+
+
 def update_global(state, values, actor, dry_run=False):
     """Réglages GLOBAL hors journalisation (celle-ci : update_logging). Vides : valeur par défaut au démarrage."""
     # Un interrupteur décoché arrive à False : « false », pas vide (vide = réglage retiré, donc valeur par défaut,
@@ -783,6 +877,8 @@ def update_global(state, values, actor, dry_run=False):
     live = state["config"].get("GLOBAL", {})
     for key, (_, _, is_bool) in GLOBAL_FIELDS.items():
         running = live.get(key)
+        if running is None and is_bool:  # absent en service aussi : c'est sa valeur par défaut qui s'applique
+            running = _default_switch(key)
         same_as_running = running is not None and (
             (is_bool and _bool_text(v[key]) == (running if isinstance(running, bool) else _bool_text(running)))
             or (not is_bool and v[key].lower() == str(running).lower()))
@@ -1910,6 +2006,8 @@ def _commit(state, disk_cfg, actor, action, summary, dry_run):
     _apply_live_server(live, old_disk, disk_cfg)
     _apply_live_global(live, old_disk, disk_cfg)
     live.setdefault("MESH_GROUP", [])[:] = groups  # absente d'un serveur neuf (avant : KeyError après l'écriture)
+    if _herald_changed(old_disk, disk_cfg):
+        st_herald.install(live.get("GLOBAL", {}), groups, state.get("config_file_path"))
     live.setdefault("IPERF3_PROFILE", [])[:] = profiles
     # Cibles externes : lues par la surveillance (listes des sondes) et à la réception des résultats
     live.setdefault("TARGET", [])[:] = copy.deepcopy(disk_cfg.get("TARGET", []) or [])
@@ -2042,6 +2140,14 @@ def _apply_form(g, values):
             g[key] = value
         else:
             g.pop(key, None)
+    if "ALERT_EMAIL" in values:  # absent d'une requête (ancien appelant) : inchangé
+        value = st_herald.group_value(values.get("ALERT_EMAIL"))  # false, none… : off, comme à la validation
+        if value == st_herald.OFF:
+            g["ALERT_EMAIL"] = st_herald.OFF
+        elif value:
+            g["ALERT_EMAIL"] = ", ".join(st_herald.parse_addresses(value))
+        else:
+            g.pop("ALERT_EMAIL", None)
 
 
 def _raise_on_field_errors(values, with_uid=False, optional=False):

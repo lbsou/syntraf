@@ -1790,11 +1790,11 @@ RELEASE_CHUNK_BYTES = 256 * 1024
 
 
 def adopt_session_fields(known, obj):
-    """La fiche du client (dict_of_clients) prend ce que sa session vient d'apprendre à l'authentification."""
-    known.status = obj.status
+    """La fiche du client (dict_of_clients) prend ce que sa session vient d'apprendre à l'authentification.
+    Le statut en DERNIER (B308) : d'autres fils lisent la fiche (cibles, état) ; CONNECTED avec les types de cibles de
+    la session précédente ou sans eux (pendant l'écriture de st_release_memory), elle passait pour une sonde trop
+    ancienne et ses alertes de cibles se refermaient puis se rouvraient au redémarrage du serveur."""
     known.bool_dynamic_client = obj.bool_dynamic_client
-    known.status_since = obj.status_since
-    known.status_explanation = obj.status_explanation
     known.clock_skew_in_seconds = obj.clock_skew_in_seconds
     known.syntraf_version = obj.syntraf_version
     # clé présentée à l'authentification : nécessaire pour l'épingler (Secure)
@@ -1813,6 +1813,9 @@ def adopt_session_fields(known, obj):
     # bundle iperf3v à proposer (UPDATE) et version affichée sur la page Mises à jour
     known.platform = getattr(obj, "platform", None)
     known.iperf3_version = getattr(obj, "iperf3_version", None)
+    known.status_since = obj.status_since
+    known.status_explanation = obj.status_explanation
+    known.status = obj.status
 
 
 def note_probe_iperf3(obj_client, payload):
@@ -2179,12 +2182,12 @@ class Handler(StreamRequestHandler):
                                                                  client_uid=new_uid, bool_dynamic_client=False)
                         known = dict_of_clients[new_uid]
                         known.client_uid = new_uid
+                        # la fiche appartient désormais à cette session, AVANT son passage à CONNECTED : une session
+                        # plus ancienne qui finirait ensuite (sonde qui a changé de réseau) ne doit plus y toucher
+                        known.session = session
                         adopt_session_fields(known, obj)
                         known.ip_address = address[0]
                         known.tcp_port = address[1]
-                        # la fiche appartient désormais à cette session : une session plus ancienne qui finirait
-                        # ensuite (sonde qui a changé de réseau) ne doit plus y toucher
-                        known.session = session
                         if dict_of_clients.get(uid) is obj:  # une autre connexion de la même IP a pu prendre la clé
                             dict_of_clients.pop(uid)
                         uid, obj = new_uid, known
@@ -2314,7 +2317,7 @@ class Handler(StreamRequestHandler):
 
                 # Updating the status
                 # We don't want to overwrite a reason for failed authentication, so we overwrite only when the client was connected
-                if current and "CONNECTED" in obj.status:
+                if current and session_is_current(obj, session) and "CONNECTED" in obj.status:  # revérifiée
                     obj.status = "DISCONNECTED"
                     obj.status_since = datetime.now()
 

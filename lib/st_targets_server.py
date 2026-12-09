@@ -295,7 +295,7 @@ def receive(payload, config, reporter, target_store=None, book=None, maintenance
 def _cleanup(config, book, target_store, now, dict_of_clients=None):
     """Instances retirées, désactivées ou sondes qui n'en font plus partie : alertes refermées, résultats oubliés.
     Une sonde connectée qui ne peut plus exécuter le type (outil désinstallé) : ses alertes se referment aussi."""
-    pairs, keys = set(), set()
+    pairs, keys, skipped = set(), set(), set()
     for uid, t in _valid(config).items():
         if str(t.get("ENABLED", True)).lower() in ("false", "0", "no", "off"):
             continue
@@ -304,10 +304,16 @@ def _cleanup(config, book, target_store, now, dict_of_clients=None):
         for probe in st_targets.effective_probes(t, config):
             pairs.add((uid, probe))
             obj = (dict_of_clients or {}).get(probe)
-            if _connected(obj) and st_targets.skip_reason(type_name, getattr(obj, "target_types", None),
-                                                          getattr(obj, "platform", "") or ""):
+            reason = _connected(obj) and st_targets.skip_reason(type_name, getattr(obj, "target_types", None),
+                                                                getattr(obj, "platform", "") or "")
+            if reason:
+                skipped.add((uid, probe, reason, str(getattr(obj, "status_since", ""))))
                 continue
             keys.update((uid, probe, m) for m in metrics)
+    if skipped != CONTEXT.get("skipped"):  # diagnostic : ses alertes de cette instance se referment (forget)
+        for uid, probe, reason, since in sorted(skipped - (CONTEXT.get("skipped") or set())):
+            log.info(f"TARGET {uid}: CONNECTED PROBE {probe} LEFT OUT: {reason} (CONNECTED SINCE {since})")
+        CONTEXT["skipped"] = skipped
     if target_store is not None:
         target_store.drop(pairs)
     if book is not None and (CONTEXT["forgot"] != keys or now - CONTEXT["forgot_at"] >= FORGET_EVERY_S

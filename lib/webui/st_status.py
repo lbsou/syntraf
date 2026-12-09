@@ -79,11 +79,12 @@ def _reply_lost(uid):
         return {"reply_lost": None, "addresses": []}
 
 
-def _silent_flows(state):
-    """Flux attendus sans aucune mesure depuis 10 min (lib/st_flow_watch.py)."""
+def _silent_flows(state, unjudged=None):
+    """Flux attendus sans aucune mesure depuis 10 min (lib/st_flow_watch.py) ; unjudged reçoit ceux qu'on ne peut pas
+    encore juger."""
     try:
         from lib import st_flow_watch
-        return st_flow_watch.silent_flows(state)
+        return st_flow_watch.silent_flows(state, unjudged=unjudged)
     except Exception:  # noqa: BLE001 - une indication : l'état s'affiche sans elle
         return []
 
@@ -135,6 +136,7 @@ def snapshot(state, refresh_databases=False):
     cl = clients(state)
     groups = state["config"].get("MESH_GROUP", [])
     th = threads(state)
+    unjudged = []  # rempli par _silent_flows (flux attendus qu'on ne peut pas encore juger)
     return {
         "time": _s(dt.datetime.now().astimezone()),
         "version": DefaultValues.SYNTRAF_VERSION,
@@ -153,7 +155,8 @@ def snapshot(state, refresh_databases=False):
         "threads": th,
         "queue_length": len(state.get("dict_data_to_send_to_server") or {}),
         "pending_clients": _pending_count(state),
-        "silent_flows": _silent_flows(state),
+        "silent_flows": _silent_flows(state, unjudged),
+        "unjudged_flows": unjudged,
     }
 
 
