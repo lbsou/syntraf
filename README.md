@@ -104,4 +104,4 @@ updates and the API. Engineers will find the architecture, manual installation, 
 ## Contact
 
 SYNTRAF is developed in the open, and contributions and feedback are welcome: open an
-[issue](https://github.com/lbsou/syntraf/issues) or write to shadow131 @ hotmail [dot] com.
+[issue](https://github.com/lbsou/syntraf/issues) or write to louis-berthier.soulliere @ hotmail [dot] com.
