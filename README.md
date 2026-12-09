@@ -48,14 +48,15 @@ and a live map, and raises an alert as soon as a link behaves worse than usual.
 ## How it works
 
 ```mermaid
-flowchart LR
-    A["Probe<br/>Head office"] <-- "light test traffic" --> B["Probe<br/>Branch"]
-    B <-- "light test traffic" --> C["Probe<br/>Data center"]
-    A <-- "light test traffic" --> C
-    A -- "results, logs (encrypted)" --> S["SYNTRAF server"]
-    B --> S
-    C --> S
-    S --> D["Dashboards · Live map · Alerts"]
+flowchart TB
+    subgraph sites["Your sites — the probes exchange light test traffic"]
+        direction LR
+        A["Probe<br/>Head office"] <--> B["Probe<br/>Branch"] <--> C["Probe<br/>Data center"]
+    end
+    sites -- "results and logs, encrypted" --> S["SYNTRAF server<br/>(on your premises)"]
+    S --> D["Dashboards"]
+    S --> M["Live map"]
+    S --> L["Alerts"]
 ```
 
 1. **Install the server** on one machine (Linux, Windows or macOS). It comes complete: web interface, database and
