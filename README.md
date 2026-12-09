@@ -12,7 +12,7 @@ and a live map, and raises an alert as soon as a link behaves worse than usual.
 [**Documentation**](docs/html/index.html) ·
 [**Technical guide**](docs/TECHNICAL.md)
 
-![SYNTRAF dashboard](docs/html/img/home.png)
+![SYNTRAF live map: the sites and the quality of every link](docs/html/img/livemap.png)
 
 ## Why SYNTRAF
 
@@ -47,17 +47,15 @@ and a live map, and raises an alert as soon as a link behaves worse than usual.
 
 ## How it works
 
-```
-   Head office                 Branch                    Data center
-  ┌───────────┐            ┌───────────┐              ┌───────────┐
-  │  probe    │◀──────────▶│  probe    │◀────────────▶│  probe    │
-  └─────┬─────┘  light     └─────┬─────┘  test        └─────┬─────┘
-        │        test traffic    │        traffic           │
-        └──────────────┬─────────┴──────────────────────────┘
-                       ▼   results, logs (encrypted)
-              ┌──────────────────┐
-              │  SYNTRAF server  │──▶  dashboards · live map · alerts
-              └──────────────────┘
+```mermaid
+flowchart LR
+    A["Probe<br/>Head office"] <-- "light test traffic" --> B["Probe<br/>Branch"]
+    B <-- "light test traffic" --> C["Probe<br/>Data center"]
+    A <-- "light test traffic" --> C
+    A -- "results, logs (encrypted)" --> S["SYNTRAF server"]
+    B --> S
+    C --> S
+    S --> D["Dashboards · Live map · Alerts"]
 ```
 
 1. **Install the server** on one machine (Linux, Windows or macOS). It comes complete: web interface, database and
@@ -86,9 +84,9 @@ managed from the web interface: no file to edit on the sites.
   guardrails that refuse a change that would multiply the test traffic.
 - **Interface in English and French**, and a complete REST API for automation.
 
-| Choosing a topology | Dashboards |
-| --- | --- |
-| ![Topology](docs/html/img/topology.png) | ![Grafana](docs/html/img/grafana.png) |
+| Overview | Choosing a topology | Dashboards |
+| --- | --- | --- |
+| ![Dashboard](docs/html/img/home.png) | ![Topology](docs/html/img/topology.png) | ![Grafana](docs/html/img/grafana.png) |
 
 ## Getting started
 
