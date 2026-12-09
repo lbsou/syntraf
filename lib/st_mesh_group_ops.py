@@ -38,19 +38,22 @@ from lib import st_topology
 # Confirmation explicite d'un changement qui franchit le seuil d'alerte de capacité (posée par l'API, ?confirm=1)
 CONFIRMED = contextvars.ContextVar("syntraf_large_change_confirmed", default=False)
 from lib.st_conf_validation import (PortExhausted, validate_bandwidth, validate_dscp, validate_packet_size, validate_interval,
+                                    validate_socket_buffer,
                                     validate_uid, validate_group, generate_client_config_mesh,
                                     validate_excluded_client, validate_override_dst_node_ip,
                                     config_validation_database, explode_profile, rate_parameters_conflict, FQDN)
 
 log = logging.getLogger("syntraf." + __name__)
 
-EDITABLE_FIELDS = ("BANDWIDTH", "DSCP", "PACKET_SIZE", "INTERVAL")
+EDITABLE_FIELDS = ("BANDWIDTH", "DSCP", "PACKET_SIZE", "INTERVAL", "SOCKET_BUFFER")
+OPTIONAL_FIELDS = ("SOCKET_BUFFER",)  # vide : le défaut du système
 FIELD_MESSAGES = {
     "UID": "4 to 50 characters: letters, digits, '_' or '-'",
     "BANDWIDTH": "A positive rate, e.g. 200K or 1.5M (bits per second)",
     "DSCP": "An integer between 0 and 63",
     "PACKET_SIZE": "An integer between 16 and 65507 (bytes)",
     "INTERVAL": "An integer between 1 and 60 (seconds)",
+    "SOCKET_BUFFER": "Empty (system default), or 4096 to 16M bytes, e.g. 512K or 2M",
     "MEMBER_UIDS": "Declared clients only",
 }
 
@@ -83,7 +86,8 @@ def list_groups(state):
         effective = copy.deepcopy(g)
         if effective.get("IPERF3_PROFILE"):
             explode_profile(effective, cfg)
-        g["EFFECTIVE"] = {k: effective.get(k) for k in EDITABLE_FIELDS}
+        g["EFFECTIVE"] = {k: effective.get(k) for k in EDITABLE_FIELDS
+                          if k not in OPTIONAL_FIELDS or effective.get(k)}  # tampon : seulement s'il est réglé
         g["MEMBER_UIDS"] = _members(cfg, g["UID"])
         g["MEMBERS"] = n = len(g["MEMBER_UIDS"])
         bandwidth = _ok(lambda x: validate_bandwidth(x) >= 0, effective.get("BANDWIDTH")) and validate_bandwidth(effective["BANDWIDTH"])
@@ -135,12 +139,13 @@ def field_errors(values, with_uid=False, optional=False):
         "DSCP": validate_dscp,
         "PACKET_SIZE": validate_packet_size,
         "INTERVAL": lambda x: _digits(x) and validate_interval(x),
+        "SOCKET_BUFFER": validate_socket_buffer,
     }
     if with_uid:
         checks["UID"] = validate_uid
     errors = {}
     for name, check in checks.items():
-        if optional and name != "UID" and not v[name]:
+        if (optional or name in OPTIONAL_FIELDS) and name != "UID" and not v[name]:
             continue
         try:
             with _quiet():
@@ -266,7 +271,7 @@ def duplicate(state, uid, actor, dry_run=False):
 
 # ------------------------------------------------------------------------------------------------ profils iperf3
 
-PROFILE_FIELDS = ("BANDWIDTH", "DSCP", "PACKET_SIZE", "INTERVAL")
+PROFILE_FIELDS = ("BANDWIDTH", "DSCP", "PACKET_SIZE", "INTERVAL", "SOCKET_BUFFER")
 # Profils de départ : écrits par l'installateur d'un serveur neuf (packaging/templates/install.sh et install.ps1,
 # mêmes valeurs : test_packaging le vérifie) et proposés par la page Profils aux serveurs déjà installés
 SUGGESTED_PROFILES = [
@@ -359,7 +364,7 @@ def _profile_field_errors(values, with_uid=False):
     if sensitivity and not _check_float_range(1, 10)(sensitivity):
         errors["BASELINE_SENSITIVITY"] = "Empty (the server's setting), or 1 (strict) to 10 (lenient)"
     if not present and not errors:
-        raise OpError(400, "A profile needs at least one value (bandwidth, DSCP, packet size or interval)",
+        raise OpError(400, "A profile needs at least one value (bandwidth, DSCP, packet size, interval or socket buffer)",
                       {k: "At least one value is needed" for k in PROFILE_FIELDS})
     return errors
 
@@ -2768,6 +2773,34 @@ def request_reachability(state, body, actor):
     rec = st_reach.store().request(client, "manual")
     store.log_event(state["config_file_path"], actor, "TEST_REACHABILITY", f"Reachability test of {client} requested")
     return rec
+
+
+def request_host_selftest(state, uid, actor):
+    """Auto-test du poste de la sonde uid (lib/st_host_selftest.py) : une action en file, un seul à la fois."""
+    from lib import st_host_selftest as hst
+    known = {c.get("UID") for c in state["config"].get("SERVER_CLIENT", [])} | set(state.get("dict_of_clients") or {})
+    if uid not in known:
+        raise OpError(404, f"Client '{uid}' not found")
+    obj = state["dict_of_clients"].get(uid)
+    if obj is None or getattr(obj, "status", "") != "CONNECTED":
+        raise OpError(409, f"Probe '{uid}' is not connected")
+    if hst.CAPABILITY not in (getattr(obj, "capabilities", None) or ()):
+        raise OpError(409, f"Probe '{uid}' is too old for the host self-test: update it")
+    command = hst.new_command(hst.plan(state.get("_dict_by_node_generated_config") or {}, uid))
+    if not hst.reserve(uid, command):  # vérifié et réservé d'un bloc : deux demandes simultanées, une seule part
+        raise OpError(409, f"A self-test of probe '{uid}' is already running")
+    st_cc_commands.enqueue(state.setdefault("dict_of_commands_for_network_clients", {}), uid, command)
+    store.log_event(state["config_file_path"], actor, "HOST_SELFTEST",
+                    f"Host self-test of {uid} requested ({command['RATE_BPS']} bit/s, {command['LENGTH']} bytes)")
+    return hst.status(uid)
+
+
+def host_selftest_status(state, uid):
+    from lib import st_host_selftest as hst
+    known = {c.get("UID") for c in state["config"].get("SERVER_CLIENT", [])} | set(state.get("dict_of_clients") or {})
+    if uid not in known:
+        raise OpError(404, f"Client '{uid}' not found")
+    return hst.status(uid)
 
 
 def tcp_tests_status(state):

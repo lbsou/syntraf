@@ -136,6 +136,43 @@ def test_a_weak_wifi_signal_is_a_warning():
     assert r["status"] == "warn"
 
 
+def local(sock=None, rcvbuf=0, span=600):
+    return {"os": "linux", "span_s": span, "ports": sock or {}, "rcvbuf_max": 212992,
+            "totals": {"udp_rcvbuf_errors": rcvbuf, "softnet_dropped": 0, "nic_rx_errors": 0, "nic_rx_dropped": 0,
+                       "nic_tx_dropped": 0, "udp_sndbuf_errors": 0, "app_lost": 7}}
+
+
+def test_local_drops_in_the_measurement_sockets_name_the_peer():
+    r = sd.diagnose(healthy(local_loss=local(sock={"5201": 7}, rcvbuf=7), listener_peers={"5201": "A"}))
+    c = by_id(r)["local"]
+    assert c["status"] == "warn" and "(by peer: A: 7)" in c["detail"] and "UDP buffer" in c["action"]
+    assert r["failed"] == "local"
+
+
+def test_a_host_without_local_drops_is_ok_and_an_older_probe_is_information():
+    assert by_id(sd.diagnose(healthy(local_loss=local())))["local"]["status"] == "ok"
+    assert by_id(sd.diagnose(healthy()))["local"]["status"] == "info"
+
+
+def test_drops_of_a_bidirectional_listener_only_inform():
+    r = sd.diagnose(healthy(local_loss=local(sock={"5201": 7}, rcvbuf=7), listener_peers={"5201": "A"},
+                            bidir_listeners=["5201"]))
+    c = by_id(r)["local"]
+    assert c["status"] == "info" and "(by peer: A: 7)" in c["detail"] and c["action"] is None
+
+
+def test_local_drops_need_a_session():
+    r = sd.diagnose(healthy(status="DISCONNECTED", local_loss=local(rcvbuf=3)))
+    assert by_id(r)["local"]["status"] == "skip"
+
+
+def test_listener_peers_come_from_the_generated_listeners():
+    generated = {"W1": {"LISTENERS": {"k1": {"PORT": "5201", "UID_CLIENT": "A"}, "k2": {"PORT": 5202, "UID_CLIENT": "B"},
+                                      "k3": {"UID_CLIENT": "C"}}}}
+    assert sd.listener_peers(generated, "W1") == {"5201": "A", "5202": "B"}
+    assert sd.listener_peers({}, "W1") == {}
+
+
 
 @pytest.fixture
 def api_env(request):

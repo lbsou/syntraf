@@ -32,7 +32,10 @@ class st_obj_mesh:
             # seulement à False, pour qu'un connecteur non concerné reste identique (pas de redémarrage)
             self.iperf3 = kwargs.get('IPERF3', True)
             self.echo = kwargs.get('ECHO', True)
-            self.hash = hashlib.sha1(f"{self.syntraf_instance_type}{self.uid_client}{self.uid_server}{self.port}{self.destination_address}{self.dscp}{self.packet_size}{self.mesh_group}{self.bandwidth}".encode('utf-8')).hexdigest()
+            # Tampon UDP d'iperf3 (-w, lib/st_conf_validation.connector_socket_buffer) : dans l'empreinte seulement s'il
+            # est réglé, pour qu'une mise à jour du serveur ne relance aucun connecteur
+            self.socket_buffer = kwargs.get('SOCKET_BUFFER') or ""
+            self.hash = hashlib.sha1(f"{self.syntraf_instance_type}{self.uid_client}{self.uid_server}{self.port}{self.destination_address}{self.dscp}{self.packet_size}{self.mesh_group}{self.bandwidth}{self.socket_buffer}".encode('utf-8')).hexdigest()
 
     def __str__(self):
         if self.syntraf_instance_type == "LISTENER":
@@ -47,7 +50,10 @@ class st_obj_mesh:
             return {'UID_CLIENT': self.uid_client, 'UID_SERVER': self.uid_server, 'DESTINATION_ADDRESS': self.destination_address, 'PORT': self.port, 'BANDWIDTH': self.bandwidth, 'DSCP': self.dscp, 'PACKET_SIZE': self.packet_size, 'PACKET_PACING': self.packet_pacing, 'MESH_GROUP': self.mesh_group, 'BIDIR': self.bidir, 'INTERVAL': self.interval, **self._switches()}
 
     def _switches(self):
-        return {k: False for k, on in (('IPERF3', self.iperf3), ('ECHO', self.echo)) if on is False}
+        out = {k: False for k, on in (('IPERF3', self.iperf3), ('ECHO', self.echo)) if on is False}
+        if self.socket_buffer:
+            out['SOCKET_BUFFER'] = self.socket_buffer
+        return out
 
     def theindexname(self):
         if self.syntraf_instance_type == "LISTENER":

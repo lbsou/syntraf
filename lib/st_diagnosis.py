@@ -3,7 +3,7 @@
 Les contrôles que SYNTRAF sait déjà faire, enchaînés dans l'ordre où une cause en masque une autre (ORDER) : déclarée,
 en pause, en maintenance, session, version, horloge, groupes, flux attendus vers elle, écouteurs iperf3, ports
 occupés (journal de la sonde), adresse utilisée par chaque pair, accessibilité (dernier test), données reçues, lien
-(interface, Wi-Fi). Chaque contrôle : ok, info, warn, fail ou skip (sans objet, par exemple sonde déconnectée).
+(interface, Wi-Fi), pertes dans la pile locale du poste (lib/st_local_loss.py). Chaque contrôle : ok, info, warn, fail ou skip (sans objet, par exemple sonde déconnectée).
 Conclusion : le premier contrôle en échec (sinon le premier en alerte), sa cause et l'action qui la lève.
 
 W34650 (production, 2026-12-06) : une heure de lecture d'API pour trouver qu'elle répondait par sa deuxième interface ;
@@ -17,13 +17,14 @@ import time
 from lib import st_nat
 
 ORDER = ("declared", "paused", "maintenance", "session", "version", "clock", "groups", "flows", "listeners", "ports",
-         "addresses", "reach", "data", "link")
+         "addresses", "reach", "data", "link", "local")
 TITLES = {"declared": "Declared", "paused": "Pause", "maintenance": "Maintenance", "session": "Control channel",
           "version": "Version", "clock": "Clock", "groups": "Mesh groups", "flows": "Flows towards the probe",
           "listeners": "iperf3 listeners", "ports": "Ports", "addresses": "Address used by each peer",
-          "reach": "Reachability", "data": "Measurements received", "link": "Network interface"}
+          "reach": "Reachability", "data": "Measurements received", "link": "Network interface",
+          "local": "Local drops"}
 WEAK_SIGNAL_DBM = -70
-NEEDS_SESSION = ("version", "clock", "listeners", "data", "link")
+NEEDS_SESSION = ("version", "clock", "listeners", "data", "link", "local")
 
 
 def _ago(seconds):
@@ -188,6 +189,10 @@ def diagnose(f):
             put("link", "warn", f"Weak Wi-Fi signal: {'; '.join(parts)}", "Move the probe closer to the access point or connect it by cable")
         else:
             put("link", "ok", f"Uses {'; '.join(parts)}")
+    # pertes dans la pile locale du poste : carte, noyau, UDP, sockets des écouteurs (10 dernières minutes)
+    from lib import st_local_loss
+    put("local", *st_local_loss.assess(f.get("local_loss"), f.get("listener_peers") or {}, f.get("wanted_buffer"),
+                                       selftest=f.get("selftest"), bidir=set(f.get("bidir_listeners") or ())))
     # sans session, ces contrôles ne disent rien de l'instant
     if not connected:
         for cid in NEEDS_SESSION:
@@ -265,7 +270,18 @@ def gather(state, uid, now=None, logdir=None):
             "silent": _safe(lambda: st_flow_watch.silent_flows(state, now), []),
             "last_data": st_flow_watch.WATCH.last_seen_towards(uid),
             "link": (host or {}).get("link"),
+            "local_loss": (host or {}).get("local_loss"),
+            "listener_peers": listener_peers(generated, uid),
+            "bidir_listeners": _safe(lambda: sorted(__import__("lib.st_local_loss", fromlist=["x"]).bidir_ports(generated, uid)), []),
+            "wanted_buffer": _safe(lambda: __import__("lib.st_local_loss", fromlist=["x"]).wanted_buffer(generated, uid)),
+            "selftest": _safe(lambda: __import__("lib.st_host_selftest", fromlist=["x"]).window_load(uid, now)),
             "learned_interfaces": [a["address"] for a in st_addresses.LEARNED.interfaces(uid)]}
+
+
+def listener_peers(generated, uid):
+    """{port: pair qui émet vers cet écouteur} d'après la configuration générée de la sonde."""
+    from lib import st_local_loss
+    return st_local_loss.peers_by_port((generated or {}).get(uid))
 
 
 def port_problems(logdir, uid, now):

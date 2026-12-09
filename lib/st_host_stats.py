@@ -10,7 +10,7 @@ Bibliothèque standard uniquement.
 import math
 import time
 
-from lib import st_link
+from lib import st_link, st_local_loss
 
 MAX_AGE_S = 60  # au-delà, la valeur n'est plus celle du moment : ni publiée, ni affichée
 FIELDS = ("cpu_pct", "cpu_busiest_core_pct", "mem_used_pct", "nic_rx_bps", "nic_tx_bps", "nic_speed_mbps",
@@ -62,12 +62,15 @@ def from_payload(payload) -> dict:
             "nic_rx_bps": None if rx is None else int(rx), "nic_tx_bps": None if tx is None else int(tx),
             "nic_speed_mbps": speed, "nic_rx_pct": rx_pct, "nic_tx_pct": tx_pct,
             "nic": str(nic)[:64] if isinstance(nic, str) and nic else None,
-            "link": st_link.clean(p.get("link"))}  # interface vers chaque pair et Wi-Fi (lib/st_link.py)
+            "link": st_link.clean(p.get("link")),  # interface vers chaque pair et Wi-Fi (lib/st_link.py)
+            "local_loss": st_local_loss.clean(p.get("local_loss"))}  # pertes dans la pile locale du poste
 
 
 def record(obj_client, payload, now=None):
     """Retient la dernière charge reçue de cette sonde (heure du serveur : l'horloge de la sonde peut dériver)."""
-    obj_client.host_stats = dict(from_payload(payload), at=time.time() if now is None else now)
+    now = time.time() if now is None else now
+    obj_client.host_stats = dict(from_payload(payload), at=now)
+    st_local_loss.record(obj_client, obj_client.host_stats.get("local_loss"), now)
 
 
 def latest(obj_client, now=None, max_age=MAX_AGE_S):
@@ -83,4 +86,5 @@ def latest(obj_client, now=None, max_age=MAX_AGE_S):
     values = {k: stats.get(k) for k in FIELDS}
     if all(v is None for v in values.values()) and not stats.get("link"):
         return None
-    return dict(values, nic=stats.get("nic"), link=stats.get("link"), age_s=round(max(0.0, age), 1))
+    return dict(values, nic=stats.get("nic"), link=stats.get("link"), age_s=round(max(0.0, age), 1),
+                local_loss=st_local_loss.recent(obj_client, (time.time() if now is None else now)))

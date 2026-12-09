@@ -20,7 +20,7 @@ PYTHON = [HERE / "st_api_v1.py", HERE.parent / "st_mesh_group_ops.py", HERE.pare
           HERE.parent / "st_syslog.py", HERE / "st_auth.py", HERE.parent / "st_certs.py",
           HERE.parent / "st_tcp_tests.py", HERE.parent / "st_baseline.py", HERE.parent / "st_disabled_flows.py",
           HERE.parent / "st_diagnosis.py", HERE.parent / "st_targets.py", HERE.parent / "st_targets_server.py",
-          HERE.parent / "st_herald.py"]
+          HERE.parent / "st_herald.py", HERE.parent / "st_local_loss.py", HERE.parent / "st_host_selftest.py"]
 DICTIONARY = HERE / "static" / "i18n" / "fr.json"
 # Pages de l'ancienne interface, non servies par la navigation actuelle
 SKIP = set()

@@ -43,6 +43,8 @@ and a live map, and raises an alert as soon as a link behaves worse than usual.
 **Diagnose**
 - The **route between two sites, hop by hop**, as it was at the moment of a problem, and the comparison of two routes.
 - A **probe diagnosis** that explains in plain words why a site does not report.
+- **Losses inside the probe host itself** told apart from the network: drops of the network card, the kernel and
+  the UDP buffers of the measurement sockets, and a one-click **host self-test** (UDP over the probe's own loopback).
 - A **correlation** of the links that degrade together, pointing to a shared link or bottleneck.
 
 ## How it works

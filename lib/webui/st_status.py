@@ -3,7 +3,7 @@ import datetime as dt
 import ipaddress
 import json
 
-from lib import st_host_stats
+from lib import st_host_stats, st_local_loss
 from lib.st_global import DefaultValues
 
 # Threads du serveur dont la mort rend le service inutilisable (les flux iperf3 vivent chez les clients).
@@ -64,6 +64,7 @@ def clients(state):
             "connectors": len(gen.get("CONNECTORS") or {}),
             "declared": uid in declared,
             "host": st_host_stats.latest(obj),  # charge du poste : CPU, mémoire, carte réseau (None si inconnue)
+            "listener_peers": st_local_loss.peers_by_port(gen),  # port d'écoute -> pair (pertes par socket)
         })
     return rows
 
@@ -250,6 +251,17 @@ def metrics(state):
             ("syntraf_client_wifi_rx_rate_mbps", "rx_rate_mbps", "Wi-Fi receive link rate of the probe (Mbit/s)."),
             ("syntraf_client_wifi_tx_rate_mbps", "tx_rate_mbps", "Wi-Fi transmit link rate of the probe (Mbit/s).")):
         metric(name, help_text, "gauge", [(labels, w[field]) for labels, w in wifi if w.get(field) is not None])
+    # Pertes dans la pile locale du poste (lib/st_local_loss.py) : cumuls depuis le démarrage de la sonde
+    losses = [(c, c["host"]["local_loss"]["cumulated"]) for c in snap["clients"]
+              if c.get("host") and (c["host"].get("local_loss") or {}).get("cumulated")]
+    metric("syntraf_client_local_counter_total", "Local stack counters of the probe host since the probe started: "
+           "card (nic_*), kernel queue (softnet_*), UDP (udp_*), datagrams read and lost by iperf3 (app_*).",
+           "counter", [({"client": c["uid"], "counter": k}, v) for c, cum in losses
+                       for k, v in sorted(cum["totals"].items())])
+    metric("syntraf_client_socket_drops_total", "Datagrams dropped by the receive buffer of each iperf3 listener "
+           "socket of the probe (Linux), since the probe started; peer: the probe sending to it.", "counter",
+           [({"client": c["uid"], "port": port, "peer": (c.get("listener_peers") or {}).get(port, "")}, v)
+            for c, cum in losses for port, v in sorted(cum["ports"].items(), key=lambda x: int(x[0]))])
     metric("syntraf_mesh_groups", "Mesh groups by state.", "gauge",
            [({"state": s}, snap["mesh_groups_summary"][s]) for s in ("enabled", "disabled")])
     metric("syntraf_database_up", "1 if the database is reachable.", "gauge",

@@ -133,6 +133,10 @@ class system_stats(object):
         self._config = _config  # même objet que la configuration en service : connecteurs à jour (lib/st_link.py)
         self._updates = 0
         self.link, self._link_at = None, None
+        # pertes dans la pile locale du poste (lib/st_local_loss.py) : sonde seulement
+        from lib import st_local_loss
+        self._local_loss = st_local_loss.Collector() if 'CLIENT' in _config else None
+        self.local_loss = None
         if 'CLIENT' in _config:
             nic = choose_interface(_config['CLIENT'])
             if nic:
@@ -212,6 +216,10 @@ class system_stats(object):
             # Interface vers chaque pair et Wi-Fi (lib/st_link.py), toutes les 30 s
             self._update_link()
 
+            # Pertes dans la pile locale : carte, noyau, UDP, sockets des écouteurs (lib/st_local_loss.py)
+            if self._local_loss is not None:
+                self.local_loss = self._local_loss.collect(self._config, getattr(self, 'nic', None))
+
             self.timestamp = datetime.now()
 
             self._hasdata = True
@@ -224,9 +232,9 @@ class system_stats(object):
         if hasattr(self, 'nic'):
             return {"timestamp": self.timestamp, "nic": self.nic, "mem_pct_free": self.mem_pct_free, "if_pct_usage_rx": self.if_pct_usage_rx, "if_pct_usage_tx": self.if_pct_usage_tx, "cpu_pct_usage": self.cpu_pct_usage, "cpu_pct": getattr(self, "cpu_pct", None),
                     "nic_rx_bps": self.nic_rx_bps, "nic_tx_bps": self.nic_tx_bps, "nic_speed_mbps": self.nic_speed_mbps,
-                    "link": self.link}
+                    "link": self.link, "local_loss": self.local_loss}
         else:
-            return {"timestamp": self.timestamp, "mem_pct_free": self.mem_pct_free, "if_pct_usage_rx": "Network interface not found, see NETWORK_INTERFACE_NAME", "if_pct_usage_tx": "Network interface not found, see NETWORK_INTERFACE_NAME", "cpu_pct_usage": self.cpu_pct_usage, "cpu_pct": getattr(self, "cpu_pct", None), "link": self.link}
+            return {"timestamp": self.timestamp, "mem_pct_free": self.mem_pct_free, "if_pct_usage_rx": "Network interface not found, see NETWORK_INTERFACE_NAME", "if_pct_usage_tx": "Network interface not found, see NETWORK_INTERFACE_NAME", "cpu_pct_usage": self.cpu_pct_usage, "cpu_pct": getattr(self, "cpu_pct", None), "link": self.link, "local_loss": self.local_loss}
 
     hasdata = property(get_hasdata, set_hasdata)
 

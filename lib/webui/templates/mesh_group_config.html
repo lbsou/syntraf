@@ -142,6 +142,14 @@
                     <div class="invalid-feedback" data-feedback="INTERVAL"></div>
                 </div>
             </div>
+            <div class="row">
+                <div class="col-8 mb-3">
+                    <label for="mg_socket_buffer" class="form-label">Socket buffer <span class="text-white-50">(optional)</span></label>
+                    <input class="form-control" id="mg_socket_buffer" data-field="SOCKET_BUFFER" type="text" maxlength="12" placeholder="system default" aria-describedby="mg_socket_buffer_help">
+                    <div id="mg_socket_buffer_help" class="form-text">UDP buffer of iperf3 at both ends, e.g. 512K or 2M. Too small, the receiving host drops datagrams itself (see the probe diagnosis). On Linux, stay within 2 × net.core.rmem_max and 2 × net.core.wmem_max of every member, or iperf3 refuses to measure.</div>
+                    <div class="invalid-feedback" data-feedback="SOCKET_BUFFER"></div>
+                </div>
+            </div>
             <p class="small text-white-50 mb-0" id="mg_targets" hidden></p>
           </div>
         </div>
@@ -257,7 +265,8 @@ function report(result, okMessage) {
 
 // ---- Priorité du profil : les champs qu'il fixe sont grisés et montrent sa valeur
 let profileValues = {};
-const PROFILE_FIELDS = {BANDWIDTH: "mg_bandwidth", DSCP: "mg_dscp", PACKET_SIZE: "mg_packet_size", INTERVAL: "mg_interval"};
+const PROFILE_FIELDS = {BANDWIDTH: "mg_bandwidth", DSCP: "mg_dscp", PACKET_SIZE: "mg_packet_size", INTERVAL: "mg_interval",
+                        SOCKET_BUFFER: "mg_socket_buffer"};
 
 function applyProfileLock() {
     const uid = document.getElementById("mg_profile").value;
@@ -564,9 +573,11 @@ function openForm(group) {
         document.getElementById("mg_dscp").value = group.DSCP;
         document.getElementById("mg_packet_size").value = group.PACKET_SIZE;
         document.getElementById("mg_interval").value = group.INTERVAL;
+        document.getElementById("mg_socket_buffer").value = group.SOCKET_BUFFER || "";
     } else {
         document.getElementById("mg_dscp").value = 0;
         document.getElementById("mg_interval").value = 1;
+        document.getElementById("mg_socket_buffer").value = "";
     }
     syncAlertEmail();
     formModal.show();
@@ -606,6 +617,7 @@ form.addEventListener("submit", async e => {
         ALERT_EMAIL: alertEmailValue(),
         BANDWIDTH: v("mg_bandwidth") ? v("mg_bandwidth") + document.getElementById("mg_bandwidth_unit").value : "",
         DSCP: v("mg_dscp"), PACKET_SIZE: v("mg_packet_size"), INTERVAL: v("mg_interval"),
+        SOCKET_BUFFER: v("mg_socket_buffer"),
         IPERF3_PROFILE: document.getElementById("mg_profile").value,
         ...topologyBody(),
     };

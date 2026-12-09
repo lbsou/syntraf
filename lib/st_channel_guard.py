@@ -21,7 +21,7 @@ MAX_CONNECTIONS = 1000
 MAX_CONNECTIONS_PER_IP = 50
 # + chemins (st_paths) et tests d'accessibilité (st_reach, rangés à part, jamais dans la base), cibles externes
 CLIENT_MEASUREMENTS = frozenset({"SYNTRAF", "SYNTRAF_LATENCY", "SYNTRAF_TCP", "SYNTRAF_PATH", "SYNTRAF_REACH",
-                                 "SYNTRAF_PMTU", "SYNTRAF_TARGET"})
+                                 "SYNTRAF_PMTU", "SYNTRAF_TARGET", "SYNTRAF_HOST_SELFTEST"})
 CLEAN_MAX = 120
 
 

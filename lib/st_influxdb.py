@@ -221,6 +221,11 @@ def generate_json_covariance(pair_a, pair_b, mesh_group, timestamp, covar):
 def save_to_server(values, config, edge_type, edge_dict_key, packet_loss, packet_total, dict_data_to_send_to_server,
                    out_of_order=None):
     json_body = generate_json(values, config, edge_type, edge_dict_key, packet_loss, packet_total, out_of_order)
+    try:  # datagrammes lus et perdus par iperf3 : la part de UDP que SYNTRAF a lue (lib/st_local_loss.py)
+        from lib import st_local_loss
+        st_local_loss.APP.add(packet_total, packet_loss, values[0])  # values[0] : CLIENT, le pair qui émet
+    except Exception:  # noqa: BLE001 - un plus, jamais une mesure perdue
+        pass
 
     try:
         # La file du client reste bornée (DEFAULT_CLIENT_METRICS_QUEUE_SIZE), les plus anciennes mesures d'abord ;

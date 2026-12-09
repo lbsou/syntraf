@@ -1,0 +1,530 @@
+"""Pertes dans la pile locale du poste : ce que la sonde jette elle-même, avant ou après le réseau.
+
+Une perte mesurée entre deux sondes peut avoir lieu dans le poste qui reçoit (carte et pilote, file du noyau, tampon
+de la socket UDP d'iperf3 qui déborde quand iperf3 lit trop lentement) ou qui émet (file de sortie, tampon d'envoi).
+La sonde relève ces compteurs et les cumule depuis son démarrage (Meter) ; le serveur en garde 15 min par sonde et
+dit, au diagnostic, ce que le poste a jeté sur les 10 dernières minutes.
+
+- Linux : /proc/net/snmp (UDP : RcvbufErrors, SndbufErrors, InErrors), /proc/net/softnet_stat (file du noyau avant
+  UDP : dropped, time_squeeze), /proc/net/udp (pertes PAR SOCKET : celles des écouteurs iperf3, flux par flux, sans
+  le bruit des autres programmes), plafond des tampons (net.core.rmem_max, rmem_default).
+- Windows : GetUdpStatisticsEx2 / GetUdpStatisticsEx (iphlpapi, ctypes, rien de traduit) : InErrors, global à tout
+  le poste (pas de compteur par socket).
+- Les deux : la carte vers le serveur (psutil : dropin, errin, dropout, errout). Linux compte dans rx_dropped les
+  trames d'un protocole inconnu (LLDP, VLAN non configuré) : une information, pas une preuve.
+
+Transport : champ « local_loss » du message SAVE_STATS_METRIC (un serveur plus ancien l'ignore).
+Bibliothèque standard (psutil s'il est là).
+"""
+import collections
+import sys
+import threading
+
+COUNTERS = ("nic_rx_dropped", "nic_rx_errors", "nic_tx_dropped", "nic_tx_errors", "udp_rcvbuf_errors",
+            "udp_sndbuf_errors", "udp_in_errors", "udp_in_datagrams", "softnet_dropped", "softnet_squeezed",
+            "app_received", "app_lost")
+OS_NAMES = ("linux", "windows", "other")
+MAX_PORTS = 1024
+MAX_VALUE = 2 ** 63 - 1
+HISTORY_S = 900  # historique gardé par le serveur
+WINDOW_S = 600  # fenêtre du diagnostic
+HISTORY_MAX = 2000  # garde-fou : une sonde qui enverrait ses stats en rafale
+
+
+def os_name(platform=None):
+    p = platform or sys.platform
+    return "linux" if p.startswith("linux") else "windows" if p.startswith("win") else "other"
+
+
+# ---------------------------------------------------------------------------------------- lecture (sonde)
+
+def parse_snmp_udp(text):
+    """Compteurs UDP de /proc/net/snmp (la ligne « Udp: », pas « UdpLite: »)."""
+    lines = [line.split() for line in str(text or "").splitlines() if line.startswith("Udp:")]
+    if len(lines) < 2:
+        return {}
+    names, values = lines[0][1:], lines[1][1:]
+    try:
+        table = dict(zip(names, (int(v) for v in values)))
+    except ValueError:
+        return {}
+    out = {}
+    for key, name in (("udp_in_errors", "InErrors"), ("udp_rcvbuf_errors", "RcvbufErrors"),
+                      ("udp_sndbuf_errors", "SndbufErrors"), ("udp_in_datagrams", "InDatagrams")):
+        if name in table:
+            out[key] = table[name]
+    return out
+
+
+def parse_softnet(text):
+    """/proc/net/softnet_stat : une ligne par cœur, en hexadécimal ; 2e colonne = paquets jetés (file pleine),
+    3e = fois où le traitement a dû s'interrompre faute de temps (time_squeeze)."""
+    dropped = squeezed = 0
+    seen = False
+    for line in str(text or "").splitlines():
+        cols = line.split()
+        if len(cols) < 3:
+            continue
+        try:
+            d, s = int(cols[1], 16), int(cols[2], 16)
+        except ValueError:
+            continue
+        dropped, squeezed, seen = dropped + d, squeezed + s, True
+    return {"softnet_dropped": dropped, "softnet_squeezed": squeezed} if seen else {}
+
+
+def parse_proc_net_udp(text):
+    """{port local: pertes} de /proc/net/udp (dernière colonne « drops »), sommées sur les sockets d'un même port."""
+    out = {}
+    for line in str(text or "").splitlines()[1:]:
+        cols = line.split()
+        if len(cols) < 13:
+            continue
+        try:
+            port = int(cols[1].rsplit(":", 1)[1], 16)
+            drops = int(cols[-1])
+        except (IndexError, ValueError):
+            continue
+        out[port] = out.get(port, 0) + drops
+    return out
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="ascii", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _read_int(path):
+    try:
+        return int(_read_text(path).strip())
+    except ValueError:
+        return None
+
+
+def _nic_counters(nic):
+    if not nic:
+        return {}
+    try:
+        import psutil
+        c = psutil.net_io_counters(pernic=True).get(nic)
+    except Exception:  # noqa: BLE001 - psutil absent ou carte disparue
+        return {}
+    if c is None:
+        return {}
+    return {"nic_rx_dropped": c.dropin, "nic_rx_errors": c.errin, "nic_tx_dropped": c.dropout,
+            "nic_tx_errors": c.errout}
+
+
+def _windows_udp():
+    """InErrors et InDatagrams de UDP sur IPv4 (GetUdpStatisticsEx2, 64 bits, Windows 10 1709 et plus ; sinon
+    GetUdpStatisticsEx). Vérifié le 2026-12-08 sur Windows 11 : une socket dont le tampon déborde ne touche PAS
+    InErrors, mais InDatagrams compte le datagramme avant que la socket le jette (5 000 envoyés, 6 lus, InDatagrams
+    +5 330, InErrors +0). D'où la borne de bound() : pertes locales ≤ datagrammes livrés − datagrammes lus."""
+    import ctypes
+    from ctypes import wintypes
+    iphlpapi = ctypes.WinDLL("iphlpapi")
+    af_inet = 2
+
+    class MIB_UDPSTATS2(ctypes.Structure):  # noqa: N801 - nom de l'API
+        _fields_ = [("dw64InDatagrams", ctypes.c_uint64), ("dwNoPorts", wintypes.DWORD),
+                    ("dwInErrors", wintypes.DWORD), ("dw64OutDatagrams", ctypes.c_uint64),
+                    ("dwNumAddrs", wintypes.DWORD)]
+
+    class MIB_UDPSTATS(ctypes.Structure):  # noqa: N801
+        _fields_ = [("dwInDatagrams", wintypes.DWORD), ("dwNoPorts", wintypes.DWORD), ("dwInErrors", wintypes.DWORD),
+                    ("dwOutDatagrams", wintypes.DWORD), ("dwNumAddrs", wintypes.DWORD)]
+
+    for fname, struct in (("GetUdpStatisticsEx2", MIB_UDPSTATS2), ("GetUdpStatisticsEx", MIB_UDPSTATS)):
+        fn = getattr(iphlpapi, fname, None)
+        if fn is None:
+            continue
+        stats = struct()
+        if fn(ctypes.byref(stats), af_inet) == 0:
+            received = stats.dw64InDatagrams if struct is MIB_UDPSTATS2 else stats.dwInDatagrams
+            return {"udp_in_errors": int(stats.dwInErrors), "udp_in_datagrams": int(received)}
+    return {}
+
+
+class AppCounter:
+    """Datagrammes lus et perdus par les iperf3 de la sonde (intervalles du sens reçu, lib/st_influxdb.save_to_server),
+    cumulés depuis le démarrage : la part de UDP que SYNTRAF a vraiment lue."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.received = self.lost = 0
+        self.by_peer = {}  # {pair émetteur: datagrammes perdus} : relie les pertes d'un écouteur à son flux
+
+    def add(self, packet_total, packet_loss, peer=None):
+        try:
+            total, lost = int(float(packet_total)), max(0, int(float(packet_loss)))
+        except (TypeError, ValueError):
+            return
+        if total < 0 or lost > total:
+            return
+        with self._lock:
+            self.received += total - lost
+            self.lost += lost
+            if isinstance(peer, str) and peer and (peer in self.by_peer or len(self.by_peer) < MAX_PORTS):
+                self.by_peer[peer] = self.by_peer.get(peer, 0) + lost
+
+    def lost_by_peer(self):
+        with self._lock:
+            return dict(self.by_peer)
+
+    def snapshot(self):
+        with self._lock:
+            return {"app_received": self.received, "app_lost": self.lost}
+
+
+APP = AppCounter()
+
+
+def read_counters(nic, ports):
+    """(compteurs, {port: pertes} des ports demandés, plafonds des tampons) à l'instant ; un compteur illisible est
+    absent. Peut lever : Collector s'en charge."""
+    counters, socket_drops = dict(_nic_counters(nic)), {}
+    limits = {"rcvbuf_max": None, "rcvbuf_default": None, "sndbuf_max": None}
+    counters.update(APP.snapshot())
+    system = os_name()
+    if system == "linux":
+        counters.update(parse_snmp_udp(_read_text("/proc/net/snmp")))
+        counters.update(parse_softnet(_read_text("/proc/net/softnet_stat")))
+        if ports:
+            # écouteur sans -B : socket AF_INET6 double pile, listée seulement dans /proc/net/udp6
+            table = parse_proc_net_udp(_read_text("/proc/net/udp"))
+            for port, drops in parse_proc_net_udp(_read_text("/proc/net/udp6")).items():
+                table[port] = table.get(port, 0) + drops
+            socket_drops = {p: table[p] for p in ports if p in table}
+        # iperf3 vérifie SO_SNDBUF puis SO_RCVBUF : les deux plafonds comptent
+        limits = {"rcvbuf_max": _read_int("/proc/sys/net/core/rmem_max"),
+                  "rcvbuf_default": _read_int("/proc/sys/net/core/rmem_default"),
+                  "sndbuf_max": _read_int("/proc/sys/net/core/wmem_max")}
+    elif system == "windows":
+        try:
+            counters.update(_windows_udp())
+        except Exception:  # noqa: BLE001 - API absente : la carte reste
+            pass
+    return counters, socket_drops, limits
+
+
+def peers_by_port(generated_for_probe):
+    """{port: pair qui émet vers cet écouteur} d'après la configuration générée d'une sonde (côté serveur)."""
+    out = {}
+    for listener in list(((generated_for_probe or {}).get("LISTENERS") or {}).values()):
+        port, peer = (listener or {}).get("PORT"), (listener or {}).get("UID_CLIENT")
+        if port not in (None, "") and peer:
+            out[str(port)] = str(peer)
+    return out
+
+
+def wanted_buffer(generated, uid):
+    """Plus grand tampon UDP (SOCKET_BUFFER, octets) demandé par un flux auquel la sonde prend part, en émission ou
+    en réception (iperf3 l'applique aux deux bouts) ; None sans tampon réglé."""
+    from lib.st_conf_validation import socket_buffer_bytes
+    sizes = []
+    for source, cfg in (generated or {}).items():
+        for c in list(((cfg or {}).get("CONNECTORS") or {}).values()):
+            if source == uid or (c or {}).get("UID_SERVER") == uid:
+                size = socket_buffer_bytes((c or {}).get("SOCKET_BUFFER"))
+                if size:
+                    sizes.append(size)
+    return max(sizes) if sizes else None
+
+
+def listener_ports(config):
+    """Ports des écouteurs iperf3 de la sonde (configuration reçue du serveur)."""
+    ports = set()
+    for listener in list(((config or {}).get("LISTENERS") or {}).values()):
+        try:
+            port = int((listener or {}).get("PORT"))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 65535:
+            ports.add(port)
+    return ports
+
+
+class Meter:
+    """Cumule les augmentations des compteurs depuis la première lecture (la référence). Un compteur qui recule
+    (socket rouverte par un iperf3 relancé, compteur 32 bits qui reboucle) repart de sa nouvelle valeur."""
+
+    def __init__(self):
+        self._prev, self._port_prev = {}, {}
+        self.totals, self.ports = {}, {}
+        self._first = True  # première lecture : référence ; ensuite, une socket nouvelle compte tout
+
+    @staticmethod
+    def _step(prev, value):
+        return value - prev if value >= prev else value
+
+    def forget(self, prefix):
+        """Les compteurs prefix* repartent d'une nouvelle référence (autre carte : ses compteurs ne sont pas neufs)."""
+        for key in [k for k in self._prev if k.startswith(prefix)]:
+            del self._prev[key]
+
+    def update(self, counters, socket_drops):
+        for key, value in counters.items():
+            if key in self._prev:
+                self.totals[key] = self.totals.get(key, 0) + self._step(self._prev[key], value)
+            else:
+                self.totals.setdefault(key, 0)
+            self._prev[key] = value
+        for port in list(self.ports):
+            if port not in socket_drops:
+                self.ports.pop(port, None)
+                self._port_prev.pop(port, None)
+        for port, value in socket_drops.items():
+            if port in self._port_prev:
+                self.ports[port] = self.ports.get(port, 0) + self._step(self._port_prev[port], value)
+            else:  # socket née après la première lecture (iperf3 relancé) : ses pertes sont neuves
+                self.ports[port] = self.ports.get(port, 0) + (0 if self._first else value)
+            self._port_prev[port] = value
+        self._first = False
+
+
+class Collector:
+    """Côté sonde : une lecture à chaque envoi des stats du poste ; ne lève jamais."""
+
+    def __init__(self):
+        self.meter = Meter()
+        self.limits = {"rcvbuf_max": None, "rcvbuf_default": None, "sndbuf_max": None}
+        self._nic = None
+
+    def collect(self, config, nic=None):
+        try:
+            if nic != self._nic:
+                self.meter.forget("nic_")
+                self._nic = nic
+            counters, socket_drops, limits = read_counters(nic, listener_ports(config))
+            self.meter.update(counters, socket_drops)
+            self.limits = limits
+        except Exception:  # noqa: BLE001 - une indication, jamais une panne de la sonde
+            pass
+        return {"os": os_name(), "totals": dict(self.meter.totals),
+                "ports": {str(p): v for p, v in sorted(self.meter.ports.items())},
+                "peer_lost": APP.lost_by_peer(), **self.limits}
+
+
+# ----------------------------------------------------------------------------------------- côté serveur
+
+def _count(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return None
+    if value < 0 or value > MAX_VALUE:
+        return None
+    return int(value)
+
+
+def clean(raw):
+    """Ce que le serveur garde du champ local_loss d'une sonde (types et bornes vérifiés), ou None."""
+    if not isinstance(raw, dict):
+        return None
+    system = raw.get("os") if raw.get("os") in OS_NAMES else "other"
+    totals = raw.get("totals") if isinstance(raw.get("totals"), dict) else {}
+    ports = raw.get("ports") if isinstance(raw.get("ports"), dict) else {}
+    out_totals = {}
+    for key in COUNTERS:
+        if key in totals and _count(totals[key]) is not None:
+            out_totals[key] = _count(totals[key])
+    out_ports = {}
+    for port, value in ports.items():
+        if len(out_ports) >= MAX_PORTS:
+            break
+        try:
+            number = int(str(port))
+        except ValueError:
+            continue
+        if 1 <= number <= 65535 and _count(value) is not None:
+            out_ports[str(number)] = _count(value)
+    peer_lost = None  # absent : sonde qui ne les compte pas par pair (le verdict se rabat sur le total)
+    if isinstance(raw.get("peer_lost"), dict):
+        peer_lost = {}
+        for peer, value in raw["peer_lost"].items():
+            if len(peer_lost) >= MAX_PORTS:
+                break
+            if isinstance(peer, str) and 0 < len(peer) <= 64 and _count(value) is not None:
+                peer_lost[peer] = _count(value)
+    return {"os": system, "totals": out_totals, "ports": out_ports, "peer_lost": peer_lost,
+            "rcvbuf_max": _count(raw.get("rcvbuf_max")), "rcvbuf_default": _count(raw.get("rcvbuf_default")),
+            "sndbuf_max": _count(raw.get("sndbuf_max"))}
+
+
+_LOCK = threading.Lock()
+
+
+def record(obj_client, cleaned, now):
+    """Ajoute une lecture à l'historique de la sonde (15 min)."""
+    if not cleaned:
+        return
+    with _LOCK:
+        history = getattr(obj_client, "local_loss_history", None)
+        if not isinstance(history, collections.deque):
+            history = collections.deque(maxlen=HISTORY_MAX)
+            obj_client.local_loss_history = history
+        history.append((now, cleaned))
+        while history and history[0][0] < now - HISTORY_S:
+            history.popleft()
+
+
+def recent(obj_client, now, window_s=WINDOW_S):
+    """Augmentation de chaque compteur sur la fenêtre (lectures des window_s dernières secondes ; une baisse = sonde
+    redémarrée, sa nouvelle valeur compte), avec la durée réellement couverte (span_s) ; None sans historique."""
+    with _LOCK:
+        history = list(getattr(obj_client, "local_loss_history", None) or [])
+    samples = [(t, s) for t, s in history if t >= now - window_s]
+    if not samples:
+        return None
+    totals, ports, peers = {}, {}, {}
+    for (_, prev), (_, cur) in zip(samples, samples[1:]):
+        for name, previous, current, out in (("totals", prev["totals"], cur["totals"], totals),
+                                              ("ports", prev["ports"], cur["ports"], ports),
+                                              ("peer_lost", prev.get("peer_lost") or {}, cur.get("peer_lost") or {},
+                                               peers)):
+            for key, value in current.items():
+                if key in previous:
+                    out[key] = out.get(key, 0) + (value - previous[key] if value >= previous[key] else value)
+                elif name != "totals":  # socket ouverte, ou premier datagramme perdu d'un pair : tout est neuf
+                    out[key] = out.get(key, 0) + value
+    last = samples[-1][1]
+    for key in last["totals"]:
+        totals.setdefault(key, 0)
+    for key in last["ports"]:
+        ports.setdefault(key, 0)
+    return {"os": last["os"], "span_s": round(samples[-1][0] - samples[0][0]), "totals": totals,
+            "ports": {k: ports[k] for k in last["ports"]}, "rcvbuf_max": last.get("rcvbuf_max"),
+            "rcvbuf_default": last.get("rcvbuf_default"), "sndbuf_max": last.get("sndbuf_max"),
+            "peer_lost": peers if isinstance(last.get("peer_lost"), dict) else None, "cumulated": last}
+
+
+# ------------------------------------------------------------------------------------------------ verdict
+
+MIN_SPAN_S = 60
+# Flux bidirectionnel : le client derrière un NAT envoie un keepalive vers l'écouteur toutes les KEEPALIVE_INTERVAL_S ;
+# il tombe dans la socket émettrice du serveur iperf3, jamais lue. Marge : relances d'iperf3 (un envoi à chaque départ).
+KEEPALIVE_INTERVAL_S = 15  # = lib/st_nat.KEEPALIVE_INTERVAL_S
+KEEPALIVE_MARGIN = 5
+
+
+def selftest_disturbs(selftest):
+    """L'auto-test tourne, ou son trafic en boucle locale tombe dans la fenêtre du diagnostic : les compteurs UDP
+    globaux du poste (débordements, file du noyau, borne Windows) le comptent avec le reste, sans moyen de l'en
+    séparer ; ils sont mis de côté au lieu d'être corrigés."""
+    if not isinstance(selftest, dict):
+        return False
+    if selftest.get("running"):
+        return True
+    ago = selftest.get("ago_s")
+    return isinstance(ago, (int, float)) and not isinstance(ago, bool) and ago <= WINDOW_S
+
+
+def bidir_ports(generated, uid):
+    """Ports des écouteurs de la sonde qui servent un flux bidirectionnel (connecteur BIDIR d'un pair vers elle)."""
+    out = set()
+    for source, cfg in (generated or {}).items():
+        if source == uid:
+            continue
+        for c in list(((cfg or {}).get("CONNECTORS") or {}).values()):
+            if (c or {}).get("UID_SERVER") == uid and c.get("BIDIR") and c.get("PORT") not in (None, ""):
+                out.add(str(c["PORT"]))
+    return out
+
+
+def assess(r, peers_by_port, wanted_buffer=None, selftest=None, bidir=()):
+    """(statut, détail, action) du contrôle « Local drops » du diagnostic, d'après recent() ; peers_by_port :
+    {port: pair qui émet vers cet écouteur}. Chaque phrase est un gabarit entier (traduit d'un bloc par l'interface).
+
+    Linux : pertes par socket (preuve flux par flux), débordements des tampons UDP, file du noyau, erreurs de la carte,
+    pertes à l'envoi ; les rejets de la carte en réception ne sont qu'une information (protocoles inconnus comptés).
+    Une perte dans la socket d'un écouteur n'est une perte de mesure que si iperf3 a perdu autant sur le flux de ce
+    pair (peer_lost). bidir : écouteurs des flux bidirectionnels ; leur port reçoit aussi les keepalives NAT sur la
+    socket émettrice du serveur iperf3, jamais lue (elle déborde sans dommage) : seules leurs pertes au-delà des
+    keepalives possibles sur la durée couverte comptent. Les autres contrôles s'appliquent toujours.
+    Windows : aucun compteur ne voit le tampon d'une socket déborder ; borne : le poste a jeté au plus
+    (datagrammes livrés par UDP − datagrammes lus par iperf3), autres programmes compris. Si iperf3 a perdu plus que
+    cette borne, le surplus s'est perdu avant le poste.
+    wanted_buffer : plus grand tampon demandé par ses flux ; au-delà de ce que Linux accorde (2 × min(rmem_max,
+    wmem_max)), iperf3 refuse de mesurer (échec du flux, pas une perte).
+    selftest : lib/st_host_selftest.window_load ; voir selftest_disturbs()."""
+    if not r:
+        return "info", "Local drop counters: no recent statistics from the probe (older than this server, or the probe or the server just restarted)", None
+    caps = [r.get(k) for k in ("rcvbuf_max", "sndbuf_max") if r.get(k)]
+    granted = 2 * min(caps) if r.get("os") == "linux" and caps else None
+    if wanted_buffer and granted and wanted_buffer > granted:
+        return ("fail", f"Its flows ask for a {wanted_buffer}-byte UDP buffer, this host grants at most {granted}: iperf3 refuses to measure",
+                f"Raise net.core.rmem_max and net.core.wmem_max to at least {wanted_buffer} on the probe, or lower the Socket buffer of the mesh group")
+    span = int(r.get("span_s") or 0)
+    if span < MIN_SPAN_S:
+        return "info", f"Not enough history yet ({span} s)", None
+    aside = selftest_disturbs(selftest)
+    t = r.get("totals") or {}
+    mins = max(1, round(span / 60))
+    lost = t.get("app_lost", 0)
+    nic_err, nic_drop = t.get("nic_rx_errors", 0), t.get("nic_rx_dropped", 0)
+    tx = t.get("nic_tx_dropped", 0) + t.get("nic_tx_errors", 0) + (0 if aside else t.get("udp_sndbuf_errors", 0))
+    ports = r.get("ports") or {}
+    sock = sum(ports.values())
+    warns = []  # actions, de la plus probable à la moins probable
+    if r.get("os") == "windows":
+        if aside:
+            detail = f"Last {mins} min: the host self-test is running or ran in this window, its loopback traffic is counted with the rest: the UDP counters are set aside until it is {WINDOW_S // 60} minutes old. iperf3 lost {lost} datagrams. Card: {nic_err} receive errors, {nic_drop} discards. Send drops: {tx}"
+            bound = None
+        else:
+            if "udp_in_datagrams" in t and "app_received" in t:
+                bound = max(0, t["udp_in_datagrams"] - t["app_received"])
+            else:
+                bound = lost
+            # compteur UDP de tout le poste (autres programmes compris) : jamais plus que ce qu'iperf3 a perdu
+            detail = f"Last {mins} min: iperf3 lost {lost} datagrams, the host dropped at most {min(bound, lost)} of them. Card: {nic_err} receive errors, {nic_drop} discards. Send drops: {tx}"
+        if nic_err:
+            warns.append("Check the cable, the duplex setting and the card driver")
+        if tx:
+            warns.append("Relieve the probe (CPU, other traffic) or lower the bandwidth of its flows")
+        if warns:
+            return "warn", detail, warns[0]
+        if aside:
+            return "info", detail, None
+        if lost and bound >= lost:
+            return "info", detail, "Run the host self-test on this page to see whether the host keeps up"
+        return "ok", detail, None
+    by_peer = r.get("peer_lost")
+
+    keepalives = span // KEEPALIVE_INTERVAL_S + KEEPALIVE_MARGIN
+
+    def measured(port, n):  # pertes de la socket que iperf3 a aussi vues sur le flux de ce pair
+        if port in bidir:  # keepalives NAT sur la socket émettrice : seul le surplus peut être une perte de mesure
+            n = max(0, n - keepalives)
+        peer = peers_by_port.get(port)
+        if not isinstance(by_peer, dict) or peer is None:
+            return n if lost else 0  # sonde sans compte par pair, ou écouteur inconnu : le total décide
+        return min(n, by_peer.get(peer, 0))
+    sock_lost = sum(measured(p, n) for p, n in ports.items())
+    rcvbuf = 0 if aside else t.get("udp_rcvbuf_errors", 0)
+    softnet = 0 if aside else t.get("softnet_dropped", 0)
+    rest = max(0, rcvbuf - sock)  # hors des écouteurs : connecteurs BIDIR (port éphémère), autres programmes
+    peers = ", ".join(f"{peers_by_port.get(p, 'port ' + p)}: {n}" for p, n in sorted(ports.items()) if n)
+    if aside and sock:
+        detail = f"Last {mins} min: the host self-test is running or ran in this window, its loopback traffic is counted with the rest: the UDP buffer and kernel queue counters are set aside until it is {WINDOW_S // 60} minutes old. {sock} datagrams dropped in the measurement sockets (by peer: {peers}), {nic_err} card receive errors, {nic_drop} card discards, {tx} send drops. iperf3 lost {lost}"
+    elif aside:
+        detail = f"Last {mins} min: the host self-test is running or ran in this window, its loopback traffic is counted with the rest: the UDP buffer and kernel queue counters are set aside until it is {WINDOW_S // 60} minutes old. {sock} datagrams dropped in the measurement sockets, {nic_err} card receive errors, {nic_drop} card discards, {tx} send drops. iperf3 lost {lost}"
+    elif sock:
+        detail = f"Last {mins} min: {sock} datagrams dropped in the measurement sockets (by peer: {peers}), {rcvbuf} UDP buffer overflows, {softnet} kernel queue drops, {nic_err} card receive errors, {nic_drop} card discards, {tx} send drops. iperf3 lost {lost}"
+    else:
+        detail = f"Last {mins} min: {sock} datagrams dropped in the measurement sockets, {rcvbuf} UDP buffer overflows, {softnet} kernel queue drops, {nic_err} card receive errors, {nic_drop} card discards, {tx} send drops. iperf3 lost {lost}"
+    if sock_lost or (rest and lost):
+        rmax = r.get("rcvbuf_max")
+        warns.append(f"Give iperf3 a larger UDP buffer (Socket buffer of the mesh group, within net.core.rmem_max: {rmax} bytes) or relieve the probe's CPU"
+                     if rmax else "Give iperf3 a larger UDP buffer (Socket buffer of the mesh group) or relieve the probe's CPU")
+    if softnet:
+        warns.append("Relieve the probe's CPU or raise net.core.netdev_max_backlog")
+    if nic_err:
+        warns.append("Check the cable, the duplex setting and the card driver")
+    if tx:
+        warns.append("Relieve the probe (CPU, other traffic) or lower the bandwidth of its flows")
+    if warns:
+        return "warn", detail, warns[0]
+    if sock or rest or nic_drop or aside:
+        return "info", detail, None  # rien que iperf3 ait perdu : socket jamais lue, autre programme, rejet de carte
+    return "ok", detail, None

@@ -278,7 +278,39 @@ def host_panels(selector=""):
             panel("CPU : cœur le plus chargé", "syntraf_client_cpu_busiest_core_percent", "percent", HOST_PCT),
             panel("Mémoire utilisée", "syntraf_client_memory_used_percent", "percent", HOST_PCT),
             panel("Carte réseau : reçu", "syntraf_client_nic_rx_bits_per_second", "bps", {"min": 0}),
-            panel("Carte réseau : envoyé", "syntraf_client_nic_tx_bits_per_second", "bps", {"min": 0})]
+            panel("Carte réseau : envoyé", "syntraf_client_nic_tx_bits_per_second", "bps", {"min": 0}),
+            local_loss_panel(selector), socket_drops_panel(selector)]
+
+
+LOCAL_HELP = ("Pertes dans la pile locale du poste de la sonde, sur 5 min : ce que le poste a jeté lui-même, avant "
+              "ou après le réseau. nic_* : la carte (nic_rx_dropped compte aussi, sous Linux, les trames d'un "
+              "protocole inconnu) ; softnet_dropped : file du noyau pleine ; udp_rcvbuf_errors : tampon d'une socket "
+              "UDP plein (tous les programmes) ; udp_sndbuf_errors : à l'envoi. Windows ne compte pas le tampon "
+              "d'une socket qui déborde : voir le diagnostic de la sonde (borne) ou son auto-test.")
+SOCKET_HELP = ("Datagrammes jetés par le tampon de réception de chaque écouteur iperf3 de la sonde (Linux), sur 5 min, "
+               "par pair qui émet vers lui : une perte de cette courbe a eu lieu dans le poste, pas sur le réseau. "
+               "Remède : un tampon UDP plus grand (« Socket buffer » du mesh group) ou un CPU moins chargé.")
+
+
+def _client_filter(selector):
+    return f',client=~"{selector}"' if selector else ""
+
+
+def local_loss_panel(selector=""):
+    expr = ('sum by (client, counter) (increase(syntraf_client_local_counter_total{counter!~"app_received|'
+            f'udp_in_datagrams|softnet_squeezed"{_client_filter(selector)}}}[5m]))')
+    p = timeseries(0, "Pertes locales du poste", expr, "short", 0, 0, {"min": 0}, legend="{{client}} · {{counter}}")
+    p["description"] = LOCAL_HELP
+    return p
+
+
+def socket_drops_panel(selector=""):
+    sel = f'{{client=~"{selector}"}}' if selector else ""
+    expr = f"sum by (client, peer) (increase(syntraf_client_socket_drops_total{sel}[5m]))"
+    p = timeseries(0, "Pertes dans les sockets de mesure", expr, "short", 0, 0, {"min": 0},
+                   legend="{{client}} ← {{peer}}")
+    p["description"] = SOCKET_HELP
+    return p
 
 
 def series_dashboard():

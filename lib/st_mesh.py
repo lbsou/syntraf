@@ -667,6 +667,18 @@ def client_command_tcp_test(_config, received_data, dict_data_to_send_to_server)
         q, p, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE))
 
 
+def client_command_host_selftest(_config, received_data, dict_data_to_send_to_server):
+    """Auto-test du poste demandé depuis le diagnostic : iperf3 en boucle locale (lib/st_host_selftest.py)."""
+    from lib import st_host_selftest, st_outage
+    command = received_data.get('PAYLOAD') or {}
+    problem = st_host_selftest.command_problem(command)
+    if problem:
+        client_log.warning(f"HOST SELF-TEST REFUSED: {guard.clean(problem)}")
+        return
+    st_host_selftest.run_command(_config, command, dict_data_to_send_to_server, lambda q, p: st_outage.enqueue(
+        q, p, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE))
+
+
 def client_command_path_trace(_config, received_data, dict_data_to_send_to_server):
     """Trace du chemin vers une autre sonde, demandée par le serveur : vérifiée, puis lancée dans un fil à part."""
     from lib import st_paths, st_outage
@@ -812,7 +824,8 @@ def client_key_proof(_config):
 
 # Capacités annoncées au serveur : LIVE_CONFIG, configuration reçue en direct (NEWCONFIG) sans reconnexion ;
 # FLOW_SWITCHES, connecteur sans iperf3 (IPERF3 = false) ou sans echo (ECHO = false) — lib/st_disabled_flows.py
-CLIENT_CAPABILITIES = ("LIVE_CONFIG", "FLOW_SWITCHES", "TARGETS")  # TARGETS : cibles externes (st_targets)
+CLIENT_CAPABILITIES = ("LIVE_CONFIG", "FLOW_SWITCHES", "TARGETS",  # TARGETS : cibles externes (st_targets)
+                       "HOST_SELFTEST")  # auto-test du poste (st_host_selftest)
 
 
 def client_no_inbound_greeting(_config):
@@ -1336,6 +1349,9 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
                 elif received_data['COMMAND'] == "PATH_TRACE":
                     client_command_path_trace(_config, received_data, dict_data_to_send_to_server)
 
+                elif received_data['COMMAND'] == "HOST_SELFTEST":
+                    client_command_host_selftest(_config, received_data, dict_data_to_send_to_server)
+
                 elif received_data['COMMAND'] == "TARGETS":
                     client_command_targets(_config, received_data, dict_data_to_send_to_server)
 
@@ -1585,6 +1601,8 @@ def server_save_metric(obj_client, conn_db, received_data, address, sckt):
             st_quality.enrich(received_data['PAYLOAD'], _SERVER_CONFIG.get('config'))
             from lib import st_tcp_tests
             st_tcp_tests.record(received_data['PAYLOAD'])  # derniers résultats des tests TCP, pour l'interface
+            from lib import st_host_selftest
+            st_host_selftest.record(received_data['PAYLOAD'])  # auto-test du poste, pour le diagnostic
         except Exception as exc:  # noqa: BLE001 - un plus : n'empêche jamais l'écriture des mesures
             server_log.debug(f"MOS NOT COMPUTED: {type(exc).__name__}:{exc}")
         try:  # traces du chemin : rangées à part, seul un résumé numérique va dans la base
@@ -1981,6 +1999,13 @@ def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, s
         elif action['ACTION'] == "TCP_TEST":  # test TCP planifié (lib/st_tcp_tests.py)
             send({k: v for k, v in action.items() if k != "ACTION"}, "TCP_TEST")
             sent_an_action = True
+        elif action['ACTION'] == "HOST_SELFTEST":  # auto-test du poste (lib/st_host_selftest.py)
+            from lib import st_host_selftest
+            if st_host_selftest.still_wanted(client_uid, action.get("RUN_ID")):
+                send({k: v for k, v in action.items() if k != "ACTION"}, "HOST_SELFTEST")
+                sent_an_action = True
+            else:  # demande expirée : la sonde n'en saura rien, le serveur l'a déjà comptée comme sans réponse
+                server_log.info(f"HOST SELF-TEST OF {client_uid} DROPPED: REQUESTED MORE THAN {st_host_selftest.TIMEOUT_S} S AGO")
         elif action['ACTION'] == "NEWCONFIG":  # flux changés : la configuration du moment, sans reconnexion
             sent_an_action = generated is not None and _config is not None and                 send_config(generated, client_uid, sckt, _config)
         elif action['ACTION'] == "PATH_TRACE":  # trace du chemin vers une autre sonde (lib/st_paths.py)

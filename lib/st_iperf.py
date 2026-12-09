@@ -201,6 +201,7 @@ def iperf3_client(config, connector_key, connector_value, threads_n_processes):
         args.extend(["--connect-timeout=" + connect_timeout_ms(config)])
         args.extend(["--dscp", edge['DSCP']])
         args.extend(["--pacing-timer", str(edge['PACKET_PACING'])])
+        args.extend(socket_buffer_args(edge))  # tampon UDP réglé par le mesh group (-w, appliqué aux deux bouts)
         args.extend(["-p", str(edge['PORT'])])
         args.extend(output_args(config['GLOBAL']['IPERF3_BINARY_PATH']))
         args.extend([a for a in (bidir_arg, "--forceflush") if a])  # pas d'argument vide sans --bidir
@@ -265,6 +266,13 @@ def iperf3_client(config, connector_key, connector_value, threads_n_processes):
 
     except Exception as exc:
         iperf3_connectors_log.error(f"iperf_client:{type(exc).__name__}:{exc}", exc_info=True)
+
+
+def socket_buffer_args(edge):
+    """["-w", tampon] si le connecteur en a un valide (revérifié par la sonde : la valeur devient un argument)."""
+    from lib.st_conf_validation import validate_socket_buffer
+    value = (edge or {}).get('SOCKET_BUFFER')
+    return ["-w", value] if isinstance(value, str) and validate_socket_buffer(value) else []
 
 
 def listener_bind_args(bind_address, local_addresses):

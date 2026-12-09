@@ -2,7 +2,7 @@
 {% from "_macros.html" import page_header %}
 {% block title %}Probe diagnosis{% endblock %}
 {% block content %}
-{{ page_header("Probe diagnosis", "Why does this probe receive nothing? The checks SYNTRAF knows, in the order where one cause hides the next: declaration, pause, maintenance, control channel, clock, mesh groups, flows towards it, iperf3 listeners, ports, address used by each peer, reachability, measurements received, network interface. The first failed check is the cause; its action fixes it.") }}
+{{ page_header("Probe diagnosis", "Why does this probe receive nothing? The checks SYNTRAF knows, in the order where one cause hides the next: declaration, pause, maintenance, control channel, clock, mesh groups, flows towards it, iperf3 listeners, ports, address used by each peer, reachability, measurements received, network interface, drops on the probe host itself. The first failed check is the cause; its action fixes it.") }}
 
 <form id="dg_form" class="row g-2 align-items-end mb-3" novalidate>
     <div class="col-sm-5">
@@ -25,6 +25,21 @@
         <tbody id="dg_checks"></tbody>
     </table>
     <p class="small text-white-50" id="dg_when"></p>
+</section>
+
+<section id="hs_section" class="mt-4" hidden>
+    <h2 class="h5"><i class="fas fa-microchip me-1"></i>Host self-test</h2>
+    <p class="small text-white-50 mb-2">Does the probe host keep up, without the network? iperf3 sends UDP over the probe's own loopback at the rate it receives from its peers (× 1.5), first with the default UDP buffer, then with a larger one. Loss here owes nothing to the network. Both iperf3 run on the host: the test is harder than reality. About 30 seconds, during which it loads the probe: its own measurements may show it.</p>
+    <button type="button" class="btn btn-outline-primary btn-sm" id="hs_run"><i class="fas fa-play me-1"></i>Test the host</button>
+    <span class="small ms-2" id="hs_state" aria-live="polite"></span>
+    <div id="hs_result" class="mt-3" hidden>
+        <div id="hs_verdict" class="alert mb-2"></div>
+        <table class="table table-sm align-middle w-auto">
+            <thead><tr><th>UDP buffer</th><th>Loss</th><th>Received</th><th>CPU (sender / receiver)</th></tr></thead>
+            <tbody id="hs_rows"></tbody>
+        </table>
+        <p class="small text-white-50" id="hs_when"></p>
+    </div>
 </section>
 
 <script>
@@ -64,7 +79,46 @@ async function run() {
     }).join("");
     el("dg_when").textContent = `Diagnosed at ${st.time(new Date().toISOString())}.`;
     el("dg_result").hidden = false;
+    el("hs_section").hidden = false;
+    hsShow(uid);
 }
+
+// Auto-test du poste (lib/st_host_selftest.py) : demandé, puis suivi jusqu'au résultat
+let hsTimer = null;
+const HS_KIND = {ok: "alert-success", warn: "alert-warning", fail: "alert-danger"};
+const num = v => (v === undefined || v === null) ? "—" : String(v);
+async function hsShow(uid) {
+    clearTimeout(hsTimer);
+    const r = await st.api("GET", `/api/v1/clients/${encodeURIComponent(uid)}/host-selftest`);
+    if (!r.ok || uid !== el("dg_probe").value) return;
+    const s = r.data;
+    el("hs_run").disabled = !!s.pending;
+    el("hs_state").textContent = s.pending ? "Self-test running…" : (s.timed_out ? "No answer from the probe (older than this server, or disconnected)" : "");
+    if (s.pending) hsTimer = setTimeout(() => hsShow(uid), 3000);
+    const res = s.result;
+    el("hs_result").hidden = !res;
+    if (!res) return;
+    const v = res.verdict, f = res.fields;
+    el("hs_verdict").className = `alert mb-2 ${HS_KIND[v.status] || "alert-secondary"}`;
+    el("hs_verdict").innerHTML = `<div class="fw-bold">${st.esc(v.text)}</div>${v.action ? `<div class="mt-1"><i class="fas fa-arrow-right me-1"></i>${st.esc(v.action)}</div>` : ""}`;
+    const row = (label, sfx) => {
+        const g = k => num(f[k + sfx]);
+        if (f["FAILED" + sfx]) return `<tr><td>${label}</td><td colspan="3">Pass failed</td></tr>`;
+        return `<tr><td>${label}</td><td>${g("LOSS_PCT")} %</td><td>${g("BITRATE_MBPS")} Mb/s</td>
+            <td>${g("CPU_LOCAL")} % / ${g("CPU_REMOTE")} %</td></tr>`;
+    };
+    el("hs_rows").innerHTML = row(`Default (${num(f.RCVBUF_BYTES)} bytes)`, "") + row(`Larger (${num(f.BUFFER_BYTES)} bytes)`, "_BIG");
+    el("hs_when").textContent = `${num(f.RATE_MBPS)} Mb/s, ${num(f.LENGTH)}-byte datagrams, ${num(f.DURATION)} s per pass. Tested at ${st.time(res.time)}.`;
+}
+el("hs_run").addEventListener("click", async () => {
+    const uid = el("dg_probe").value;
+    if (!uid) return;
+    st.setBusy(el("hs_run"), true);
+    const r = await st.api("POST", `/api/v1/clients/${encodeURIComponent(uid)}/host-selftest`);
+    st.setBusy(el("hs_run"), false);
+    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    hsShow(uid);
+});
 
 el("dg_form").addEventListener("submit", e => { e.preventDefault(); run(); });
 el("dg_bundle_one").addEventListener("click", e => {

@@ -30,6 +30,9 @@
         <div class="col-md-6">{{ field("p_packet_size", "PACKET_SIZE", "Packet size (bytes)", type="number", attrs='min="16" max="65507"') }}</div>
         <div class="col-md-6">{{ field("p_interval", "INTERVAL", "Interval (s)", type="number", attrs='min="1" max="60"') }}</div>
     </div>
+    <div class="row">
+        <div class="col-md-6">{{ field("p_socket_buffer", "SOCKET_BUFFER", "Socket buffer", attrs='maxlength="12" placeholder="system default"', help="UDP buffer of iperf3 at both ends, e.g. 512K or 2M. On Linux, stay within 2 × net.core.rmem_max and 2 × net.core.wmem_max.") }}</div>
+    </div>
     <div class="mb-3">
         <label for="p_codec" class="form-label">Voice codec for the MOS <span class="text-white-50">(optional)</span></label>
         <select class="form-select" id="p_codec" data-field="CODEC" aria-describedby="p_codec_help">
@@ -66,6 +69,7 @@ const crud = st.crud({
         {field: "DSCP", title: "DSCP", formatter: v => st.esc(v || "—")},
         {field: "PACKET_SIZE", title: "Packet size", formatter: v => st.esc(v || "—")},
         {field: "INTERVAL", title: "Interval", formatter: v => st.esc(v || "—")},
+        {field: "SOCKET_BUFFER", title: "Socket buffer", formatter: v => st.esc(v || "—")},
         {field: "CODEC", title: "MOS codec", formatter: v => st.esc(v || "G711")},
         {field: "BASELINE_SENSITIVITY", title: "Alert sensitivity", formatter: v => st.esc(v || "—")},
         {field: "USED_BY", title: "Used by", formatter: v => (v || []).map(st.esc).join(", ") || '<span class="text-white-50">unused</span>'},
@@ -81,6 +85,7 @@ const crud = st.crud({
         el("p_dscp").value = row ? (row.DSCP || "") : "";
         el("p_packet_size").value = row ? (row.PACKET_SIZE || "") : "";
         el("p_interval").value = row ? (row.INTERVAL || "") : "";
+        el("p_socket_buffer").value = row ? (row.SOCKET_BUFFER || "") : "";
         el("p_codec").value = row ? (row.CODEC || "") : "";
         el("p_bl_k").value = row ? (row.BASELINE_SENSITIVITY || "") : "";
     },
@@ -88,6 +93,7 @@ const crud = st.crud({
         UID: el("p_uid").value.trim(), DESCRIPTION: el("p_description").value.trim(),
         BANDWIDTH: el("p_bandwidth").value.trim() ? el("p_bandwidth").value.trim() + el("p_bandwidth_unit").value : "",
         DSCP: el("p_dscp").value.trim(), PACKET_SIZE: el("p_packet_size").value.trim(), INTERVAL: el("p_interval").value.trim(),
+        SOCKET_BUFFER: el("p_socket_buffer").value.trim(),
         CODEC: el("p_codec").value, BASELINE_SENSITIVITY: el("p_bl_k").value.trim(),
     }),
 });

@@ -600,6 +600,17 @@ def client_diagnosis(uid):
     return jsonify(st_diagnosis.diagnose(st_diagnosis.gather(state, uid, logdir=logdir or None)))
 
 
+@st_api_v1.get("/clients/<uid>/host-selftest")
+def client_host_selftest(uid):
+    """Dernier auto-test du poste de la sonde (iperf3 en boucle locale) et celui en cours."""
+    return jsonify(ops.host_selftest_status(_state(), uid))
+
+
+@st_api_v1.post("/clients/<uid>/host-selftest")
+def request_client_host_selftest(uid):
+    return jsonify(ops.request_host_selftest(_state(), uid, _actor())), 202
+
+
 @st_api_v1.get("/diagnostic-bundle")
 def diagnostic_bundle():
     """Paquet de diagnostic (zip, secrets masqués) : client=<uid> pour une sonde, sinon toutes les sondes déclarées."""
@@ -1002,6 +1013,11 @@ OPENAPI = {
         "/api/v1/config/tokens/{name}/reveal": {"post": _op("Value of a token (audited)", params=("name",))},
         "/api/v1/clients/{uid}/diagnosis": {"get": _op("Why a probe receives nothing: checks in order, a cause and an action", params=("uid",))},
         "/api/v1/diagnostic-bundle": {"get": _op("Diagnostic bundle (zip, secrets masked); ?client=<uid> for one probe")},
+        "/api/v1/clients/{uid}/host-selftest": {
+            "get": _op("Last host self-test of a probe (UDP over its loopback, default then larger buffer) and the "
+                       "one running", params=("uid",)),
+            "post": _op("Run the host self-test of a connected probe: does the host keep up without the network?",
+                        params=("uid",))},
         "/api/v1/config/clients/{uid}/addresses": {
             "get": _op("Addresses of a probe (learned from its interfaces, seen by the server, added by hand) and the "
                        "address each peer uses to reach it, with the reason (forced, same_network, declared)"),

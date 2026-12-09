@@ -1608,6 +1608,116 @@
       "description": "Charge du poste de chaque sonde, mesurée en continu par la sonde et publiée sur /metrics par le serveur (collectée toutes les 15 s). CPU : moyenne des cœurs (sondes 0.45.42 et plus) ; le cœur le plus chargé révèle un processus qui en sature un seul. Carte réseau : tout le trafic du poste, pas seulement SYNTRAF."
     },
     {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Pertes locales du poste",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 74,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "sum by (client, counter) (increase(syntraf_client_local_counter_total{counter!~\"app_received|udp_in_datagrams|softnet_squeezed\",client=~\"$client|$server\"}[5m]))",
+          "legendFormat": "{{client}} · {{counter}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Pertes dans la pile locale du poste de la sonde, sur 5 min : ce que le poste a jeté lui-même, avant ou après le réseau. nic_* : la carte (nic_rx_dropped compte aussi, sous Linux, les trames d'un protocole inconnu) ; softnet_dropped : file du noyau pleine ; udp_rcvbuf_errors : tampon d'une socket UDP plein (tous les programmes) ; udp_sndbuf_errors : à l'envoi. Windows ne compte pas le tampon d'une socket qui déborde : voir le diagnostic de la sonde (borne) ou son auto-test."
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Pertes dans les sockets de mesure",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 83,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "sum by (client, peer) (increase(syntraf_client_socket_drops_total{client=~\"$client|$server\"}[5m]))",
+          "legendFormat": "{{client}} ← {{peer}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Datagrammes jetés par le tampon de réception de chaque écouteur iperf3 de la sonde (Linux), sur 5 min, par pair qui émet vers lui : une perte de cette courbe a eu lieu dans le poste, pas sur le réseau. Remède : un tampon UDP plus grand (« Socket buffer » du mesh group) ou un CPU moins chargé."
+    },
+    {
       "id": 204,
       "type": "row",
       "title": "Derniers tests TCP",
@@ -1615,13 +1725,13 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 83,
+        "y": 92,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 15,
+      "id": 17,
       "type": "table",
       "title": "Débit TCP · dernier test",
       "description": "Tests TCP planifiés (page Tests TCP de SYNTRAF), un point par test. Lu dans le sens des données : en ligne la sonde qui envoie, en colonne celle qui reçoit. Débit reçu, sans les premières secondes (-O). Matrices « dernier test » : le dernier test réussi de chaque sens, toutes tâches confondues (variable Test du tableau Tests TCP pour une seule tâche) ; si ce test n'a pas fourni de RTT, la case « RTT TCP » reste vide. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
@@ -1631,7 +1741,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 84,
+        "y": 93,
         "w": 12,
         "h": 10
       },
@@ -1784,7 +1894,7 @@
       }
     },
     {
-      "id": 16,
+      "id": 18,
       "type": "timeseries",
       "title": "Débit TCP",
       "datasource": {
@@ -1793,7 +1903,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 84,
+        "y": 93,
         "w": 12,
         "h": 9
       },

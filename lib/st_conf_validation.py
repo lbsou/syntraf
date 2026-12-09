@@ -339,6 +339,35 @@ def validate_packet_size(packet_size):
 #################################################################################
 ### VALIDATE THE DSCP (Differentiated Services Code Point)
 #################################################################################
+SOCKET_BUFFER_MIN, SOCKET_BUFFER_MAX = 4096, 16 * 1024 * 1024
+_SOCKET_BUFFER_RE = re.compile(r"(\d{1,9})([KkMm]?)")
+
+
+def socket_buffer_bytes(value):
+    """Octets d'un SOCKET_BUFFER (« 512K », « 2M », « 8192 » ; K et M valent 1024 et 1024², comme pour iperf3 -w),
+    ou None s'il est mal écrit."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)  # écrit à la main sans guillemets dans le fichier
+    if not isinstance(value, str):
+        return None
+    m = _SOCKET_BUFFER_RE.fullmatch(value)
+    if not m:
+        return None
+    return int(m.group(1)) * {"": 1, "K": 1024, "M": 1024 * 1024}[m.group(2).upper()]
+
+
+def validate_socket_buffer(value):
+    """Tampon UDP d'iperf3 (-w) d'un mesh group : de 4 Ko à 16 Mo."""
+    size = socket_buffer_bytes(value)
+    return size is not None and SOCKET_BUFFER_MIN <= size <= SOCKET_BUFFER_MAX
+
+
+def connector_socket_buffer(group):
+    """{SOCKET_BUFFER: valeur} pour les connecteurs du groupe, {} sans tampon réglé (connecteur inchangé)."""
+    value = (group or {}).get("SOCKET_BUFFER")
+    return {"SOCKET_BUFFER": value} if value and validate_socket_buffer(value) else {}
+
+
 def validate_dscp(dscp):
     if dscp.isdigit():
         if 0 <= int(dscp) <= 63:
@@ -1292,6 +1321,7 @@ def explode_profile(group, _config):
             if 'PACKET_SIZE' in iperf3_profile: group['PACKET_SIZE'] = iperf3_profile['PACKET_SIZE']
             if 'PACKET_PER_SECOND' in iperf3_profile: group['PACKET_PER_SECOND'] = iperf3_profile['PACKET_PER_SECOND']
             if 'INTERVAL' in iperf3_profile: group['INTERVAL'] = iperf3_profile['INTERVAL']
+            if 'SOCKET_BUFFER' in iperf3_profile: group['SOCKET_BUFFER'] = iperf3_profile['SOCKET_BUFFER']
             return
     # Avertir seulement si aucun profil ne correspond (avant : un avertissement par autre profil de la liste).
     log.warning(f"IPERF3_PROFILE '{group['IPERF3_PROFILE']}' NOT FOUND, UNABLE TO APPLY PROFILE TO GROUP '{group['UID']}'")
@@ -1374,6 +1404,14 @@ def validate_group(_config, group_type):
             group['DSCP'] = DefaultValues.DEFAULT_DSCP
             log.warning(
                 f"DSCP PARAMETER NOT FOUND FOR MESH GROUP '{group['UID']}': APPLYING DEFAULT OF {DefaultValues.DEFAULT_DSCP}")
+
+        # Tampon UDP d'iperf3 (-w), facultatif : mal écrit, il est retiré (défaut du système) plutôt que d'arrêter le flux
+        if isinstance(group.get('SOCKET_BUFFER'), int) and not isinstance(group['SOCKET_BUFFER'], bool):
+            group['SOCKET_BUFFER'] = str(group['SOCKET_BUFFER'])  # écrit sans guillemets : iperf3 reçoit du texte
+        if 'SOCKET_BUFFER' in group and not validate_socket_buffer(group['SOCKET_BUFFER']):
+            log.warning(f"SOCKET_BUFFER PARAMETER INVALID FOR MESH GROUP '{group['UID']}' ({group['SOCKET_BUFFER']!r}): "
+                        f"USING THE SYSTEM DEFAULT")
+            del group['SOCKET_BUFFER']
 
 
         # We need two of the next three parameter for the mesh_group to be valid
@@ -1660,7 +1698,8 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                                                          PACKET_SIZE=mesh_group['PACKET_SIZE'],
                                                          PACKET_PACING=mesh_group['PACKET_PACING'],
                                                          BIDIR=to_client2["BIDIR"], IPERF3=to_client2["IPERF3"],
-                                                         ECHO=to_client2["ECHO"])
+                                                         ECHO=to_client2["ECHO"],
+                                                         **connector_socket_buffer(mesh_group))
 
         # if this client can receive a connection, open a listener
         if listen_on_client2:
@@ -1688,7 +1727,8 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                                                           PACKET_SIZE=mesh_group['PACKET_SIZE'],
                                                           PACKET_PACING=mesh_group['PACKET_PACING'],
                                                           BIDIR=to_client["BIDIR"], IPERF3=to_client["IPERF3"],
-                                                          ECHO=to_client["ECHO"])
+                                                          ECHO=to_client["ECHO"],
+                                                          **connector_socket_buffer(mesh_group))
 
         # Creating array inside dictionary before appending the objects
         for uid in (client['UID'], client2['UID']):

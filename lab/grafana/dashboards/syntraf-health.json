@@ -1011,6 +1011,116 @@
       "description": "Charge du poste de chaque sonde, mesurée en continu par la sonde et publiée sur /metrics par le serveur (collectée toutes les 15 s). CPU : moyenne des cœurs (sondes 0.45.42 et plus) ; le cœur le plus chargé révèle un processus qui en sature un seul. Carte réseau : tout le trafic du poste, pas seulement SYNTRAF."
     },
     {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Pertes locales du poste",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 49,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "sum by (client, counter) (increase(syntraf_client_local_counter_total{counter!~\"app_received|udp_in_datagrams|softnet_squeezed\"}[5m]))",
+          "legendFormat": "{{client}} · {{counter}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Pertes dans la pile locale du poste de la sonde, sur 5 min : ce que le poste a jeté lui-même, avant ou après le réseau. nic_* : la carte (nic_rx_dropped compte aussi, sous Linux, les trames d'un protocole inconnu) ; softnet_dropped : file du noyau pleine ; udp_rcvbuf_errors : tampon d'une socket UDP plein (tous les programmes) ; udp_sndbuf_errors : à l'envoi. Windows ne compte pas le tampon d'une socket qui déborde : voir le diagnostic de la sonde (borne) ou son auto-test."
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Pertes dans les sockets de mesure",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "sum by (client, peer) (increase(syntraf_client_socket_drops_total[5m]))",
+          "legendFormat": "{{client}} ← {{peer}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Datagrammes jetés par le tampon de réception de chaque écouteur iperf3 de la sonde (Linux), sur 5 min, par pair qui émet vers lui : une perte de cette courbe a eu lieu dans le poste, pas sur le réseau. Remède : un tampon UDP plus grand (« Socket buffer » du mesh group) ou un CPU moins chargé."
+    },
+    {
       "id": 203,
       "type": "row",
       "title": "Serveur et bases",
@@ -1018,13 +1128,13 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 58,
+        "y": 67,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 12,
+      "id": 14,
       "type": "stat",
       "title": "Bases de données",
       "description": "Collecté toutes les 15 s sur /metrics du serveur (Server › Interface web : collecteurs autorisés). Les mêmes contrôles lèvent des alertes dans l'interface (groupe « SYNTRAF »).",
@@ -1034,7 +1144,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 59,
+        "y": 68,
         "w": 12,
         "h": 5
       },
@@ -1101,7 +1211,7 @@
       }
     },
     {
-      "id": 13,
+      "id": 15,
       "type": "stat",
       "title": "Fils du serveur",
       "description": "Collecté toutes les 15 s sur /metrics du serveur (Server › Interface web : collecteurs autorisés). Les mêmes contrôles lèvent des alertes dans l'interface (groupe « SYNTRAF »).",
@@ -1111,7 +1221,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 59,
+        "y": 68,
         "w": 12,
         "h": 5
       },
@@ -1178,7 +1288,7 @@
       }
     },
     {
-      "id": 14,
+      "id": 16,
       "type": "timeseries",
       "title": "Points en attente d'écriture",
       "datasource": {
@@ -1187,7 +1297,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 73,
         "w": 12,
         "h": 9
       },
@@ -1233,7 +1343,7 @@
       "description": "Collecté toutes les 15 s sur /metrics du serveur (Server › Interface web : collecteurs autorisés). Les mêmes contrôles lèvent des alertes dans l'interface (groupe « SYNTRAF »)."
     },
     {
-      "id": 15,
+      "id": 17,
       "type": "timeseries",
       "title": "File du serveur",
       "datasource": {
@@ -1242,7 +1352,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 64,
+        "y": 73,
         "w": 12,
         "h": 9
       },
