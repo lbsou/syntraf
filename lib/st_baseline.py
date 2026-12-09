@@ -562,7 +562,10 @@ def health_checks(snap, settings=None):
                     text = f"Clock of probe {uid} gains {per_day} per day ({drift} ppm): is time synchronization (NTP) running on it?"
                 else:
                     text = f"Clock of probe {uid} loses {per_day} per day ({drift} ppm): is time synchronization (NTP) running on it?"
-                check("probe_clock_drift", uid, abs(drift) > limits.clock_drift_max_ppm, text)
+                # la dérive ne compte qu'au-delà de la moitié du seuil d'écart : un poste Windows synchronisé se recale
+                # par à-coups (dérive mesurée +55 puis -15 ppm, écart 128 ms) et l'alerte battait (production)
+                check("probe_clock_drift", uid, abs(drift) > limits.clock_drift_max_ppm
+                      and abs(offset) > limits.clock_offset_max_ms / 2, text)
     # Flux attendus sans aucune mesure (lib/st_flow_watch.py) : sujet « groupe:émetteur>récepteur »
     for f in snap.get("silent_flows", []):
         group, sender, receiver = f["MESH_GROUP"], f["CLIENT"], f["SERVER"]

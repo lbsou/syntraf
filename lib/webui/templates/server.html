@@ -314,7 +314,7 @@
                 <div class="invalid-feedback" data-feedback="CLOCK_DRIFT_MAX_PPM"></div>
             </div>
         </div>
-        <div class="col-md-6 mb-3"><div class="form-text pt-md-4">Each probe's clock is compared to the server's continuously, over the control channel (like NTP). An alert opens when it is off, or drifts (15 ppm ≈ 1.3 s per day: no time synchronization), beyond these limits.</div></div>
+        <div class="col-md-6 mb-3"><div class="form-text pt-md-4">Each probe's clock is compared to the server's continuously, over the control channel (like NTP). An alert opens when it is off beyond the first limit, or drifts beyond the second (15 ppm ≈ 1.3 s per day: no time synchronization) while already off by more than half the first: a synchronized clock that corrects itself in steps does not alert.</div></div>
     </div>
     <div class="row">
         <div class="col-md-6 mb-3">

@@ -341,7 +341,6 @@
  "Each member": "Chaque membre",
  "Each node keeps at most “files kept” × “file size” of logs; files older than the retention in days are removed. Client logs are stored on this server under the log directory, in clients/<name>/.": "Chaque nœud garde au plus « fichiers conservés » × « taille d'un fichier » de journaux ; les fichiers plus vieux que la rétention en jours sont supprimés. Les journaux des clients sont stockés sur ce serveur, dans le répertoire des journaux, sous clients/<nom>/.",
  "Each probe answers round-trip measurements (TWAMP-Light) on this port: open it on the probes that are not behind a NAT or a firewall.": "Chaque sonde répond aux mesures aller-retour (TWAMP-Light) sur ce port : ouvrez-le sur les sondes qui ne sont pas derrière un NAT ou un pare-feu.",
- "Each probe's clock is compared to the server's continuously, over the control channel (like NTP). An alert opens when it is off, or drifts (15 ppm ≈ 1.3 s per day: no time synchronization), beyond these limits.": "L'horloge de chaque sonde est comparée en continu à celle du serveur, par le canal de contrôle (comme NTP). Une alerte s'ouvre quand elle s'écarte, ou dérive (15 ppm ≈ 1,3 s par jour : pas de synchronisation de l'heure), au-delà de ces limites.",
  "Each spoke": "Chaque spoke",
  "Edit": "Modifier",
  "Edit TCP test “{0}”": "Modifier le test TCP « {0} »",
@@ -1764,5 +1763,8 @@
  "Path traces are made now, not at the replayed time": "Les traces se font maintenant, pas à l'instant rejoué",
  "Path trace requested: {0}. The probe runs it within a few seconds.": "Trace du chemin demandée : {0}. La sonde la lance d'ici quelques secondes.",
  "Path trace refused for {0} → {1}: {2}": "Trace du chemin refusée pour {0} → {1} : {2}",
- "Path trace requested: {0}; refused for {1} → {2}: {3}": "Trace du chemin demandée : {0} ; refusée pour {1} → {2} : {3}"
+ "Path trace requested: {0}; refused for {1} → {2}: {3}": "Trace du chemin demandée : {0} ; refusée pour {1} → {2} : {3}",
+ "over the {0} ms tolerated": "au-delà des {0} ms tolérées",
+ "over the {0} ppm tolerated: is time synchronization (NTP) running on the probe?": "au-delà des {0} ppm tolérés : la synchronisation de l'heure (NTP) tourne-t-elle sur la sonde ?",
+ "Each probe's clock is compared to the server's continuously, over the control channel (like NTP). An alert opens when it is off beyond the first limit, or drifts beyond the second (15 ppm ≈ 1.3 s per day: no time synchronization) while already off by more than half the first: a synchronized clock that corrects itself in steps does not alert.": "L'horloge de chaque sonde est comparée en continu à celle du serveur, par le canal de contrôle (comme NTP). Une alerte s'ouvre quand elle s'écarte au-delà de la première limite, ou dérive au-delà de la seconde (15 ppm ≈ 1,3 s par jour : pas de synchronisation de l'heure) alors qu'elle s'écarte déjà de plus de la moitié de la première : une horloge synchronisée qui se recale par à-coups n'alerte pas."
 }

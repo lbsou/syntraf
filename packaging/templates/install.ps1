@@ -64,15 +64,76 @@ function Assert-PreservedDirectory([string]$PrefixDir) {
     }
 }
 
+# Icônes de la zone de notification (syntraf-tray.pyw, toutes les sessions) : fermées proprement (le fichier d'arrêt est
+# lu chaque seconde : l'icône se retire, sans icône fantôme), arrêtées si elles traînent ; même avec -NoService (elles
+# tiennent pythonw.exe du préfixe, que l'installation remplace)
+# Chemin sous $Prefix : comparaison littérale (un -like prendrait les crochets d'un préfixe pour un motif)
+function Test-UnderPrefix([string]$Path) {
+    if (-not $Path) { return $false }
+    try {
+        # « / » ou chemin relatif : les deux côtés normalisés (relatif = dossier courant de PowerShell)
+        $root = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)).TrimEnd('\') + '\'
+        $full = [IO.Path]::GetFullPath($Path)
+    } catch { return $false }
+    return $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+}
+function Stop-TrayIcons {
+    $stop = Join-Path $Prefix "syntraf-tray.stop"
+    # celui d'une installation interrompue fermerait les icônes à chaque ouverture de session
+    Remove-Item -LiteralPath $stop -Force -ErrorAction SilentlyContinue
+    $find = { Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*syntraf-tray.pyw*" -and (Test-UnderPrefix $_.ExecutablePath) } }
+    if (-not (& $find)) { return }
+    try {
+        # contenu propre à ce passage : l'icône n'obéit qu'à un fichier apparu ou changé pendant qu'elle tourne (un
+        # fichier resté d'une installation interrompue est sans effet). Renouvelé à chaque tour : une icône qui
+        # démarre au moment de la pose, et le prend pour référence, voit le suivant. L'icône relit le fichier chaque
+        # seconde : 8 s d'attente, prolongées à 8 s après l'apparition de chaque nouvelle icône (démarrage lent :
+        # ouverture de session, antivirus), 30 s au plus.
+        $clock, $until, $known = [Diagnostics.Stopwatch]::StartNew(), 8000, @{}
+        while ($clock.ElapsedMilliseconds -lt [Math]::Min($until, 30000)) {
+            $icons = @(& $find)
+            if (-not $icons) { break }
+            foreach ($icon in $icons) {
+                if (-not $known.ContainsKey($icon.ProcessId)) {
+                    $known[$icon.ProcessId] = $true
+                    $until = [Math]::Max($until, $clock.ElapsedMilliseconds + 8000)
+                }
+            }
+            try { [IO.File]::WriteAllText($stop, "$PID $([guid]::NewGuid())") } catch { }
+            Start-Sleep -Milliseconds 500
+        }
+    } finally {
+        Remove-Item -LiteralPath $stop -Force -ErrorAction SilentlyContinue
+    }
+    # celles qui restent, ou qui ont démarré après le dernier relevé : arrêtées (elles tiennent pythonw.exe du préfixe)
+    & $find | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+# Raccourci de l'icône dans un dossier Démarrage : retiré s'il lance l'icône de CETTE installation (ou d'une
+# installation disparue) ; celui d'une autre installation présente est laissé (elle a sa propre icône)
+function Remove-TrayShortcut([string]$Folder) {
+    $lnk = Join-Path $Folder "SYNTRAF probe tray.lnk"
+    if (-not (Test-Path -LiteralPath $lnk)) { return }
+    $script = ""
+    try {
+        $arguments = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).Arguments
+        if ($arguments -match '^\s*"([^"]+)"') { $script = $Matches[1] }
+    } catch { }
+    if (-not $script -or (Test-UnderPrefix $script) -or -not (Test-Path -LiteralPath $script)) {
+        Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Write-Host "SYNTRAF $role $version -> $Prefix"
 Assert-PreservedDirectory $Prefix
+Stop-TrayIcons
 if (-not $NoService) {
     if (-not $userMode) {
         foreach ($t in $tasks) {
             if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
         }
     }
-    Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$Prefix\*" } |
+    Get-CimInstance Win32_Process | Where-Object { Test-UnderPrefix $_.ExecutablePath } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 New-Item -ItemType Directory -Force $Prefix, $DataDir, $logDir, $dataSub | Out-Null
@@ -442,6 +503,36 @@ if ($userMode) {
     $shortcut.Save()
     New-Item -ItemType File -Force (Join-Path $Prefix "USER_MODE") | Out-Null
     Start-Process -FilePath $lnk
+}
+
+# Icône de la zone de notification (information seulement : état de la sonde, lu dans app\status.json, dossier des
+# données de la sonde supervisée) : à
+# l'ouverture de session de l'utilisateur (mode utilisateur) ou de tous les utilisateurs (service), par pythonw.exe
+if ($role -eq "probe" -and -not $NoService) {
+    Copy-Item "$here\payload\syntraf-tray.pyw" (Join-Path $Prefix "syntraf-tray.pyw") -Force
+    $startup = if ($userMode) { [Environment]::GetFolderPath("Startup") } else { [Environment]::GetFolderPath("CommonStartup") }
+    $trayLnk = Join-Path $startup "SYNTRAF probe tray.lnk"
+    # service : le raccourci d'une installation en mode utilisateur au même préfixe (ou disparue) est retiré ; celui
+    # d'une installation en mode utilisateur encore présente ailleurs reste (elle a sa propre icône)
+    if (-not $userMode) { Remove-TrayShortcut ([Environment]::GetFolderPath("Startup")) }
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($trayLnk)
+    $shortcut.TargetPath = Join-Path $Prefix "python\pythonw.exe"
+    $shortcut.Arguments = "`"$Prefix\syntraf-tray.pyw`" `"$Prefix\app\status.json`" `"$logDir`""
+    $shortcut.WorkingDirectory = $Prefix
+    $shortcut.Description = "SYNTRAF probe $version (notification area icon)"
+    $shortcut.Save()
+    # tout de suite, sans élévation : par l'Explorateur de la session, pas avec le jeton administrateur de
+    # l'installation ; seulement s'il y a un bureau (pas par SSH, WinRM ni un outil de déploiement en SYSTEM)
+    $session = (Get-Process -Id $PID).SessionId
+    if ($session -ne 0 -and (Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })) {
+        Start-Process -FilePath "explorer.exe" -ArgumentList "`"$trayLnk`""
+    }
+}
+if ($role -eq "probe" -and $NoService) {
+    # sans service ni lanceur, rien ne tourne à afficher : pas d'icône ; celle d'une installation précédente est retirée
+    foreach ($folder in [Environment]::GetFolderPath("Startup"), [Environment]::GetFolderPath("CommonStartup")) {
+        Remove-TrayShortcut $folder
+    }
 }
 
 if (-not $NoService -and -not $userMode) {

@@ -14,6 +14,12 @@ Windows       :  .\install.cmd -Server <adresse du serveur> -Token <jeton>      
 Le jeton est dans Server > Tokens de l'interface du serveur (ou affiché à l'installation du serveur). La sonde se
 présente au serveur, qui l'admet et lui envoie ses flux.
 
+Windows : une icône dans la zone de notification montre l'état de la sonde (vert : connectée et mesurant ;
+orange : connexion ou reconnexion, ou aucun flux ; rouge : déconnectée depuis plus de 2 min ou refusée par le
+serveur ; gris : la sonde ne tourne pas). Information seulement ; elle démarre à l'ouverture de session
+(raccourci « SYNTRAF probe tray » du dossier Démarrage). Windows 11 range une nouvelle icône parmi les icônes
+cachées (flèche ^) : la glisser dans la barre des tâches pour la garder visible.
+
 Sans droits admin (poste de travail Windows géré) :
     .\install.cmd -User -Server <adresse du serveur> -Token <jeton>             (terminal ordinaire)
 La sonde s'installe dans votre profil (%LOCALAPPDATA%\Programs\SYNTRAF\probe pour le code,

@@ -55,6 +55,14 @@ def launch_and_respawn_workers(config, cli_parameters, threads_n_processes, obj_
                                _dict_by_node_generated_config, _dict_by_group_of_generated_tuple_for_map,
                                dict_of_client_pending_acceptance, config_file_path, conn_db,
                                subprocess_iperf_dict=dict()):
+    # État lu par l'icône de la zone de notification (lib/st_probe_status.py) : en tête de passage (au réveil, l'icône
+    # lit vite un fichier frais) et à part (une panne de la gestion des flux ne l'empêche pas) ; jamais d'exception
+    if "CLIENT" in config:
+        try:
+            from lib import st_probe_status
+            st_probe_status.STATUS.write(config, threads_n_processes, len(dict_data_to_send_to_server or {}))
+        except Exception as exc:  # noqa: BLE001
+            log.debug(f"PROBE STATUS NOT WRITTEN: {type(exc).__name__}:{exc}")
     try:
         # STATS
         list = [thr for thr in threads_n_processes if getattr(thr, 'syntraf_instance_type') == "STATS"]

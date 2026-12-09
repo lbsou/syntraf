@@ -18,6 +18,7 @@ from lib.st_config_diff import edges_to_restart, reuse_keys
 from lib.st_iperf3_credentials import load_or_create
 from lib import st_db_write, st_enrollment, st_log_forward, st_log_store, st_nat, st_release, st_syslog, st_updater
 from lib import st_iperf3_bundle
+from lib import st_probe_status
 from lib import st_flow_watch
 import base64
 import itertools
@@ -242,10 +243,12 @@ def client_sck_init(_config):
             server_ip_addr = socket.gethostbyname(server_name)
         except socket.gaierror as e:
             client_log.warning(f"ERROR RESOLVING THE NAME OF THE SERVER '{server_name}' : {e.strerror or e}")
+            st_probe_status.STATUS.problem(f"server name not found: {server_name}")
             client_hold_confirmation(_config)
             sys.exit()
         if not validate_ipv4(server_ip_addr):
             client_log.warning(f"THE SERVER '{server_name}' RESOLVES TO '{server_ip_addr}', NOT AN IPV4 ADDRESS")
+            st_probe_status.STATUS.problem(f"server name {server_name} is not an IPv4 address")
             sys.exit()
 
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -283,6 +286,7 @@ def client_sck_init(_config):
     except (ConnectionRefusedError, ConnectionResetError) as exc:
         client_log.warning(
             f"ERROR CONNECTING TO {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']} : CONNECTION REFUSED")
+        st_probe_status.STATUS.problem(f"connection refused by {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']}")
         if not connected and client_network_failure(exc):
             client_hold_confirmation(_config)
         sys.exit()
@@ -291,11 +295,15 @@ def client_sck_init(_config):
         # Continuing used to hand back an unconnected socket that then waited for nothing.
         reason = "NETWORK UNREACHABLE" if exc.errno == 101 else f"{type(exc).__name__.upper()}: {exc}"
         client_log.warning(f"ERROR CONNECTING TO {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']} : {reason}")
+        where = f"{_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']}"
+        st_probe_status.STATUS.problem(f"server {where} unreachable: {exc.strerror or exc}" if not connected
+                                       else f"secure connection to {where} failed: {exc.strerror or exc}")
         if not connected and client_network_failure(exc):
             client_hold_confirmation(_config)
         sys.exit()
     except Exception as exc:
         client_log.error(f"client:{type(exc).__name__}:{exc}", exc_info=True)
+        st_probe_status.STATUS.problem(f"connection failed: {type(exc).__name__}: {exc}")
         sys.exit()
 
     if ssl_conn is None:
@@ -838,8 +846,11 @@ def client_send_auth(_config, client_utime, ssl_conn):
                 reason = received_data['PAYLOAD']
                 if reason == "PENDING APPROVAL":
                     client_log.warning("WAITING FOR AN ADMINISTRATOR TO APPROVE THIS CLIENT ON THE SERVER")
+                    st_probe_status.STATUS.set_state(
+                        "refused", problem="waiting for an administrator to approve this probe on the server")
                 else:
                     client_log.info(f"AUTHENTICATION FAILED, REASON GIVEN BY SERVER : {reason}")
+                    st_probe_status.STATUS.set_state("refused", problem=f"refused by the server: {reason}")
                 # Jeton propre refusé : la prochaine tentative se fera avec le jeton partagé de la config
                 _config['CLIENT']['_USE_SHARED_TOKEN'] = used_own_token and reason == "INVALID TOKEN"
                 return False
@@ -993,6 +1004,7 @@ def client_send_metrics(_config, ssl_conn, dict_data_to_send_to_server):
                     f"JUST RECEIVED THE FOLLOWING ANSWER FROM THE SERVER : {received_data['COMMAND']}:{received_data['PAYLOAD']}")
                 if received_data['PAYLOAD'] == "OK":
                     retry.update(delay=0.0, until=0.0)
+                    st_probe_status.STATUS.delivered()
                     client_log.debug((
                         f"SERVER CONFIRMED THAT {len(values_of_metrics_to_send_to_server)} METRIC(S) HAS BEEN WRITEN TO DATABASE"))
                     # removing metrics from local queue as the server has acknowledged having written them to disk
@@ -1258,14 +1270,19 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
                                                                   "syntraf_server_pin"))
     client_apply_uid_file(_config)
     _metrics_retry(_config).update(delay=0.0, until=0.0)  # nouvelle connexion : le serveur a peut-être été réparé
+    # État lu par l'icône de la zone de notification (lib/st_probe_status.py) : raison de la fin de session
+    session_open, ended = False, None
     try:
+        st_probe_status.STATUS.set_state("connecting")
         ssl_conn = client_sck_init(_config)
+        session_open = True
         client_utime = client_connect_utime(_config)
         successful_auth = client_send_auth(_config, client_utime, ssl_conn)
 
         if not successful_auth:
             ssl_conn.close()
             return
+        st_probe_status.STATUS.set_state("connected")
 
         client_receive_configuration(_config, ssl_conn, threads_n_processes, config_file_path, cli_parameters)
         client_confirm_release()
@@ -1347,11 +1364,14 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
                 # socket fermé ; la session se termine et le watchdog reconnecte.
                 client_log.warning(f"CONNECTION CLOSED BY THE SERVER {_config['CLIENT']['SERVER']}:"
                                    f"{_config['CLIENT']['SERVER_PORT']}: RECONNECTING")
+                ended = "connection closed by the server"
                 break
 
     except socket.timeout as exc:
         client_log.error(f"SOCKET TIMEOUT: {address}: CLOSING CONNECTION")
+        ended = "no answer from the server (timeout)"
     except OSError as exc:
+        ended = f"connection lost: {exc.strerror or exc}"
         if exc.errno == 32:  # BROKEN PIPE, THE OTHER END HAS GONE AWAY
             client_log.warning(f"BROKEN PIPE: {address}: CLOSING CONNECTION")
         # CONNECTION RESET BY PEER
@@ -1376,13 +1396,25 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
             client_log.error(f"UNHANDLED OSError (st_mesh:client): {address}: {type(exc).__name__}: {exc} (errno {exc.errno})")
     except json.JSONDecodeError as exc:
         client_log.error(f"JSON DECODING FAILED FOR STRING")
+        ended = "invalid message from the server"
     except ProtocolViolation as exc:
         client_log.error(f"INVALID MESSAGE FROM THE SERVER: {exc}")
+        ended = "invalid message from the server"
     except ConnectionResetError as exc:
         client_log.error(f"CONNECTION TO {_config['CLIENT']['SERVER']}:{_config['CLIENT']['SERVER_PORT']} LOST")
+        ended = "connection lost"
     except Exception as exc:
         client_log.error(f"client:{type(exc).__name__}:{exc}", exc_info=True)
+        ended = f"session error: {type(exc).__name__}: {exc}"
     finally:
+        try:
+            # une session refusée garde la raison du refus (pas « no answer… » d'une fin de session ensuite)
+            if session_open and ended is not None and st_probe_status.STATUS.snapshot()["state"] != "refused":
+                st_probe_status.STATUS.problem(ended)
+            # échec de la connexion elle-même (réseau) : il remplace un refus affiché ; fin d'une session refusée : non
+            st_probe_status.STATUS.set_state("disconnected", failed=not session_open)
+        except Exception:  # noqa: BLE001 - l'état de l'icône ne doit jamais gêner la reconnexion
+            pass
         try:
             ssl_conn.close()
         except Exception as e:

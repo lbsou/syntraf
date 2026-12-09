@@ -84,9 +84,20 @@ def test_health_flags_a_probe_whose_clock_is_off_or_drifting():
     c = checks(snap(offset=-1800.0, drift=0.1))
     assert c["probe_clock_offset"]["anomalous"] and "1.8 s" in c["probe_clock_offset"]["explanation"]
     assert not c["probe_clock_drift"]["anomalous"]
-    c = checks(snap(offset=3.0, drift=42.0))
+    c = checks(snap(offset=600.0, drift=42.0))
     assert not c["probe_clock_offset"]["anomalous"] and c["probe_clock_drift"]["anomalous"]
     assert "3.6 s per day" in c["probe_clock_drift"]["explanation"] and "NTP" in c["probe_clock_drift"]["explanation"]
+
+
+def test_a_drift_counts_only_once_the_offset_passes_half_the_limit():
+    """Production, 2026-12-08 : poste Windows synchronisé (écart 128 ms), dérive mesurée +55, -15, +20, +27, +34 ppm
+    au fil des recalages du service de temps ; l'alerte s'ouvrait et se fermait 8 fois par jour. Une horloge vraiment
+    libre dépasse vite la moitié du seuil d'écart : la dérive ne compte qu'au-delà (décision de l'utilisateur)."""
+    assert not checks(snap(offset=128.2, drift=51.08))["probe_clock_drift"]["anomalous"]
+    assert not checks(snap(offset=-500.0, drift=-51.0))["probe_clock_drift"]["anomalous"]
+    assert checks(snap(offset=-500.1, drift=-51.0))["probe_clock_drift"]["anomalous"]
+    s = bl.Settings.from_config({"GLOBAL": {"CLOCK_OFFSET_MAX_MS": "50", "CLOCK_DRIFT_MAX_PPM": "5"}})
+    assert not checks(snap(offset=20.0, drift=6.0), s)["probe_clock_drift"]["anomalous"]
 
 
 def test_no_clock_check_without_a_measure_or_for_a_disconnected_probe():

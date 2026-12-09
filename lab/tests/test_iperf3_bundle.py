@@ -224,3 +224,38 @@ def test_the_binaries_of_every_release_are_listed(tmp_path, good_version):
     p2 = b.install(str(archive), install / "releases" / "r2", sha, V)
     assert sorted(b.release_binaries(install)) == sorted([p1, p2])
     assert b.release_binaries(tmp_path / "nothing") == []
+
+
+def test_install_waits_for_a_file_held_open_by_the_antivirus(tmp_path, good_version, monkeypatch):
+    """Windows : le dossier fraîchement extrait reste ouvert un instant (antivirus qui analyse le binaire neuf) et le
+    renommage est refusé (WinError 5, vu dans la suite). L'installation réessaie au lieu d'abandonner le bundle."""
+    archive = tmp_path / "a.tar.gz"
+    sha, _ = make_bundle(archive)
+    real, refusals = os.replace, []
+
+    def replace(src, dst):
+        if len(refusals) < 2 and ".tmp-" in str(src):
+            refusals.append(src)
+            raise PermissionError(5, "Accès refusé", str(src))
+        return real(src, dst)
+    monkeypatch.setattr(b.os, "replace", replace)
+    monkeypatch.setattr(b.time, "sleep", lambda s: None)
+    path = b.install(str(archive), tmp_path / "rel", sha, V)
+    assert len(refusals) == 2 and os.path.exists(path)
+    assert b.current(tmp_path / "rel")["binary"] == path
+
+
+def test_install_gives_up_with_a_bundle_error_when_the_file_stays_open(tmp_path, good_version, monkeypatch):
+    archive = tmp_path / "a.tar.gz"
+    sha, _ = make_bundle(archive)
+    real = os.replace
+
+    def replace(src, dst):
+        if ".tmp-" in str(src):
+            raise PermissionError(5, "Accès refusé", str(src))
+        return real(src, dst)
+    monkeypatch.setattr(b.os, "replace", replace)
+    monkeypatch.setattr(b.time, "sleep", lambda s: None)
+    with pytest.raises(b.BundleError, match="antivirus"):
+        b.install(str(archive), tmp_path / "rel", sha, V)
+    assert b.current(tmp_path / "rel") is None

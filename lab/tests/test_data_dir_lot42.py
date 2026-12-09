@@ -88,8 +88,9 @@ def test_data_dir_alone_does_not_move_the_installation(tmp_path):
 # ================================================================================ 2. chaque usage a son dossier
 
 DATA_TOKENS = ('"crypto"', "paths.json", "reachability.json", "client_releases.json", "'.env'", "syntraf.pid", '"proc"',
-               "AlertHistory(", "targets.json")  # alerts_history.jsonl et alerts_open.json (lib/st_alert_history.py) ;
-# targets.json : derniers résultats des cibles externes (lib/st_targets_server.py)
+               "AlertHistory(", "targets.json", "status.json")  # alerts_history.jsonl et alerts_open.json
+# (lib/st_alert_history.py) ; targets.json : derniers résultats des cibles externes (lib/st_targets_server.py) ;
+# status.json : état de la sonde lu par l'icône de la zone de notification (lib/st_probe_status.py)
 
 
 def test_every_use_of_the_data_directory_is_a_data_use():

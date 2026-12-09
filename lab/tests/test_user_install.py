@@ -88,7 +88,7 @@ def test_uninstall_ps1_user_mode():
     assert re.search(r"param\([^)]*\[switch\]\$User", s, re.S)
     assert "USER_MODE" in s and "SYNTRAF probe.lnk" in s
     assert "if (-not $userMode)" in s  # tâches planifiées seulement hors mode utilisateur
-    assert '$_.ExecutablePath -like "$Prefix\\*"' in s
+    assert 'Where-Object { Test-UnderPrefix $_.ExecutablePath }' in s
 
 
 def test_windows_probe_zip_ships_the_user_launcher():

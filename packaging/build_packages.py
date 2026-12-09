@@ -592,6 +592,8 @@ def build(target, role, version):
         a.add_file("uninstall.cmd", templates / "uninstall.cmd")
         if role == "probe":  # installation sans droits admin (install.ps1 -User) : lancé par pythonw.exe
             a.add_file("payload/syntraf-user.pyw", templates / "syntraf-user.pyw")
+            # icône de la zone de notification (information seulement), lancée à l'ouverture de session
+            a.add_file("payload/syntraf-tray.pyw", templates / "syntraf-tray.pyw")
     else:
         a.add_file("install.sh", templates / "install.sh", 0o755)
         a.add_file("uninstall.sh", templates / "uninstall.sh", 0o755)

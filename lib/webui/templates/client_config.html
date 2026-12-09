@@ -305,7 +305,7 @@ function reachAdvice(rec, behind) {
 function renderReach(rec, behind) {
     if (!rec) return '<span class="text-white-50">Never tested.</span>';
     if (rec.status === "failed") return `<span class="text-warning">Test failed: ${st.esc(rec.error || "")}</span>`;
-    const testers = (rec.testers || []).map(t => t === "@server" ? (st.t ? st.t("the server") : "the server") : t).map(st.esc).join(", ");
+    const testers = (rec.testers || []).map(t => t === "@server" ? (window.st_i18n ? st_i18n.t("the server") : "the server") : t).map(st.esc).join(", ");
     const when = rec.at ? st.time(new Date(rec.at * 1000).toISOString()) : "";
     const head = `<div class="text-white-50">Tested ${st.esc(when)} from ${testers || "–"}</div>`;
     const rows = Object.entries(rec.services || {}).map(([k, v]) => {

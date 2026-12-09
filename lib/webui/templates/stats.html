@@ -217,6 +217,56 @@ function confirmation() {
 
 }
 
+// Seuils des alertes d'horloge (CLOCK_OFFSET_MAX_MS, CLOCK_DRIFT_MAX_PPM ; lib/st_baseline.py) : la page avait 1000 ms
+// et 15 ppm en dur, et ne disait pas lequel était dépassé
+const CLOCK_LIMITS = {{ clock_limits|tojson }};
+
+// Horloge d'une sonde : écart au serveur mesuré en continu (lib/st_clock.py), sinon l'écart vu à la connexion (ancienne
+// sonde). Un morceau de bulle par information, traduit à part ; rouge, comme l'alerte, strictement au-delà d'un seuil.
+function clockView(data, limits) {
+    const off = data.clock_offset_ms, drift = data.clock_drift_ppm, known = v => v !== null && v !== undefined;
+    if (!known(off)) return {parts: [`${Math.round(data.clock_skew_in_seconds)} seconds`],
+                             cls: data.clock_skew_in_seconds == -1 ? "text-muted" : "text-success"};
+    const a = Math.abs(off), gap = a < 1000 ? Math.round(a) + " ms" : (a / 1000).toFixed(1) + " s";
+    const parts = [off > 0 ? `Behind the server by ${gap}` : `Ahead of the server by ${gap}`];
+    let cls = "text-success";
+    if (a > limits.offset_ms) { parts.push(`over the ${limits.offset_ms} ms tolerated`); cls = "text-danger"; }
+    if (known(drift)) parts.push(`drift ${drift} ppm`);
+    // horloge SYNTRAF de la sonde (latence aller simple) : sa marge, ou « non synchronisée »
+    if (data.syntraf_clock_synced === true) parts.push(`SYNTRAF clock ±${data.syntraf_clock_bound_ms} ms`);
+    else if (data.syntraf_clock_synced === false) parts.push("SYNTRAF clock not synchronized");
+    // la question en dernier : elle se lit comme la conclusion de la bulle
+    // comme l'alerte : la dérive ne compte qu'au-delà de la moitié du seuil d'écart (recalages d'un poste synchronisé)
+    if (known(drift) && Math.abs(drift) > limits.drift_ppm && a > limits.offset_ms / 2) {
+        parts.push(`over the ${limits.drift_ppm} ppm tolerated: is time synchronization (NTP) running on the probe?`);
+        cls = "text-danger";
+    }
+    return {parts, cls};
+}
+
+// Traduction : st_i18n.t (static/js/st_i18n.js) ; st, celui de st_app.js, n'a pas de t
+function clockTitle(parts) {
+    const t = window.st_i18n ? st_i18n.t : (p => p);
+    return parts.map(p => t(p)).join(", ");
+}
+
+// Icône et bulle de l'horloge : réécrites seulement quand elles changent, et la bulle jamais sous la souris. La page
+// se rafraîchit chaque seconde : l'icône recréée sous la souris faisait disparaître puis revenir la bulle (clignotement).
+function setClock(clock, title, cls) {
+    if (!clock.querySelector("i.fa-clock")) clock.innerHTML = '<i class="fa fa-clock" aria-hidden="true"></i>';
+    if (clock.title !== title && !clock.matches(":hover")) clock.title = title;
+    if (clock.className !== cls) clock.className = cls;
+}
+
+// Bulle Bootstrap de l'état : créée une fois ; ensuite, seul son texte change, et seulement s'il change
+function statusTip(el, text) {
+    if (el.dataset.tip === text) return;
+    el.dataset.tip = text;
+    const tip = bootstrap.Tooltip.getInstance(el);
+    if (tip) tip.setContent({".tooltip-inner": text});
+    else new bootstrap.Tooltip(el, {title: text});
+}
+
 async function update_system_stats() {
 
     const fd = new FormData();
@@ -248,8 +298,7 @@ async function update_system_stats() {
                 pause.dataset.paused = data['paused'] ? "1" : "0";
                 pause.textContent = data['paused'] ? "Resume" : "Pause";  // traduit par st_i18n (DOM)
             }
-           // document.getElementById(client_uid + '_status').title = data['status_explanation'];
-            $("#" + client_uid + "_status").attr("title", data['status_explanation']).tooltip();
+            statusTip(document.getElementById(client_uid + '_status'), data['status_explanation'] || "");
 
             if (data['status'] == "DISCONNECTED"){
                 document.getElementById(client_uid + '_status').className = "text-warning text-muted";
@@ -262,30 +311,13 @@ async function update_system_stats() {
                 document.getElementById(client_uid + '_status').className = data['paused'] ? "text-info" : "text-success";
                 document.getElementById(client_uid + '_status_since').className = "";
                 document.getElementById(client_uid + '_syntraf_version').className = "";
-                document.getElementById(client_uid + '_clock_skew').className = "";
                 document.getElementById(client_uid + '_ip_address').className = "";
 
                 // Horloge : écart au serveur mesuré en continu (lib/st_clock.py) ; sinon, l'écart vu à la connexion
                 const clock = document.getElementById(client_uid + '_clock_skew');
-                const off = data['clock_offset_ms'], drift = data['clock_drift_ppm'];
-                const offMs = off !== null && off !== undefined ? off : data['clock_skew_in_seconds'] * 1000;
-                const gap = Math.abs(offMs) < 1000 ? Math.round(Math.abs(offMs)) + " ms" : (Math.abs(offMs) / 1000).toFixed(1) + " s";
-                clock.title = (off === null || off === undefined ? `${Math.round(data['clock_skew_in_seconds'])} seconds`
-                    : offMs > 0 ? `Behind the server by ${gap}` : `Ahead of the server by ${gap}`) +
-                    (drift !== null && drift !== undefined ? `, drift ${drift} ppm` : "") +
-                    // horloge SYNTRAF de la sonde (latence aller simple) : sa marge, ou « non synchronisée »
-                    (data['syntraf_clock_synced'] === true ? `, SYNTRAF clock ±${data['syntraf_clock_bound_ms']} ms`
-                        : data['syntraf_clock_synced'] === false ? `, SYNTRAF clock not synchronized` : "");
-                clock.innerHTML = '<i class="fa fa-clock" aria-hidden="true"></i>';
-                if (Math.abs(offMs) >= 1000 || (drift !== null && drift !== undefined && Math.abs(drift) > 15)){
-                    clock.className = "text-danger";
-                }
-                else if (data['clock_skew_in_seconds'] == -1 && (off === null || off === undefined)){
-                    document.getElementById(client_uid + '_clock_skew').className = "text-muted";
-                }
-                else{
-                    document.getElementById(client_uid + '_clock_skew').className = "text-success";
-                }
+                const view = clockView(data, CLOCK_LIMITS);
+                const title = clockTitle(view.parts), cls = view.cls;
+                setClock(clock, title, cls);
 
             }
             else{

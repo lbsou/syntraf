@@ -31,6 +31,70 @@ function Assert-PreservedDirectory([string]$PrefixDir) {
 }
 
 if (-not $Purge) { Assert-PreservedDirectory $Prefix }
+# Icônes de la zone de notification (syntraf-tray.pyw, toutes les sessions) : fermées proprement (le fichier d'arrêt est
+# lu chaque seconde : l'icône se retire, sans icône fantôme), arrêtées si elles traînent ; même avec -NoService (elles
+# tiennent pythonw.exe du préfixe, que l'installation remplace)
+# Chemin sous $Prefix : comparaison littérale (un -like prendrait les crochets d'un préfixe pour un motif)
+function Test-UnderPrefix([string]$Path) {
+    if (-not $Path) { return $false }
+    try {
+        # « / » ou chemin relatif : les deux côtés normalisés (relatif = dossier courant de PowerShell)
+        $root = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)).TrimEnd('\') + '\'
+        $full = [IO.Path]::GetFullPath($Path)
+    } catch { return $false }
+    return $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+}
+function Stop-TrayIcons {
+    $stop = Join-Path $Prefix "syntraf-tray.stop"
+    # celui d'une installation interrompue fermerait les icônes à chaque ouverture de session
+    Remove-Item -LiteralPath $stop -Force -ErrorAction SilentlyContinue
+    $find = { Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*syntraf-tray.pyw*" -and (Test-UnderPrefix $_.ExecutablePath) } }
+    if (-not (& $find)) { return }
+    try {
+        # contenu propre à ce passage : l'icône n'obéit qu'à un fichier apparu ou changé pendant qu'elle tourne (un
+        # fichier resté d'une installation interrompue est sans effet). Renouvelé à chaque tour : une icône qui
+        # démarre au moment de la pose, et le prend pour référence, voit le suivant. L'icône relit le fichier chaque
+        # seconde : 8 s d'attente, prolongées à 8 s après l'apparition de chaque nouvelle icône (démarrage lent :
+        # ouverture de session, antivirus), 30 s au plus.
+        $clock, $until, $known = [Diagnostics.Stopwatch]::StartNew(), 8000, @{}
+        while ($clock.ElapsedMilliseconds -lt [Math]::Min($until, 30000)) {
+            $icons = @(& $find)
+            if (-not $icons) { break }
+            foreach ($icon in $icons) {
+                if (-not $known.ContainsKey($icon.ProcessId)) {
+                    $known[$icon.ProcessId] = $true
+                    $until = [Math]::Max($until, $clock.ElapsedMilliseconds + 8000)
+                }
+            }
+            try { [IO.File]::WriteAllText($stop, "$PID $([guid]::NewGuid())") } catch { }
+            Start-Sleep -Milliseconds 500
+        }
+    } finally {
+        Remove-Item -LiteralPath $stop -Force -ErrorAction SilentlyContinue
+    }
+    # celles qui restent, ou qui ont démarré après le dernier relevé : arrêtées (elles tiennent pythonw.exe du préfixe)
+    & $find | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+# Raccourci de l'icône dans un dossier Démarrage : retiré s'il lance l'icône de CETTE installation (ou d'une
+# installation disparue) ; celui d'une autre installation présente est laissé (elle a sa propre icône)
+function Remove-TrayShortcut([string]$Folder) {
+    $lnk = Join-Path $Folder "SYNTRAF probe tray.lnk"
+    if (-not (Test-Path -LiteralPath $lnk)) { return }
+    $script = ""
+    try {
+        $arguments = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).Arguments
+        if ($arguments -match '^\s*"([^"]+)"') { $script = $Matches[1] }
+    } catch { }
+    if (-not $script -or (Test-UnderPrefix $script) -or -not (Test-Path -LiteralPath $script)) {
+        Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
+    }
+}
+Stop-TrayIcons
+# icône de la zone de notification : raccourci de l'utilisateur (mode utilisateur) ou de tous les utilisateurs
+foreach ($folder in [Environment]::GetFolderPath("Startup"), [Environment]::GetFolderPath("CommonStartup")) {
+    Remove-TrayShortcut $folder
+}
 if (-not $userMode) {
     foreach ($task in "SYNTRAF $role", "SYNTRAF grafana", "SYNTRAF victoriametrics") {
         if ($role -ne "server" -and $task -ne "SYNTRAF $role") { continue }
@@ -44,7 +108,7 @@ if (-not $userMode) {
     $lnk = Join-Path ([Environment]::GetFolderPath("Startup")) "SYNTRAF probe.lnk"
     if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }
 }
-Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$Prefix\*" } |
+Get-CimInstance Win32_Process | Where-Object { Test-UnderPrefix $_.ExecutablePath } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 # S016 : sous le superviseur, SYNTRAF range ses données persistantes dans <préfixe>\app (crypto\ : clés X509 épinglées,
 # clés RSA iperf3, certificats web ; paths.json ; reachability.json). Sans -Purge elles sont mises à l'abri par
@@ -112,6 +176,9 @@ function Remove-EmptySyntrafParent([string]$Path) {
 }
 
 if ($Purge) {
+    # journal d'erreurs de l'icône (utilisateur qui désinstalle)
+    Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA "SYNTRAF") -Filter "syntraf-tray.log*" -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
     if (Test-Path $Prefix) { Remove-Item -Recurse -Force $Prefix }
     if (Test-Path $DataDir) { Remove-Item -Recurse -Force $DataDir }
     Remove-EmptySyntrafParent $Prefix

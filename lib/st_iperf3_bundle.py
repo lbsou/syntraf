@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import tarfile
 import threading
+import time
 from pathlib import Path
 
 PLATFORMS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
@@ -247,6 +248,25 @@ def _extract(archive_path, dest):
         raise BundleError(f"unreadable iperf3v bundle: {exc}") from exc
 
 
+# Windows : un dossier fraîchement extrait reste parfois ouvert quelques secondes (antivirus qui analyse le binaire
+# neuf, indexeur) ; suppression et renommage refusés (WinError 5). Même parade que les releases (st_updater._retry_dir).
+RETRY_BUDGET_S = 15.0
+
+
+def _retry(action):
+    """ACTION réessayée sur PermissionError (0,25 s, 0,5 s, 1 s… RETRY_BUDGET_S au total) ; la dernière erreur remonte."""
+    waited, delay = 0.0, 0.25
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if waited + delay > RETRY_BUDGET_S:
+                raise
+            time.sleep(delay)
+            waited += delay
+            delay = min(delay * 2, 4.0)
+
+
 def install(archive_path, release_dir, sha256, version):
     """Installe le bundle dans la release (sous-dossier <sha12>, puis pointeur) ; renvoie le chemin du binaire.
     Lève BundleError (empreinte, contenu, version annoncée par le binaire) sans rien changer au bundle en place."""
@@ -274,10 +294,13 @@ def install(archive_path, release_dir, sha256, version):
             raise BundleError(f"the bundled iperf3v lacks options SYNTRAF needs ({', '.join(REQUIRED_OPTIONS)})")
         if os.path.exists(target):  # reste d'un essai : jamais le sous-dossier en service (pointeur vérifié plus haut)
             try:
-                shutil.rmtree(target)
+                _retry(lambda: shutil.rmtree(target))
             except OSError as exc:
                 raise BundleError(f"cannot replace {target}: {exc}") from exc
-        os.replace(tmp, target)
+        try:
+            _retry(lambda: os.replace(tmp, target))
+        except PermissionError as exc:
+            raise BundleError(f"the iperf3v bundle cannot be moved into place (a file stays open: antivirus?): {exc}") from exc
         _write_pointer(release_dir, sha256, version)
         return os.path.join(target, os.path.basename(binary))
     finally:
@@ -297,8 +320,8 @@ def copy_from(src_release_dir, dst_release_dir, sha256):
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.copytree(os.path.join(_folder(src_release_dir), cur["dir"]), tmp)
         if os.path.exists(target):
-            shutil.rmtree(target)
-        os.replace(tmp, target)
+            _retry(lambda: shutil.rmtree(target))
+        _retry(lambda: os.replace(tmp, target))
         _write_pointer(dst_release_dir, sha256, cur["version"])
         return True
     except OSError:

@@ -166,9 +166,12 @@ def stats():
     # attente sont signalées par un bandeau qui renvoie à Configuration › Clients.
     declared = {c.get('UID') for c in app.config['config'].get('SERVER_CLIENT', [])}
     clients = {k: v for k, v in list(app.config['dict_of_clients'].items()) if k in declared}
+    from lib import st_baseline
+    limits = st_baseline.Settings.from_config(app.config['config'])
     return render_template('stats.html', title='SYNTRAF WEBUI', config=app.config['config'],
                            _dict_by_node_generated_config=app.config['_dict_by_node_generated_config'],
-                           dict_of_clients=clients)
+                           dict_of_clients=clients,
+                           clock_limits={"offset_ms": limits.clock_offset_max_ms, "drift_ppm": limits.clock_drift_max_ppm})
 
 
 @st_home_bp.route('/api', methods=['GET', 'POST'])
