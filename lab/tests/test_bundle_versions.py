@@ -78,6 +78,25 @@ def test_bump_rewrites_only_the_automatic_components():
     assert bp.bump_text(new, {k: dict(v, pinned=v["latest"], behind=False) for k, v in versions.items()})[1] == []
 
 
+def test_bump_reports_its_changes_on_a_windows_console(monkeypatch, tmp_path):
+    """Console Windows (cp1252) : la flèche « → » des changements faisait planter --bump après l'écriture."""
+    import io
+    import sys
+    target = tmp_path / "build_packages.py"
+    target.write_text('PY_VERSION, PY_BUILD = "3.14.10", "20261123"\n'
+                      'VM_VERSION, GRAFANA_VERSION = "v1.156.0", "13.0.2"\n', encoding="utf-8")
+    monkeypatch.setattr(bp, "__file__", str(target))
+    monkeypatch.setattr(bp, "latest_versions", lambda: {
+        "victoriametrics": {"pinned": "v1.156.0", "latest": "v1.157.0", "auto": True, "behind": True}})
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "argv", ["build_packages.py", "--bump"])
+    assert bp.main() == 0
+    out.flush()
+    assert "v1.157.0" in out.buffer.getvalue().decode("cp1252")
+    assert '"v1.157.0", "13.0.2"' in target.read_text(encoding="utf-8")
+
+
 def test_a_victoriametrics_archive_is_checked_against_its_published_checksums(tmp_path, monkeypatch):
     archive = tmp_path / "victoria-metrics-linux-amd64-v1.157.0.tar.gz"
     archive.write_bytes(b"vm")

@@ -288,7 +288,10 @@ def test_the_server_keeps_and_shows_the_probe_syntraf_clock():
 
 
 def test_the_status_page_shows_the_probe_syntraf_clock():
-    st_status = pytest.importorskip("lib.webui.st_status")  # paquets du serveur : image du lab
+    from lib.st_global import missing_server_parts
+    if missing_server_parts():  # paquets du serveur : image du lab ; une vraie erreur d'import de lib.webui échoue
+        pytest.skip("paquets du serveur absents : " + ", ".join(missing_server_parts()))
+    from lib.webui import st_status
     obj = SimpleNamespace()
     ck.keep_sync_state(obj, {"SYNC": {"SYNCED": True, "BOUND_MS": 0.42}})
     assert st_status._clock(obj)["syntraf_clock_bound_ms"] == 0.42

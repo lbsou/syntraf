@@ -98,7 +98,10 @@ def test_the_probe_cpu_gives_the_average_and_the_busiest_core(monkeypatch):
 
 def test_the_metrics_endpoint_publishes_the_load_of_connected_probes_only():
     import pytest
-    st_status = pytest.importorskip("lib.webui.st_status")
+    from lib.st_global import missing_server_parts
+    if missing_server_parts():  # paquets du serveur : image du lab ; une vraie erreur d'import de lib.webui échoue
+        pytest.skip("paquets du serveur absents : " + ", ".join(missing_server_parts()))
+    from lib.webui import st_status
     busy, gone = probe(), probe("DISCONNECTED")
     hs.record(busy, dict(OLD_PROBE, cpu_pct=12.5, nic="eth0", nic_rx_bps=4_000_000, nic_tx_bps=0, nic_speed_mbps=1000))
     hs.record(gone, OLD_PROBE)

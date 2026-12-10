@@ -42,8 +42,10 @@ def clients(state):
     # Avant son authentification, une connexion est rangée sous son adresse IP (objet temporaire, gardé après un
     # refus) : ce n'est pas un client. Les demandes refusées ou en attente ont leur propre panneau.
     known = {u: o for u, o in list(known.items()) if u in declared or not _is_ip(u)}  # copie : les connexions vont et viennent
+    index = _local_loss_index(generated)
     for uid in sorted(set(declared) | set(known)):
         obj, decl, gen = known.get(uid), declared.get(uid, {}), generated.get(uid) or {}
+        host = st_host_stats.latest(obj)
         rows.append({
             "uid": uid,
             "status": getattr(obj, "status", "NEVER_SEEN") if obj is not None else "NEVER_SEEN",
@@ -63,10 +65,53 @@ def clients(state):
             "listeners": len(gen.get("LISTENERS") or {}),
             "connectors": len(gen.get("CONNECTORS") or {}),
             "declared": uid in declared,
-            "host": st_host_stats.latest(obj),  # charge du poste : CPU, mémoire, carte réseau (None si inconnue)
+            "host": host,  # charge du poste : CPU, mémoire, carte réseau (None si inconnue)
             "listener_peers": st_local_loss.peers_by_port(gen),  # port d'écoute -> pair (pertes par socket)
+            "local_loss_alerts": _local_loss_alerts(uid, host, generated, index, obj),
         })
     return rows
+
+
+_LOCAL_LOSS_LOGGED = 0.0  # dernière trace d'un verdict impossible (une par LOCAL_LOSS_LOG_S)
+LOCAL_LOSS_LOG_S = 600
+
+
+def _local_loss_failed(exc):
+    global _LOCAL_LOSS_LOGGED
+    import logging
+    import time
+    now = time.monotonic()
+    if now - _LOCAL_LOSS_LOGGED >= LOCAL_LOSS_LOG_S or _LOCAL_LOSS_LOGGED == 0.0:
+        _LOCAL_LOSS_LOGGED = now
+        logging.getLogger(__name__).warning(f"LOCAL LOSS ALERT NOT JUDGED: {type(exc).__name__}: {exc}")
+
+
+def _local_loss_index(generated):
+    """Une passe sur les flux de toutes les sondes, une fois par instantané (lib/st_local_loss.probe_index)."""
+    try:
+        return st_local_loss.probe_index(generated)
+    except Exception as exc:  # noqa: BLE001 - une indication : l'état s'affiche sans elle
+        _local_loss_failed(exc)
+        return None
+
+
+def _local_loss_alerts(uid, host, generated, index, obj=None):
+    """Verdicts des alertes de santé des pertes venues du poste (lib/st_local_loss.alerts) : {métrique: verdict ou
+    None}, tous None si rien à juger. Une erreur est journalisée : sinon les alertes se tairaient pour toujours, ou
+    resteraient ouvertes (lib/st_baseline.health_unknown)."""
+    if not host or not host.get("local_loss") or index is None:
+        return dict.fromkeys(st_local_loss.LOCAL_ALERTS)
+    try:
+        from lib import st_host_selftest
+        mine = index.get(uid, st_local_loss.EMPTY_INDEX)
+        # l'heure qui tient une alerte ouverte (lib/st_local_loss.HOLD_WINDOW_S) ; host["local_loss"] : 10 min
+        held = st_local_loss.recent(obj, st_host_stats.time.time(), st_local_loss.HOLD_WINDOW_S) if obj is not None else None
+        return st_local_loss.alerts(uid, host["local_loss"], st_local_loss.peers_by_port(generated.get(uid)),
+                                    mine["wanted_buffer"], selftest=st_host_selftest.window_load(uid),
+                                    bidir=mine["bidir"], held=held)
+    except Exception as exc:  # noqa: BLE001 - une indication : l'état s'affiche sans elle
+        _local_loss_failed(exc)
+        return dict.fromkeys(st_local_loss.LOCAL_ALERTS)
 
 
 def _reply_lost(uid):

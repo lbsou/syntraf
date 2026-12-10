@@ -44,6 +44,9 @@ const METRICS = {loss: "Loss", jitter: "Jitter", rtt: "Round trip", mos: "Voice 
                  database_down: "Database unreachable", database_backlog: "Database behind",
                  thread_dead: "Server thread stopped", server_queue: "Server queue",
                  probe_clock_offset: "Probe clock off", probe_clock_drift: "Probe clock drifting",
+                 probe_local_loss: "Local drops", probe_reply_lost: "Probe replies lost",
+                 probe_card_errors: "Card errors", probe_send_drops: "Send drops",
+                 flow_no_data: "No measurement",
                  FAILED: "Target failed"};  // métriques des cibles externes : leur nom (RTT_MS, TTFB_MS...)
 
 function flow(row) {

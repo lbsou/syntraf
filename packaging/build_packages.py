@@ -46,9 +46,9 @@ from lib.st_global import DefaultValues  # noqa: E402
 HERE = Path(__file__).resolve().parent
 CACHE = HERE / "cache"
 DIST = ROOT / "dist"
-PY_VERSION, PY_BUILD = "3.14.10", "20261124"
+PY_VERSION, PY_BUILD = "3.14.11", "20261208"
 IPERF3V_TAG = "v3.22.1-v6"  # v6 : notices des tiers et source de Cygwin ; v5 : deux correctifs d'ESnet ; hors d'ordre depuis v4
-VM_VERSION, GRAFANA_VERSION = "v1.157.0", "13.3.2"
+VM_VERSION, GRAFANA_VERSION = "v1.158.0", "13.4.0"
 
 TARGETS = {
     "linux-x86_64": {"python": "x86_64-unknown-linux-gnu", "os": "linux", "iperf": "linux-static",
@@ -682,6 +682,8 @@ def main():
     ap.add_argument("--bump", action="store_true",
                     help="monte dans ce fichier les versions à montée automatique, affiche les changements")
     args = ap.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):  # console Windows (cp1252) : « → » affiché « ? » au lieu de planter
+        sys.stdout.reconfigure(errors="replace")
     if args.check_versions or args.bump:
         versions = latest_versions()
         print("\n".join(report_versions(versions)))

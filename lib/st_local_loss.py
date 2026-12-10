@@ -26,8 +26,11 @@ COUNTERS = ("nic_rx_dropped", "nic_rx_errors", "nic_tx_dropped", "nic_tx_errors"
 OS_NAMES = ("linux", "windows", "other")
 MAX_PORTS = 1024
 MAX_VALUE = 2 ** 63 - 1
-HISTORY_S = 900  # historique gardé par le serveur
-WINDOW_S = 600  # fenêtre du diagnostic
+WINDOW_S = 600  # fenêtre du diagnostic, et de l'ouverture des alertes
+# Une alerte ouverte est tenue tant que le poste a jeté quelque chose dans l'heure : des rafales toutes les 15 min
+# la refermaient entre deux (fenêtre de 10 min) puis la rouvraient, 40 courriels par jour (audit de 61a2f98)
+HOLD_WINDOW_S = 3600
+HISTORY_S = HOLD_WINDOW_S  # historique gardé par le serveur
 HISTORY_MAX = 2000  # garde-fou : une sonde qui enverrait ses stats en rafale
 
 
@@ -408,7 +411,7 @@ KEEPALIVE_INTERVAL_S = 15  # = lib/st_nat.KEEPALIVE_INTERVAL_S
 KEEPALIVE_MARGIN = 5
 
 
-def selftest_disturbs(selftest):
+def selftest_disturbs(selftest, window_s=WINDOW_S):
     """L'auto-test tourne, ou son trafic en boucle locale tombe dans la fenêtre du diagnostic : les compteurs UDP
     globaux du poste (débordements, file du noyau, borne Windows) le comptent avec le reste, sans moyen de l'en
     séparer ; ils sont mis de côté au lieu d'être corrigés."""
@@ -417,7 +420,7 @@ def selftest_disturbs(selftest):
     if selftest.get("running"):
         return True
     ago = selftest.get("ago_s")
-    return isinstance(ago, (int, float)) and not isinstance(ago, bool) and ago <= WINDOW_S
+    return isinstance(ago, (int, float)) and not isinstance(ago, bool) and ago <= window_s
 
 
 def bidir_ports(generated, uid):
@@ -429,6 +432,132 @@ def bidir_ports(generated, uid):
         for c in list(((cfg or {}).get("CONNECTORS") or {}).values()):
             if (c or {}).get("UID_SERVER") == uid and c.get("BIDIR") and c.get("PORT") not in (None, ""):
                 out.add(str(c["PORT"]))
+    return out
+
+
+def _granted(r):
+    """Plus grand tampon UDP que Linux accorde à iperf3 (2 × min(rmem_max, wmem_max)) ; None ailleurs ou inconnu."""
+    caps = [r.get(k) for k in ("rcvbuf_max", "sndbuf_max") if r.get(k)]
+    return 2 * min(caps) if r.get("os") == "linux" and caps else None
+
+
+def _figures(r, peers_by_port, selftest, bidir, window_s=WINDOW_S):
+    """Chiffres communs au diagnostic (assess) et aux alertes (alerts), d'après recent(window_s)."""
+    span = int(r.get("span_s") or 0)
+    aside = selftest_disturbs(selftest, window_s)
+    t = r.get("totals") or {}
+    lost = t.get("app_lost", 0)
+    ports = r.get("ports") or {}
+    sock = sum(ports.values())
+    by_peer = r.get("peer_lost")
+    keepalives = span // KEEPALIVE_INTERVAL_S + KEEPALIVE_MARGIN
+
+    # pertes des sockets que iperf3 a aussi vues : sommées par pair (un pair membre de deux mesh groups a deux
+    # écouteurs), bornées par ce qu'iperf3 a perdu sur ce pair, puis par ce qu'il a perdu en tout
+    per_peer, unknown = {}, 0
+    for port, n in ports.items():
+        if port in bidir:  # keepalives NAT sur la socket émettrice : seul le surplus peut être une perte de mesure
+            n = max(0, n - keepalives)
+        peer = peers_by_port.get(port)
+        if not isinstance(by_peer, dict) or peer is None:
+            unknown += n if lost else 0  # sonde sans compte par pair, ou écouteur inconnu : le total décide
+        else:
+            per_peer[peer] = per_peer.get(peer, 0) + n
+    sock_lost = sum(min(n, by_peer.get(peer, 0)) for peer, n in per_peer.items()) + unknown
+    rcvbuf = 0 if aside else t.get("udp_rcvbuf_errors", 0)
+    return {"mins": max(1, round(span / 60)), "aside": aside, "lost": lost, "sock": sock,
+            "sock_lost": sock_lost,
+            "rcvbuf": rcvbuf, "softnet": 0 if aside else t.get("softnet_dropped", 0),
+            "rest": max(0, rcvbuf - sock),  # hors des écouteurs : connecteurs BIDIR (port éphémère), autres programmes
+            "nic_err": t.get("nic_rx_errors", 0),
+            "tx": t.get("nic_tx_dropped", 0) + t.get("nic_tx_errors", 0) + (0 if aside else t.get("udp_sndbuf_errors", 0))}
+
+
+# Alertes de santé : chacune s'ouvre à ALERT_MIN_DROPS datagrammes sur 10 min (en dessous : bruit qui ne fausse pas la
+# mesure) et ne se referme que sous ALERT_CLOSE_DROPS ; entre les deux, elle garde son état (fenêtre glissante : un seuil
+# unique la faisait battre, un courriel à chaque ouverture ; à 3, encore 8 ouvertures par jour pour 5 pertes / 10 min).
+# Une alerte par cause : réunies, un rejet isolé d'une autre cause (envoi, carte : compteurs de tout le poste) tenait
+# ouverte des jours une alerte ouverte par les sockets d'iperf3, avec son texte d'origine (audit de 1e9965f).
+ALERT_MIN_DROPS = 10
+ALERT_CLOSE_DROPS = 1  # refermée quand le poste n'a plus rien jeté de cette cause sur 10 min
+# Seulement des preuves : la file du noyau et les débordements hors des écouteurs comptent tout le trafic du poste,
+# pas les datagrammes de mesure jetés. Aucun seuil sur leur part des pertes d'iperf3 ne séparait le poste du réseau quand
+# les deux perdent par rafales (quatre audits : jusqu'à 24 ouvertures par jour, ou une alerte ouverte des jours). Ils
+# restent dans le diagnostic de la sonde (assess).
+LOCAL_ALERTS = ("probe_local_loss", "probe_card_errors", "probe_send_drops")
+
+
+def _verdict(drops, held, text, ok):
+    """Hystérésis d'une alerte : ouverte à ALERT_MIN_DROPS sur 10 min, tenue (None) tant que l'heure en compte au
+    moins ALERT_CLOSE_DROPS (held), puis refermée."""
+    if drops >= ALERT_MIN_DROPS:
+        return {"anomalous": True, "explanation": text}
+    if max(drops, held) >= ALERT_CLOSE_DROPS:
+        return None
+    return {"anomalous": False, "explanation": ok}
+
+
+def alerts(uid, r, peers_by_port, wanted_buffer=None, selftest=None, bidir=(), held=None):
+    """Alertes de santé des pertes venues du poste (lib/st_baseline.health_checks), mêmes chiffres que assess() :
+    {métrique de LOCAL_ALERTS: {"anomalous", "explanation"} ou None}. None : rien à juger (pas de statistiques
+    récentes, historique court) ou entre les deux seuils (l'alerte garde alors son état,
+    lib/st_baseline.health_unknown).
+    - probe_local_loss (Linux) : tampon refusé ; datagrammes jetés dans les sockets d'iperf3 et qu'iperf3 a perdus.
+      Windows : le débordement d'une socket n'y est compté nulle part, l'alerte ne s'y ouvre jamais (et se referme si
+      elle l'était).
+    - probe_card_errors : erreurs de la carte en réception, comptées tant qu'iperf3 perd.
+    - probe_send_drops : pertes à l'envoi (les pairs les comptent).
+    r : recent() sur WINDOW_S, qui ouvre ; held : recent() sur HOLD_WINDOW_S, qui tient une alerte ouverte (None :
+    pas d'heure d'historique, r décide)."""
+    out = dict.fromkeys(LOCAL_ALERTS)
+    if not r:
+        return out
+    granted = _granted(r)
+    if wanted_buffer and granted and wanted_buffer > granted:
+        out["probe_local_loss"] = {"anomalous": True,
+                                   "explanation": f"Flows of probe {uid} ask for a {wanted_buffer}-byte UDP buffer, the host grants at most {granted}: iperf3 refuses to measure"}
+    if int(r.get("span_s") or 0) < MIN_SPAN_S:
+        return out
+    f = _figures(r, peers_by_port, selftest, bidir)
+    h = _figures(held, peers_by_port, selftest, bidir, HOLD_WINDOW_S) if held and int(held.get("span_s") or 0) >= MIN_SPAN_S else f
+    mins, lost, tx, hmins = f["mins"], f["lost"], f["tx"], h["mins"]
+    if out["probe_local_loss"] is None and r.get("os") == "linux":
+        exact = min(f["sock_lost"], lost)  # jamais plus que ce qu'iperf3 a perdu en tout
+        out["probe_local_loss"] = _verdict(exact, min(h["sock_lost"], h["lost"]), f"Probe {uid} itself dropped {exact} of the {lost} datagrams iperf3 lost in the last {mins} min (UDP buffer of iperf3 full): these losses come from the host, not the network",
+                                           f"Probe {uid} dropped no measurement datagram itself in the last {hmins} min")
+    elif out["probe_local_loss"] is None:  # jamais ouverte ici ; refermée si elle l'était (ancienne version, autre système)
+        out["probe_local_loss"] = {"anomalous": False, "explanation": f"Drops in the UDP buffers of probe {uid} cannot be counted on its system"}
+    nic = min(f["nic_err"], lost)
+    out["probe_card_errors"] = _verdict(nic, min(h["nic_err"], h["lost"]), f"Network card of probe {uid}: {f['nic_err']} receive errors in the last {mins} min while iperf3 lost {lost}: check the cable, the duplex setting and the card driver",
+                                        f"Network card of probe {uid} caused no measurement loss in the last {hmins} min")
+    out["probe_send_drops"] = _verdict(tx, h["tx"], f"Probe {uid} dropped {tx} datagrams while sending in the last {mins} min: its peers count them as losses",
+                                       f"Probe {uid} dropped no datagram while sending in the last {hmins} min")
+    return out
+
+
+EMPTY_INDEX = {"wanted_buffer": None, "bidir": frozenset()}
+
+
+def probe_index(generated):
+    """{sonde: {"wanted_buffer", "bidir"}} en une seule passe sur les flux de toutes les sondes ; mêmes valeurs que
+    wanted_buffer(generated, uid) et bidir_ports(generated, uid) (qui reparcourent tout, pour une sonde). Une sonde
+    absente : EMPTY_INDEX."""
+    from lib.st_conf_validation import socket_buffer_bytes
+    out = {}
+
+    def entry(uid):
+        return out.setdefault(uid, {"wanted_buffer": None, "bidir": set()})
+    for source, cfg in list((generated or {}).items()):
+        for c in list(((cfg or {}).get("CONNECTORS") or {}).values()):
+            c = c or {}
+            server = c.get("UID_SERVER")
+            size = socket_buffer_bytes(c.get("SOCKET_BUFFER"))
+            if size:
+                for uid in {source, server} - {None}:
+                    e = entry(uid)
+                    e["wanted_buffer"] = max(e["wanted_buffer"] or 0, size)
+            if c.get("BIDIR") and server is not None and server != source and c.get("PORT") not in (None, ""):
+                entry(server)["bidir"].add(str(c["PORT"]))
     return out
 
 
@@ -450,22 +579,17 @@ def assess(r, peers_by_port, wanted_buffer=None, selftest=None, bidir=()):
     selftest : lib/st_host_selftest.window_load ; voir selftest_disturbs()."""
     if not r:
         return "info", "Local drop counters: no recent statistics from the probe (older than this server, or the probe or the server just restarted)", None
-    caps = [r.get(k) for k in ("rcvbuf_max", "sndbuf_max") if r.get(k)]
-    granted = 2 * min(caps) if r.get("os") == "linux" and caps else None
+    granted = _granted(r)
     if wanted_buffer and granted and wanted_buffer > granted:
         return ("fail", f"Its flows ask for a {wanted_buffer}-byte UDP buffer, this host grants at most {granted}: iperf3 refuses to measure",
                 f"Raise net.core.rmem_max and net.core.wmem_max to at least {wanted_buffer} on the probe, or lower the Socket buffer of the mesh group")
     span = int(r.get("span_s") or 0)
     if span < MIN_SPAN_S:
         return "info", f"Not enough history yet ({span} s)", None
-    aside = selftest_disturbs(selftest)
-    t = r.get("totals") or {}
-    mins = max(1, round(span / 60))
-    lost = t.get("app_lost", 0)
-    nic_err, nic_drop = t.get("nic_rx_errors", 0), t.get("nic_rx_dropped", 0)
-    tx = t.get("nic_tx_dropped", 0) + t.get("nic_tx_errors", 0) + (0 if aside else t.get("udp_sndbuf_errors", 0))
-    ports = r.get("ports") or {}
-    sock = sum(ports.values())
+    f = _figures(r, peers_by_port, selftest, bidir)
+    t, aside, mins, lost, tx = r.get("totals") or {}, f["aside"], f["mins"], f["lost"], f["tx"]
+    nic_err, nic_drop = f["nic_err"], t.get("nic_rx_dropped", 0)
+    ports, sock = r.get("ports") or {}, f["sock"]
     warns = []  # actions, de la plus probable à la moins probable
     if r.get("os") == "windows":
         if aside:
@@ -489,22 +613,8 @@ def assess(r, peers_by_port, wanted_buffer=None, selftest=None, bidir=()):
         if lost and bound >= lost:
             return "info", detail, "Run the host self-test on this page to see whether the host keeps up"
         return "ok", detail, None
-    by_peer = r.get("peer_lost")
-
-    keepalives = span // KEEPALIVE_INTERVAL_S + KEEPALIVE_MARGIN
-
-    def measured(port, n):  # pertes de la socket que iperf3 a aussi vues sur le flux de ce pair
-        if port in bidir:  # keepalives NAT sur la socket émettrice : seul le surplus peut être une perte de mesure
-            n = max(0, n - keepalives)
-        peer = peers_by_port.get(port)
-        if not isinstance(by_peer, dict) or peer is None:
-            return n if lost else 0  # sonde sans compte par pair, ou écouteur inconnu : le total décide
-        return min(n, by_peer.get(peer, 0))
-    sock_lost = sum(measured(p, n) for p, n in ports.items())
-    rcvbuf = 0 if aside else t.get("udp_rcvbuf_errors", 0)
-    softnet = 0 if aside else t.get("softnet_dropped", 0)
-    rest = max(0, rcvbuf - sock)  # hors des écouteurs : connecteurs BIDIR (port éphémère), autres programmes
-    peers = ", ".join(f"{peers_by_port.get(p, 'port ' + p)}: {n}" for p, n in sorted(ports.items()) if n)
+    sock_lost, rcvbuf, softnet, rest = f["sock_lost"], f["rcvbuf"], f["softnet"], f["rest"]
+    peers =", ".join(f"{peers_by_port.get(p, 'port ' + p)}: {n}" for p, n in sorted(ports.items()) if n)
     if aside and sock:
         detail = f"Last {mins} min: the host self-test is running or ran in this window, its loopback traffic is counted with the rest: the UDP buffer and kernel queue counters are set aside until it is {WINDOW_S // 60} minutes old. {sock} datagrams dropped in the measurement sockets (by peer: {peers}), {nic_err} card receive errors, {nic_drop} card discards, {tx} send drops. iperf3 lost {lost}"
     elif aside:

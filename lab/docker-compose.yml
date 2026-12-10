@@ -157,7 +157,7 @@ services:
       mobile_lan: {ipv4_address: 10.98.0.2}
 
   grafana:
-    image: grafana/grafana-oss:${GRAFANA_VERSION}
+    image: grafana/grafana:${GRAFANA_VERSION}  # grafana-oss : plus publiée après 13.0.2 (même édition OSS)
     container_name: syntraf-lab-grafana
     restart: "no"
     init: true

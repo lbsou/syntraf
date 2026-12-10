@@ -54,7 +54,7 @@ class CompilationOptions:
 
 class DefaultValues:
     # GLOBAL
-    SYNTRAF_VERSION = "0.45.375"
+    SYNTRAF_VERSION = "0.45.387"
     SYNTRAF_ROOT_DIR = pathlib.Path(__file__).parent.parent.absolute()  # code de la version qui tourne
     # Deux dossiers distincts (S016) :
     # - SYNTRAF_INSTALL_DIR : installation en place, celle que le superviseur (st_updater) désigne par SYNTRAF_BASE_DIR

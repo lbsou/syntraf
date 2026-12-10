@@ -369,7 +369,10 @@ def test_the_metrics_endpoint_publishes_the_local_counters_with_the_peer_of_each
     import unittest.mock as um
     from types import SimpleNamespace
     from lib import st_host_stats as hs
-    st_status = pytest.importorskip("lib.webui.st_status", exc_type=ImportError)
+    from lib.st_global import missing_server_parts
+    if missing_server_parts():  # paquets du serveur : image du lab ; une vraie erreur d'import de lib.webui échoue
+        pytest.skip("paquets du serveur absents : " + ", ".join(missing_server_parts()))
+    from lib.webui import st_status
     p = SimpleNamespace(status="CONNECTED")
     base = {"timestamp": "x", "mem_pct_free": 50, "cpu_pct_usage": 10, "if_pct_usage_rx": 0, "if_pct_usage_tx": 0}
     hs.record(p, dict(base, local_loss=sample(rcvbuf=4, port=3)))

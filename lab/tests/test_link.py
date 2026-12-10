@@ -149,7 +149,10 @@ def test_the_server_keeps_the_link_with_the_load_and_publishes_it():
     import pytest
     from types import SimpleNamespace
     from lib import st_host_stats as hs
-    st_status = pytest.importorskip("lib.webui.st_status")
+    from lib.st_global import missing_server_parts
+    if missing_server_parts():  # paquets du serveur : image du lab ; une vraie erreur d'import de lib.webui échoue
+        pytest.skip("paquets du serveur absents : " + ", ".join(missing_server_parts()))
+    from lib.webui import st_status
     obj = SimpleNamespace(status="CONNECTED")
     hs.record(obj, {"timestamp": "x", "mem_pct_free": 50, "cpu_pct_usage": 10, "if_pct_usage_rx": 0,
                     "if_pct_usage_tx": 0, "link": LINK})

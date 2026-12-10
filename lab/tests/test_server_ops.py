@@ -275,7 +275,10 @@ def test_the_iperf3_program_cannot_be_changed_remotely_even_to_an_existing_file(
 
 
 def test_directories_and_paths_are_not_masked_as_secrets():
-    st_status = pytest.importorskip("lib.webui.st_status")  # interface : paquets du serveur
+    from lib.st_global import missing_server_parts
+    if missing_server_parts():  # paquets du serveur : image du lab ; une vraie erreur d'import de lib.webui échoue
+        pytest.skip("paquets du serveur absents : " + ", ".join(missing_server_parts()))
+    from lib.webui import st_status
     display_value, MASK = st_status.display_value, st_status.MASK
     assert display_value("/etc/syntraf/rsa", "IPERF3_RSA_KEY_DIRECTORY") == "/etc/syntraf/rsa"
     assert display_value("abc", "IPERF3_PASSWORD") == MASK

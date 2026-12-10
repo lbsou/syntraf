@@ -588,6 +588,11 @@ def health_checks(snap, settings=None):
                 # par à-coups (dérive mesurée +55 puis -15 ppm, écart 128 ms) et l'alerte battait (production)
                 check("probe_clock_drift", uid, abs(drift) > limits.clock_drift_max_ppm
                       and abs(offset) > limits.clock_offset_max_ms / 2, text)
+        # Pertes de mesure venues du poste lui-même (lib/st_local_loss.alerts), une alerte par cause, sur 10 min
+        if c.get("status") == "CONNECTED":
+            for metric, local in (c.get("local_loss_alerts") or {}).items():
+                if local is not None:
+                    check(metric, uid, local["anomalous"], local["explanation"])
     # Flux attendus sans aucune mesure (lib/st_flow_watch.py) : sujet « groupe:émetteur>récepteur »
     for f in snap.get("silent_flows", []):
         group, sender, receiver = f["MESH_GROUP"], f["CLIENT"], f["SERVER"]
@@ -612,6 +617,7 @@ def health_unknown(snap):
     """Contrôles qu'on ne peut pas juger maintenant : horloge et réponses d'une sonde déconnectée ou pas encore
     mesurée, flux encore dans son délai de grâce. Leur alerte ouverte reste en l'état au lieu de se refermer puis de
     se rouvrir (au redémarrage du serveur : deux courriels pour rien). (metric, subject)."""
+    from lib.st_local_loss import LOCAL_ALERTS
     out = set()
     for c in snap.get("clients", []):
         if not c.get("declared"):
@@ -619,6 +625,8 @@ def health_unknown(snap):
         uid, connected = c["uid"], c.get("status") == "CONNECTED"
         if not connected:
             out.add(("probe_reply_lost", uid))
+        local = c.get("local_loss_alerts") or {}  # sonde ancienne, redémarrée (historique court), entre deux seuils
+        out |= {(metric, uid) for metric in LOCAL_ALERTS if not connected or local.get(metric) is None}
         if not connected or c.get("clock_offset_ms") is None:
             out |= {("probe_clock_offset", uid), ("probe_clock_drift", uid)}
         elif c.get("clock_drift_ppm") is None:
