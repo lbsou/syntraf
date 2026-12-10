@@ -391,3 +391,18 @@ def test_sha256sums_has_unix_line_endings(tmp_path, monkeypatch):
     assert b"\r" not in data and data.count(b"\n") == 2
     import hashlib
     assert data.startswith(hashlib.sha256(b"a.tar.gz").hexdigest().encode() + b"  a.tar.gz\n")
+
+
+def test_the_server_notice_names_no_web_library_the_package_no_longer_carries(tmp_path, monkeypatch):
+    """d3, dc.js et crossfilter retirés de l'interface (page Clients) : la notice les citait encore, avec la licence
+    Apache-2.0 et « sauf un commentaire d'en-tête » (celui ajouté à crossfilter)."""
+    notice = notice_entries(tmp_path, monkeypatch, "linux-x86_64", "server")["THIRD_PARTY_NOTICES.txt"].decode()
+    for gone in ("D3", "dc.js", "crossfilter", "Apache-2.0, CC BY", "license header comment"):
+        assert gone not in notice, gone
+    # le thème Bootswatch est modifié (import Google Fonts retiré) : la notice et THIRD_PARTY_LICENSES le disent
+    flat = " ".join(notice.split())
+    assert "SYNTRAF changes none of it except the Bootswatch theme" in flat and "Google Fonts" in flat
+    licenses = (bp.ROOT / "lib/webui/static/THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
+    assert "modified by SYNTRAF: Google Fonts import removed" in " ".join(licenses.split())
+    css = (bp.ROOT / "lib/webui/static/bootstrap5/bootswatch_darkly_5.min.css").read_text(encoding="utf-8")
+    assert "fonts.googleapis" not in css

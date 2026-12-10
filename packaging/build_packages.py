@@ -404,14 +404,14 @@ def third_party_files(target, role, wheel_files):
   Corresponding Source: https://github.com/grafana/grafana/tree/v{GRAFANA_VERSION}
   (archive: https://github.com/grafana/grafana/archive/refs/tags/v{GRAFANA_VERSION}.tar.gz).
   Grafana is a trademark of Grafana Labs; SYNTRAF is not affiliated with Grafana Labs.""")
-        sections.append("""Web interface libraries (Bootstrap, jQuery, bootstrap-table, Cytoscape.js, D3, dc.js, crossfilter,
-  Font Awesome Free...): MIT, BSD-3-Clause, Apache-2.0, CC BY 4.0 and SIL OFL 1.1. Versions, copyrights and
-  license texts: app/lib/webui/static/THIRD_PARTY_LICENSES.txt; each file also keeps its own license header.""")
+        sections.append("""Web interface libraries (Bootstrap, Bootswatch, jQuery, bootstrap-table, Cytoscape.js, Font Awesome
+  Free...): MIT, CC BY 4.0 and SIL OFL 1.1. Versions, copyrights and license texts are in
+  app/lib/webui/static/THIRD_PARTY_LICENSES.txt; each file also keeps its own license header.""")
+    changes = (" except the Bootswatch theme of the web interface, whose Google Fonts import is removed (no "
+               "external request)" if role == "server" else "")
     sections.append(textwrap.fill(
         "This notice describes the package as built. A remote update installs newer SYNTRAF code (and its Python "
         "packages) under <prefix>/releases/; the iperf3v bundles it delivers carry their own notices.", 116))
-    changes = (" except for one license header comment (see the web interface libraries)" if role == "server"
-               else "")
     head = f"""SYNTRAF {DefaultValues.SYNTRAF_VERSION} ({role}, {target}) - third-party software
 {"=" * 80}
 

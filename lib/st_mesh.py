@@ -1784,24 +1784,8 @@ def server_save_stats_metric(obj_client, received_data):
     from lib import st_host_stats
     st_host_stats.record(obj_client, received_data['PAYLOAD'])
 
-    # Make sure that the client system stats history does not get too big
-    if len(obj_client.system_stats.setdefault('if_pct_usage_rx', [])) >= 100: obj_client.system_stats[
-        'if_pct_usage_rx'].pop(0)
-    if len(obj_client.system_stats.setdefault('if_pct_usage_tx', [])) >= 100: obj_client.system_stats[
-        'if_pct_usage_tx'].pop(0)
-    if len(obj_client.system_stats.setdefault('mem_pct_free', [])) >= 100: obj_client.system_stats['mem_pct_free'].pop(
-        0)
-    if len(obj_client.system_stats.setdefault('cpu_pct_usage', [])) >= 100: obj_client.system_stats[
-        'cpu_pct_usage'].pop(0)
-
-    obj_client.system_stats['if_pct_usage_rx'].append(
-        (received_data['PAYLOAD']['timestamp'], received_data['PAYLOAD']['if_pct_usage_rx']))
-    obj_client.system_stats['if_pct_usage_tx'].append(
-        (received_data['PAYLOAD']['timestamp'], received_data['PAYLOAD']['if_pct_usage_tx']))
-    obj_client.system_stats['mem_pct_free'].append(
-        (received_data['PAYLOAD']['timestamp'], received_data['PAYLOAD']['mem_pct_free']))
-    obj_client.system_stats['cpu_pct_usage'].append(
-        (received_data['PAYLOAD']['timestamp'], received_data['PAYLOAD']['cpu_pct_usage']))
+    # Courbes de la page Clients (100 points gardés, numérotés : la page ne demande que les nouveaux)
+    obj_client.add_system_stats(received_data['PAYLOAD']['timestamp'], received_data['PAYLOAD'])
 
 
 RELEASE_CHUNK_BYTES = 256 * 1024
@@ -2348,10 +2332,7 @@ class Handler(StreamRequestHandler):
 
                 # Reinitializing stats array so that the sparklines graphes does not appear in the webui
                 if current:
-                    obj.system_stats['if_pct_usage_rx'] = []
-                    obj.system_stats['if_pct_usage_tx'] = []
-                    obj.system_stats['mem_pct_free'] = []
-                    obj.system_stats['cpu_pct_usage'] = []
+                    obj.clear_system_stats()
 
                 sckt.close()
 

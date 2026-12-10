@@ -244,10 +244,21 @@ def api():
             # Clients déclarés seulement : une connexion refusée ou en attente reste rangée sous son adresse IP,
             # sans statistiques (la page Supervision cassait sur elle)
             declared = {c.get('UID'): c for c in app.config['config'].get('SERVER_CLIENT', [])}
+            # Curseur de chaque client à la réponse précédente : seulement les nouveaux points des courbes. Sans
+            # curseur (page d'une version précédente) ou illisible : tout l'historique.
+            try:
+                since = json.loads(request.values.get('SINCE') or "{}")
+            except (ValueError, RecursionError):  # « [[[[… » imbriqué à l'excès : RecursionError
+                since = {}
+            if not isinstance(since, dict):
+                since = {}
             dict_of_clients_as_json = {}
             for k, v in list(app.config['dict_of_clients'].items()):  # copie : les connexions vont et viennent
                 if k in declared:
-                    row = json.loads(v.asjson())
+                    # ni informations système ni fils : la page les demande à part (GET_SYSTEM_INFOS…)
+                    row = json.loads(v.asjson(history=False))
+                    row['system_stats'], row['system_stats_cursor'], row['system_stats_full'] = \
+                        v.system_stats_since(since.get(k))
                     row['paused'] = declared[k].get('PAUSED') is True  # sonde en pause : « CONNECTED - PAUSED »
                     dict_of_clients_as_json[k] = json.dumps(row, default=str)
             return dict_of_clients_as_json

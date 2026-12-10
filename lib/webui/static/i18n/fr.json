@@ -1889,5 +1889,12 @@
  "Probe {0} dropped no datagram while sending in the last {1} min": "La sonde {0} n'a jeté aucun datagramme à l'envoi ces {1} dernières min",
  "Drops in the UDP buffers of probe {0} cannot be counted on its system": "Les rejets dans les tampons UDP de la sonde {0} ne peuvent pas être comptés sur son système",
  "Probe {0} may have dropped up to {1} of the {2} datagrams iperf3 lost in the last {3} min (UDP buffer or kernel queue of the host): see the probe diagnosis": "La sonde {0} a peut-être jeté jusqu'à {1} des {2} datagrammes perdus par iperf3 ces {3} dernières min (tampon UDP ou file du noyau du poste) : voir le diagnostic de la sonde",
- "Probe replies lost": "Réponses de sonde perdues"
+ "Probe replies lost": "Réponses de sonde perdues",
+ "Copy refused by the browser: select the address with a click, then Ctrl+C.": "Copie refusée par le navigateur : sélectionnez l'adresse d'un clic, puis Ctrl+C.",
+ "Copy the IP address": "Copier l'adresse IP",
+ "IP address {0} copied.": "Adresse IP {0} copiée.",
+ "No IP address known for this client yet.": "Aucune adresse IP connue pour ce client pour l'instant.",
+ "SINCE": "DEPUIS",
+ "CLOCK SKEW": "ÉCART D'HORLOGE",
+ "IP ADDRESS": "ADRESSE IP"
 }

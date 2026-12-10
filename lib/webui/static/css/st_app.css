@@ -2,6 +2,9 @@
 :root { --st-topbar-h: 52px; --st-sidebar-w: 220px; }
 
 body { min-height: 100vh; }
+/* Un élément masqué par l'attribut hidden le reste, même avec une classe d-flex ou d-block : dans Bootstrap, [hidden]
+   et .d-flex ont la même spécificité et .d-flex, plus loin, l'emportait (bandeau vide de la page Clients). */
+[hidden] { display: none !important; }
 .st-skip { position: absolute; left: 1rem; top: .5rem; z-index: 2000; background: #fff; color: #000; padding: .25rem .5rem; }
 
 .st-topbar { position: fixed; top: 0; left: 0; right: 0; height: var(--st-topbar-h); z-index: 1030; }

@@ -1,4 +1,9 @@
 import json
+import threading
+import uuid
+
+STATS_METRICS = ("if_pct_usage_rx", "if_pct_usage_tx", "mem_pct_free", "cpu_pct_usage")
+STATS_HISTORY = 100  # points gardés par courbe de la page Clients
 
 class cc_client:
     _status = "UNKNOWN"
@@ -21,6 +26,7 @@ class cc_client:
     platform = None            # plateforme annoncée à l'authentification (bundle iperf3v à lui proposer)
     iperf3_version = None      # version de son iperf3 effectif (None : sonde qui ne l'annonce pas)
     update_status = None       # dernier compte rendu de mise à jour ({"RELEASE", "STATE", "MESSAGE", "AT"})  # mesures en attente d'envoi chez le client, rapportées avec ses statistiques système
+    system_stats_seq = 0       # numéro du dernier point reçu des courbes (page Clients : seulement les nouveaux)
 
     def __init__(self, status, status_since, status_explanation, bool_dynamic_client, client_uid, tcp_port=0,
                  ip_address=""):
@@ -36,9 +42,53 @@ class cc_client:
         self._system_stats = {}
         self._system_infos = {}
         self._thread_status = {}
+        # propre à cet objet : un curseur d'un autre objet (serveur redémarré) ne correspond jamais
+        self._stats_epoch = uuid.uuid4().hex[:12]
+        # le serveur web et les sessions des sondes sont de vrais fils (gevent sans monkey.patch_all) : un point
+        # s'ajoute aux 4 courbes et à leur numéro d'un bloc, et la page Clients les copie d'un bloc
+        self._stats_lock = threading.Lock()
+
+    def add_system_stats(self, timestamp, values):
+        """Un point de chaque courbe (CPU, mémoire, réseau) ; STATS_HISTORY points gardés par courbe."""
+        point = {metric: (timestamp, values[metric]) for metric in STATS_METRICS}  # KeyError avant tout ajout
+        with self._stats_lock:
+            for metric in STATS_METRICS:
+                points = self._system_stats.setdefault(metric, [])
+                del points[:max(0, len(points) - STATS_HISTORY + 1)]
+                points.append(point[metric])
+            self.system_stats_seq += 1
+
+    def clear_system_stats(self):
+        """Courbes vidées (déconnexion) : la page Clients les efface à sa requête suivante."""
+        with self._stats_lock:
+            for metric in STATS_METRICS:
+                self._system_stats[metric] = []
+
+    def system_stats_since(self, cursor):
+        """Points des courbes que la page n'a pas encore : (points par courbe, curseur, tout l'historique ?).
+
+        cursor : celui de la réponse précédente (« objet:numéro »), ou None. Tout l'historique est renvoyé, et
+        remplace celui de la page, quand le curseur est absent, illisible, d'un autre objet (serveur redémarré), en
+        avance, ou trop ancien pour les points gardés ; aussi quand les courbes ont été vidées (déconnexion).
+        Courbes et numéro copiés sous le verrou des ajouts : jamais un point à moitié ajouté."""
+        with self._stats_lock:
+            stats = {k: list(v) for k, v in list(self._system_stats.items())}
+            seq = self.system_stats_seq
+        epoch = self._stats_epoch
+        new = None
+        if isinstance(cursor, str) and epoch and cursor.startswith(epoch + ":"):
+            tail = cursor[len(epoch) + 1:]
+            # chiffres ASCII seulement (« ² ».isdigit() est vrai, int() le refuse) et longueur bornée (int() refuse
+            # au-delà de 4300 chiffres) : un curseur illisible donne tout l'historique, pas une erreur
+            if tail.isascii() and tail.isdigit() and len(tail) <= 20:
+                new = seq - int(tail)
+        if new is None or new < 0 or any(new >= len(v) for v in stats.values()):
+            return stats, f"{epoch}:{seq}", True
+        return {k: v[len(v) - new:] if new else [] for k, v in stats.items()}, f"{epoch}:{seq}", False
 
     # make it serializable so it can be returned by the WEBAPI
-    def asjson(self):
+    def asjson(self, history=True):
+        """history=False : sans les courbes, les informations système ni les fils (page Clients, chaque seconde)."""
         o_dict = self.__dict__
         j_dump = {}
         j_dump['status'] = self._status
@@ -55,6 +105,9 @@ class cc_client:
         j_dump['clock_offset_ms'], j_dump['clock_drift_ppm'] = est.get("offset_ms"), est.get("drift_ppm")
         j_dump.update(st_clock.sync_state_of(self))  # horloge SYNTRAF de la sonde (latence aller simple)
         j_dump['syntraf_version'] = self._syntraf_version
+
+        if not history:
+            return json.dumps(j_dump, default=str)
 
         # Not connected client
         if '_system_stats' in o_dict:

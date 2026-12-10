@@ -75,7 +75,7 @@ process.stdout.write(JSON.stringify({created, contents}));""")
 
 def test_the_refresh_goes_through_the_helpers():
     page = PAGE.read_text(encoding="utf-8").replace("\r\n", "\n")
-    refresh = page.split("async function update_system_stats(")[1].split("\n}\n")[0]
+    refresh = page.split("async function fetch_system_stats(")[1].split("\n}\n")[0]  # corps du rafraîchissement
     assert ".tooltip()" not in refresh and "clock.innerHTML" not in refresh
     assert "setClock(clock, title, cls);" in refresh and "statusTip(" in refresh
 

@@ -30,8 +30,11 @@ class FakeClient:
         self.system_infos = {}
         self.thread_status = {}
 
-    def asjson(self):
+    def asjson(self, history=True):
         return "{}"
+
+    def system_stats_since(self, cursor):
+        return {}, "", True
 
 
 class FakeDb:
@@ -613,6 +616,45 @@ def test_the_clients_page_lists_declared_clients_only_and_points_to_pending_appr
     html = env["client"].get("/stats.html").get_data(as_text=True)
     assert "NODE_A" in html and "10.120.130.27" not in html
     assert 'id="pending_notice"' in html and "/client_config.html" in html
+
+
+def test_the_clients_page_gets_only_the_points_it_does_not_have(env):
+    """Page Clients : chaque seconde, les 100 derniers points des 4 courbes de chaque sonde, avec ses informations
+    système et ses fils (89 Ko par seconde et par onglet, 5 sondes). Avec le curseur de sa dernière réponse, la page
+    ne reçoit plus que les nouveaux points ; sans curseur (page d'une version précédente), tout l'historique."""
+    import json
+    from lib.st_obj_cc_client import cc_client
+    from lib.webui import st_api_v1
+    probe = cc_client("CONNECTED", "x", "", False, "NODE_A", ip_address="10.0.0.1")
+    probe.system_infos, probe.thread_status = {"SYSTEM": "Linux"}, {"t1": {"group": "G"}}
+    for i in range(5):
+        probe.add_system_stats(f"2026-12-10 10:00:0{i}.000000", {"cpu_pct_usage": i, "mem_pct_free": 50,
+                                                                 "if_pct_usage_rx": 1, "if_pct_usage_tx": 2})
+    with env["app"].app_context():
+        st_api_v1._state()["dict_of_clients"]["NODE_A"] = probe
+
+    def poll(since=None):
+        data = {"ACTION": "GET_SYSTEM_STATS"}
+        if since is not None:
+            data["SINCE"] = json.dumps(since)
+        r = env["client"].post("/api", data=data, headers={"X-Requested-With": "syntraf"})
+        assert r.status_code == 200
+        return json.loads(r.json["NODE_A"])
+
+    row = poll()
+    assert row["system_stats_full"] is True and len(row["system_stats"]["cpu_pct_usage"]) == 5
+    assert row["status"] == "CONNECTED" and row["ip_address"] == "10.0.0.1"
+    assert "system_infos" not in row and "thread_status" not in row  # demandés à part (GET_SYSTEM_INFOS…)
+    probe.add_system_stats("2026-12-10 10:00:05.000000", {"cpu_pct_usage": 5, "mem_pct_free": 50,
+                                                          "if_pct_usage_rx": 1, "if_pct_usage_tx": 2})
+    row = poll({"NODE_A": row["system_stats_cursor"]})
+    assert row["system_stats_full"] is False and [v for _, v in row["system_stats"]["cpu_pct_usage"]] == [5]
+    epoch = row["system_stats_cursor"].split(":")[0]
+    for junk in ("[]", "not json", '{"NODE_A": 3}', "[" * 100000,  # SINCE illisible : tout l'historique, pas d'erreur
+                 json.dumps({"NODE_A": epoch + ":²"}), json.dumps({"NODE_A": epoch + ":" + "9" * 5000})):
+        r = env["client"].post("/api", data={"ACTION": "GET_SYSTEM_STATS", "SINCE": junk},
+                               headers={"X-Requested-With": "syntraf"})
+        assert r.status_code == 200 and json.loads(r.json["NODE_A"])["system_stats_full"] is True
 
 
 def test_addresses_that_hang_up_before_identifying_are_listed_with_the_pending_requests(env):

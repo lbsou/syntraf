@@ -2,9 +2,6 @@
 {% block title %}Stats{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/st.css">
-<script type="text/javascript" src='/static/js/d3_6_7_0.min.js'></script>
-<script type="text/javascript" src='/static/js/crossfilter_1_5_4.min.js'></script>
-<script type="text/javascript" src='/static/js/dc_4_2_7.min.js'></script>
 {% endblock %}
 {% block content %}
 {% from "_macros.html" import page_header %}
@@ -190,7 +187,8 @@
                 <td class="text-center align-middle"><div id="{{ key }}_status_since"></div></td>
                 <td class="text-center align-middle"><div id="{{ key }}_syntraf_version"></div></td>
                 <td class="text-center align-middle"><div id="{{ key }}_clock_skew"></div></td>
-                <td class="text-center align-middle"><div id="{{ key }}_ip_address"></div></td>
+                {# Adresse sélectionnée d'un clic (user-select-all) ou copiée par le bouton #}
+                <td class="text-center align-middle text-nowrap"><span class="user-select-all"><span id="{{ key }}_ip_address"></span></span><button type="button" class="btn btn-sm btn-link p-0 ms-2 align-baseline" id="{{ key }}_ip_copy" title="Copy the IP address" aria-label="Copy the IP address" onclick="copyIp('{{ key }}')"><i class="fas fa-copy" aria-hidden="true"></i></button></td>
                 <td class="text-center align-middle"><span id="{{ key }}_cpu_pct_usage"></span><small><br/></small></td>
                 <td class="text-center align-middle"><span id="{{ key }}_mem_pct_free"></span><small><br/></small></td>
                 <td class="text-center align-middle"><span id="{{ key }}_if_pct_usage_rx"></span><small><br/></small></td>
@@ -258,6 +256,90 @@ function setClock(clock, title, cls) {
     if (clock.className !== cls) clock.className = cls;
 }
 
+// Texte réécrit seulement s'il change : réécrit chaque seconde, il effaçait la sélection à la souris (l'adresse IP ne
+// pouvait pas être copiée) et faisait recalculer la page pour rien
+function setText(el, text) {
+    text = text === null || text === undefined ? "" : String(text);
+    if (el && el.textContent !== text) el.textContent = text;
+}
+
+// Courbe d'une métrique (0-100 %) : ligne SVG de w × h, x selon l'heure des points (un trou reste un trou), valeurs
+// bornées à 0-100. Un seul point : ligne horizontale.
+function sparkPoints(series, w, h) {
+    const when = d => Date.parse(String(d[0]).replace(" ", "T").slice(0, 23));
+    const ys = series.map(d => h - Math.min(100, Math.max(0, +d[1] || 0)) / 100 * h);
+    if (series.length === 1) return `0.0,${ys[0].toFixed(1)} ${w.toFixed(1)},${ys[0].toFixed(1)}`;
+    // Heures rendues croissantes : un recul de l'horloge de la sonde (pas NTP, reprise d'une VM) place le point à
+    // l'heure du précédent ; la courbe ne revient jamais en arrière ni ne sort du cadre, et les trous restent. Heure
+    // illisible, ou toutes égales : points dans leur ordre d'arrivée, à intervalles réguliers.
+    let ts = series.map(when);
+    for (let i = 1; i < ts.length; i++) ts[i] = Math.max(ts[i], ts[i - 1]);
+    if (ts.some(t => isNaN(t)) || ts[ts.length - 1] <= ts[0]) ts = series.map((d, i) => i);
+    const t0 = ts[0], span = ts[ts.length - 1] - t0;
+    return ts.map((t, i) => `${((t - t0) / span * w).toFixed(1)},${ys[i].toFixed(1)}`).join(" ");
+}
+
+// Dessinée seulement quand un point arrive. Avant : crossfilter + dc.js recréaient chaque seconde les quatre courbes de
+// chaque sonde (895 ms de script par seconde et 153 000 éléments dans la page après 23 s, avec 5 sondes au lab).
+function drawSpark(el, series) {
+    if (!el) return false;
+    if (!series || !series.length) {  // courbes vidées à la déconnexion : effacée
+        if (el.dataset.spark) { el.dataset.spark = ""; el.innerHTML = ""; }
+        return false;
+    }
+    const last = series[series.length - 1], key = `${series.length}|${last[0]}|${last[1]}`;
+    if (el.dataset.spark === key) return false;
+    el.dataset.spark = key;
+    el.innerHTML = `<svg width="100" height="20" viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true">` +
+                   `<polyline points="${sparkPoints(series, 100, 20)}" fill="none" stroke="#1f77b4" stroke-width="1.5"/></svg>`;
+    return true;
+}
+
+// Historique des courbes gardé par la page : le serveur n'envoie que les points qu'elle n'a pas (curseur de sa réponse
+// précédente), ou tout l'historique quand il ne reconnaît pas le curseur (system_stats_full, ou serveur qui ne le gère
+// pas) ; il remplace alors celui de la page. Des points partis d'un autre curseur que celui de la page (réponses
+// croisées) sont ignorés : la requête suivante les redemande. Avant, les 100 derniers points des 4 courbes de chaque sonde arrivaient
+// chaque seconde (89 Ko par seconde et par onglet avec 5 sondes).
+const SPARK_MAX = 100;
+const SERIES = {};
+function mergeStats(store, uid, row, sent) {
+    const replace = row.system_stats_full !== false || !store[uid];
+    if (!replace && store[uid].cursor !== sent) return store[uid].data;
+    if (replace) store[uid] = {data: {}};
+    const s = store[uid];
+    s.cursor = row.system_stats_cursor;
+    for (const [metric, points] of Object.entries(row.system_stats || {})) {
+        s.data[metric] = (replace ? [] : (s.data[metric] || [])).concat(points).slice(-SPARK_MAX);
+    }
+    return s.data;
+}
+
+// Copie dans le presse-papiers ; hors HTTPS (et hors localhost) le navigateur refuse navigator.clipboard : copie par
+// une zone de texte temporaire
+async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch (e) {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        let ok = false;
+        try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+        area.remove();
+        return ok;
+    }
+}
+
+async function copyIp(client_uid) {
+    const ip = (document.getElementById(client_uid + '_ip_address') || {}).textContent || "";
+    if (!ip) { st.toast("No IP address known for this client yet.", "warning"); return; }
+    if (await copyText(ip)) st.toast(`IP address ${ip} copied.`, "info");
+    else st.toast("Copy refused by the browser: select the address with a click, then Ctrl+C.", "warning");
+}
+
 // Bulle Bootstrap de l'état : créée une fois ; ensuite, seul son texte change, et seulement s'il change
 function statusTip(el, text) {
     if (el.dataset.tip === text) return;
@@ -267,18 +349,49 @@ function statusTip(el, text) {
     else new bootstrap.Tooltip(el, {title: text});
 }
 
+// Texte de la réponse ; requête abandonnée après ms millisecondes sans rien recevoir (connexion morte), en-têtes et
+// corps : sans délai, elle pouvait rester pendante et, avec la garde ci-dessous, plus aucun rafraîchissement ne
+// partait. Un délai d'inactivité : l'historique complet de nombreuses sondes sur un lien lent arrive en plus de ms,
+// et une durée totale de ms l'abandonnait à chaque fois (page vide). Plafond large en plus (total) : une réponse au
+// goutte-à-goutte ne bloque pas la page sans fin.
+async function fetchWithTimeout(url, opts, ms, total = 120000) {
+    const ctl = new AbortController();
+    let timer = null;
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), ms); };
+    const ceiling = setTimeout(() => ctl.abort(), total);
+    arm();
+    try {
+        const response = await fetch(url, Object.assign({}, opts, {signal: ctl.signal}));
+        if (!response.body || !response.body.getReader) return await response.text();
+        const reader = response.body.getReader(), decoder = new TextDecoder();
+        let text = "";
+        for (;;) {
+            arm();
+            const {done, value} = await reader.read();
+            if (done) return text + decoder.decode();
+            text += decoder.decode(value, {stream: true});
+        }
+    } finally { clearTimeout(timer); clearTimeout(ceiling); }
+}
+
+// Une requête à la fois : une réponse lente ne fait pas partir une seconde demande avec le même curseur
+let statsPending = false;
 async function update_system_stats() {
+    if (statsPending) return;
+    statsPending = true;
+    try { await fetch_system_stats(); } finally { statsPending = false; }
+}
+
+async function fetch_system_stats() {
 
     const fd = new FormData();
     fd.append('ACTION', "GET_SYSTEM_STATS");
+    const cursors = {};
+    for (const [uid, s] of Object.entries(SERIES)) if (s.cursor) cursors[uid] = s.cursor;
+    fd.append('SINCE', JSON.stringify(cursors));
 
-    // send `POST` request
-    const response = await fetch('/api', {headers: {'X-Requested-With': 'syntraf'},
-        method: 'POST',
-        body: fd
-    })
-
-    var system_stats = await response.text();
+    var system_stats = await fetchWithTimeout('/api', {headers: {'X-Requested-With': 'syntraf'}, method: 'POST', body: fd},
+                                              10000);
 
     if ("E1001" == system_stats) {
         $('#modal_system_stats_empty').modal('show');
@@ -292,7 +405,7 @@ async function update_system_stats() {
             data = JSON.parse(data)
 
             // Sonde en pause : connectée, mais sans aucune mesure
-            document.getElementById(client_uid + '_status').textContent = data['status'] + (data['paused'] ? " - PAUSED" : "");
+            setText(document.getElementById(client_uid + '_status'), data['status'] + (data['paused'] ? " - PAUSED" : ""));
             const pause = document.getElementById(client_uid + '_pause');
             if (pause) {
                 pause.dataset.paused = data['paused'] ? "1" : "0";
@@ -328,83 +441,18 @@ async function update_system_stats() {
                 document.getElementById(client_uid + '_ip_address').className = "text-muted";
             }
 
-            document.getElementById(client_uid + '_status_since').textContent = st.time(data['status_since']);
-            document.getElementById(client_uid + '_syntraf_version').textContent = data['syntraf_version'];
-            document.getElementById(client_uid + '_ip_address').textContent = data['ip_address'];
+            setText(document.getElementById(client_uid + '_status_since'), st.time(data['status_since']));
+            setText(document.getElementById(client_uid + '_syntraf_version'), data['syntraf_version']);
+            setText(document.getElementById(client_uid + '_ip_address'), data['ip_address']);
 
-
-        }
-
-        const timeConv = d3.timeParse("%Y-%m-%d %H:%M:%S.%f");
-        for (let [client_uid, data] of Object.entries(system_stats)) {
-          data = JSON.parse(data)
-          // Un client sans statistiques (pas encore reçues) est sauté : avant, il interrompait la boucle et les
-          // clients suivants n'avaient plus de courbes
-          const stats = data['system_stats'] || {};
-          for (const metric of ["cpu_pct_usage", "mem_pct_free", "if_pct_usage_rx", "if_pct_usage_tx"]) {
-              if ((stats[metric] || []).length >= 1) {
-                  try { render_chart_for_metric(client_uid, data, metric, timeConv); }
-                  catch (e) { console.warn("sparkline", client_uid, metric, e); }
-              }
-          }
+            // Un client sans statistiques (pas encore reçues) est sauté ; une courbe en erreur n'arrête pas les autres
+            const stats = mergeStats(SERIES, client_uid, data, cursors[client_uid]);
+            for (const metric of ["cpu_pct_usage", "mem_pct_free", "if_pct_usage_rx", "if_pct_usage_tx"]) {
+                try { drawSpark(document.getElementById(client_uid + "_" + metric), stats[metric]); }
+                catch (e) { console.warn("sparkline", client_uid, metric, e); }
+            }
         }
     }
-}
-
-function render_chart_for_metric(client_uid, data_client, metric, timeConv) {
-
-    //console.log(typeof(data_client[metric]));
-    //console.log(data_client[metric]);
-    //console.log(data_client[metric]);
-    //console.log(data_client[metric][0]);
-
-    console.log(data_client['system_stats'][metric]);
-
-    var minDate = new Date(data_client['system_stats'][metric][0][0]);
-    var maxDate = new Date(data_client['system_stats'][metric][data_client['system_stats'][metric].length - 1][0]);
-
-    //minDate.setSeconds(minDate.getSeconds() - 1);
-    //maxDate.setSeconds(maxDate.getSeconds() + 1);
-
-    //data_client[metric].unshift({timestamp: minDate, value: 0})
-    //data_client[metric].push({timestamp: maxDate, value: 0})
-
-    //console.log(minDate + " " + maxDate);
-
-    // convert all date
-    data_client['system_stats'][metric].forEach(function(d) {
-        d[0] = timeConv(d[0]);
-        //d.timestamp = new Date(d.timestamp).getTime()/1000; // Convert to EPOCH
-    });
-
-    //console.log(data_client[metric]);
-
-     xf_cpu = crossfilter(data_client['system_stats'][metric])
-     xf_cpu_by_value = xf_cpu.dimension(function(d) {return +d[1];});
-     xf_cpu_by_timestamp = xf_cpu.dimension(function(d) {return d[0];});
-     dimension_group = xf_cpu_by_timestamp.group().reduceSum(function(d) {return +d[1]})
-
-    //console.log(dimension_group.top(100));
-
-     minVal = dimension_group.all()[0]['key'];
-     maxVal = dimension_group.all()[dimension_group.all().length - 1]['key'];
-
-    //console.log(minVal + " - " + maxVal);
-
-    delete lineChart;
-    lineChart = new dc.LineChart("#" + client_uid + "_" + metric);
-    lineChart
-      .width(100)
-      .height(20)
-      .margins({left: -1, top: 0, right: 0, bottom: 0})
-      .brushOn(false)
-      .dimension(xf_cpu_by_timestamp)
-      .group(dimension_group)
-      .x(d3.scaleTime().domain([minVal, maxVal]))
-      .y(d3.scaleLinear().domain([0, 100]))
-      lineChart.renderArea(false);
-    lineChart.ordinalColors(d3.schemeCategory10);
-    lineChart.render();
 }
 
 async function toggle_pause(client) {
@@ -549,7 +597,6 @@ async function get_thread_status(source)
     }
     else {
             thread_status = JSON.parse(thread_status);
-            console.log(thread_status);
 
             // Rempli à la main : l'API DataTables n'est plus chargée depuis le passage à bootstrap-table.
             const body = document.querySelector('#table_thread_status tbody');
