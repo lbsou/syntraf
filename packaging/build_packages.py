@@ -96,10 +96,51 @@ def platforms_of(target, role):
     return t.get(f"{role}_platforms") or t["platforms"]
 
 
+def _project(name):
+    """Nom de projet normalisé (PEP 503) : « Flask », « influxdb_client » → « flask », « influxdb-client »."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _requirement_lines(path, seen=None):
+    """Lignes utiles d'un fichier d'exigences, « -r fichier » suivis (dans le dépôt)."""
+    seen = seen if seen is not None else set()
+    if path in seen:
+        return []
+    seen.add(path)
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line.startswith("-r "):
+            out += _requirement_lines(path.parent / line[3:].strip(), seen)
+        elif line:
+            out.append(line)
+    return out
+
+
+def pinned(role):
+    """{projet normalisé: version} des exigences « projet==version » du rôle."""
+    found = {}
+    for line in _requirement_lines(ROOT / ROLES[role]["requirements"]):
+        name, sep, version = line.partition("==")
+        if sep:
+            found[_project(name.strip())] = version.split(";")[0].strip()
+    return found
+
+
+def missing_wheels(wheel_files, role):
+    """Exigences épinglées sans leur roue (« projet==version ») : pip install --no-index les refuserait à
+    l'installation. Nom de fichier d'une roue : projet-version-tags.whl."""
+    have = {(_project(Path(w).name.split("-")[0]), Path(w).name.split("-")[1]) for w in wheel_files}
+    return [f"{name}=={version}" for name, version in sorted(pinned(role).items()) if (name, version) not in have]
+
+
 def wheels(target, role):
-    """Wheels des dépendances pour la plateforme et le Python cibles (pip download, binaires seulement)."""
+    """Wheels des dépendances pour la plateforme et le Python cibles (pip download, binaires seulement). Cache propre
+    aux exigences : une exigence changée ne ressert pas les roues d'avant (0.45.387 : cryptography 51.0.1 exigé,
+    roue 50.0.2 livrée, installation impossible)."""
     platforms = platforms_of(target, role)
-    out = CACHE / "wheels" / f"{target}-{role}-{platforms[0]}"  # nouvelle plateforme : nouveau cache
+    digest = hashlib.sha256("\n".join(_requirement_lines(ROOT / ROLES[role]["requirements"])).encode()).hexdigest()[:10]
+    out = CACHE / "wheels" / f"{target}-{role}-{platforms[0]}-{digest}"  # plateforme ou exigences : nouveau cache
     if out.exists() and any(out.glob("*.whl")):
         return out
     out.mkdir(parents=True, exist_ok=True)
@@ -599,6 +640,9 @@ def build(target, role, version):
         a.add_file("uninstall.sh", templates / "uninstall.sh", 0o755)
     a.add_file("README.txt", templates / "README.txt")
     wheel_files = sorted(wheels(target, role).glob("*.whl"))
+    missing = missing_wheels(wheel_files, role)
+    if missing:
+        sys.exit(f"roues absentes pour {target}/{role} : {', '.join(missing)} (pip install --no-index échouerait)")
     for name, data in third_party_files(target, role, wheel_files):  # licences des tiers : avec le code installé
         if name == "THIRD_PARTY_NOTICES.txt":
             a.add_bytes("THIRD_PARTY_NOTICES.txt", data)  # à côté de README.txt, lisible avant l'installation

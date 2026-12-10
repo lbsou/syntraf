@@ -406,3 +406,44 @@ def test_the_server_notice_names_no_web_library_the_package_no_longer_carries(tm
     assert "modified by SYNTRAF: Google Fonts import removed" in " ".join(licenses.split())
     css = (bp.ROOT / "lib/webui/static/bootstrap5/bootswatch_darkly_5.min.css").read_text(encoding="utf-8")
     assert "fonts.googleapis" not in css
+
+
+# --- Roues des paquets d'installation : cryptography 51.0.1 exigé, 50.0.2 livré (0.45.387 et 0.45.392) ---
+# Le cache des roues ne dépendait que de la plateforme : après le changement d'exigence, il resservait les roues
+# 50.0.2, et « pip install --no-index -r requirements.txt » (install.sh, install.ps1) ne trouvait pas 51.0.1.
+
+def test_the_pinned_requirements_of_a_role_follow_the_included_files(tmp_path, monkeypatch):
+    (tmp_path / "requirements_client.txt").write_text("psutil==7.2.2\n# note\ncryptography==50.0.2\n")
+    (tmp_path / "requirements_server.txt").write_text("-r requirements_client.txt\nFlask==3.1.3\ninfluxdb_client==1.50.0\n")
+    monkeypatch.setattr(bp, "ROOT", tmp_path)
+    assert bp.pinned("probe") == {"psutil": "7.2.2", "cryptography": "50.0.2"}
+    assert bp.pinned("server") == {"psutil": "7.2.2", "cryptography": "50.0.2", "flask": "3.1.3",
+                                   "influxdb-client": "1.50.0"}
+
+
+def test_a_pinned_requirement_without_its_wheel_is_reported(tmp_path, monkeypatch):
+    (tmp_path / "requirements_client.txt").write_text("psutil==7.2.2\ntoml==0.10.2\ncryptography==51.0.1\n")
+    monkeypatch.setattr(bp, "ROOT", tmp_path)
+    files = [Path(n) for n in ("cryptography-50.0.2-cp311-abi3-win_amd64.whl", "psutil-7.2.2-cp37-abi3-win_amd64.whl",
+                               "toml-0.10.2-py2.py3-none-any.whl")]
+    assert bp.missing_wheels(files, "probe") == ["cryptography==51.0.1"]
+    files[0] = Path("cryptography-51.0.1-cp311-abi3-win_amd64.whl")
+    assert bp.missing_wheels(files, "probe") == []
+
+
+def test_the_wheel_cache_changes_with_the_requirements(tmp_path, monkeypatch):
+    (tmp_path / "requirements_client.txt").write_text("cryptography==50.0.2\n")
+    monkeypatch.setattr(bp, "ROOT", tmp_path)
+    monkeypatch.setattr(bp, "CACHE", tmp_path / "cache")
+    calls = []
+
+    def fake_run(cmd, **kw):  # pip download : une roue factice dans le dossier demandé
+        dest = Path(cmd[cmd.index("--dest") + 1])
+        calls.append(dest)
+        (dest / "x-1.0-py3-none-any.whl").write_bytes(b"x")
+    monkeypatch.setattr(bp.subprocess, "run", fake_run)
+    first = bp.wheels("windows-x86_64", "probe")
+    assert bp.wheels("windows-x86_64", "probe") == first and len(calls) == 1  # même exigences : cache
+    (tmp_path / "requirements_client.txt").write_text("cryptography==51.0.1\n")
+    second = bp.wheels("windows-x86_64", "probe")
+    assert second != first and len(calls) == 2  # exigence changée : nouveau téléchargement
