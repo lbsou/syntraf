@@ -117,6 +117,18 @@ def test_inbound_blocked_asks_for_the_firewall_or_behind_nat():
     assert r["failed"] == "reach" and "behind a NAT" in r["action"]
 
 
+def test_blocked_at_an_address_it_no_longer_has_points_to_the_address_not_the_firewall():
+    """Production 2026-12-12 : W34650 a changé d'adresse (10.2.82.154 → 10.2.81.31) ; adresse préférée et adresses
+    forcées visaient l'ancienne, le test d'accessibilité échouait là, et le diagnostic disait « ouvrez le pare-feu »."""
+    blocked = {"verdict": "blocked", "at": NOW - 600, "address": "10.2.82.154", "services": {}, "reply_lost": None}
+    r = sd.diagnose(healthy(reach=blocked, own_addresses=["10.2.81.31", "10.2.96.160"],
+                            peer_addresses=[{"peer": "A", "address": "10.2.82.154", "reason": "forced"},
+                                            {"peer": "B", "address": "10.2.82.154", "reason": "preferred"}]))
+    assert r["failed"] == "reach"
+    assert "10.2.82.154" in r["cause"] and "no longer has" in r["cause"]
+    assert "firewall" not in r["action"] and "Addresses" in r["action"]
+
+
 def test_never_tested_is_only_information():
     r = sd.diagnose(healthy(reach=None))
     assert by_id(r)["reach"]["status"] == "info" and r["status"] == "ok"

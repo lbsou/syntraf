@@ -150,6 +150,10 @@ def diagnose(f):
         if lost:
             others = ", ".join(sorted(own - {lost.get("address")})) or "another of its addresses"
             put("reach", "fail", f"Its peers reach it at {lost.get('address')} and it receives their UDP, but its replies do not come back{age}: it answers by another interface", f"Set the preferred address of {uid} to the one its peers should use ({others}) on the Clients page (Addresses)")
+        elif reach.get("verdict") == "blocked" and own and reach.get("address") and reach["address"] not in own:
+            # adresse préférée ou forcée périmée (sonde dynamique qui a changé d'adresse) : le pare-feu n'y est pour
+            # rien, personne ne répond plus à cette adresse (W34650, production 2026-12-12)
+            put("reach", "fail", f"Its peers could not reach it at {reach['address']}, an address it no longer has{age}: it now has {', '.join(sorted(own))}", f"Remove or correct the preferred and forced addresses of {uid} on the Clients page (Addresses)")
         elif reach.get("verdict") == "blocked":
             put("reach", "fail", f"Its peers could not reach any of its ports at {reach.get('address')}{age}", "Open the ports of its services in the firewall, or declare it behind a NAT (outbound only)")
         elif reach.get("verdict") == "partial":
