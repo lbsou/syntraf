@@ -111,14 +111,14 @@ if (-not $userMode) {
 Get-CimInstance Win32_Process | Where-Object { Test-UnderPrefix $_.ExecutablePath } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 # S016 : sous le superviseur, SYNTRAF range ses données persistantes dans <préfixe>\app (crypto\ : clés X509 épinglées,
-# clés RSA iperf3, certificats web ; paths.json ; reachability.json). Sans -Purge elles sont mises à l'abri par
+# clés RSA iperf3, certificats web ; paths.json ; reachability.json ; host_selftests.json). Sans -Purge elles sont mises à l'abri par
 # déplacement (même volume : renommage, droits et ACL conservés, aucune copie) dans <préfixe>\.syntraf-preserved, le
 # reste de <préfixe> est supprimé, et la prochaine installation les remet dans <préfixe>\app. Règle de conflit (la même
 # que install.ps1) : un élément présent dans app est celui EN SERVICE et gagne ; si .syntraf-preserved contient déjà le
 # même élément, celui-ci y est écarté en <élément>.old-<horodatage> (jamais effacé, avertissement). Une erreur arrête le
 # script avant toute suppression. Exception : si .syntraf-preserved\.install-in-progress d'une installation interrompue
 # est là, l'élément conservé gagne aussi (celui d'app est écarté en .old-*). -Purge supprime <préfixe> entièrement.
-function Get-AppDataItems { "crypto", "paths.json", "reachability.json" }
+function Get-AppDataItems { "crypto", "paths.json", "reachability.json", "host_selftests.json" }
 
 function Save-AppData([string]$PrefixDir) {
     $app = Join-Path $PrefixDir "app"; $keep = Join-Path $PrefixDir ".syntraf-preserved"

@@ -679,6 +679,23 @@ def client_command_host_selftest(_config, received_data, dict_data_to_send_to_se
         q, p, DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE))
 
 
+def client_command_host_selftest_stop(_config, received_data, dict_data_to_send_to_server):
+    """Arrêt de l'auto-test du poste demandé depuis le diagnostic : son client iperf3 est interrompu, le résultat
+    (partiel) part STOPPED ; un tir inconnu de ce processus ou déjà fini (résultat peut-être perdu) est répondu tout
+    de suite, STOPPED sans mesure."""
+    from lib import st_host_selftest, st_outage
+    payload = received_data.get('PAYLOAD')
+    run_id = payload.get("RUN_ID") if isinstance(payload, dict) else None
+    if not st_host_selftest.RUN_ID_RE.fullmatch(str(run_id or "")):
+        client_log.warning("HOST SELF-TEST STOP REFUSED: bad run id")
+        return
+    state = st_host_selftest.stop_run(run_id)
+    client_log.info(f"HOST SELF-TEST {run_id} STOP: {state.upper()}")
+    if state in ("unknown", "finished"):
+        st_outage.enqueue(dict_data_to_send_to_server, st_host_selftest.stopped_point(_config, run_id),
+                          DefaultValues.DEFAULT_CLIENT_METRICS_QUEUE_SIZE)
+
+
 def client_command_path_trace(_config, received_data, dict_data_to_send_to_server):
     """Trace du chemin vers une autre sonde, demandée par le serveur : vérifiée, puis lancée dans un fil à part."""
     from lib import st_paths, st_outage
@@ -825,7 +842,8 @@ def client_key_proof(_config):
 # Capacités annoncées au serveur : LIVE_CONFIG, configuration reçue en direct (NEWCONFIG) sans reconnexion ;
 # FLOW_SWITCHES, connecteur sans iperf3 (IPERF3 = false) ou sans echo (ECHO = false) — lib/st_disabled_flows.py
 CLIENT_CAPABILITIES = ("LIVE_CONFIG", "FLOW_SWITCHES", "TARGETS",  # TARGETS : cibles externes (st_targets)
-                       "HOST_SELFTEST")  # auto-test du poste (st_host_selftest)
+                       "HOST_SELFTEST",  # auto-test du poste (st_host_selftest)
+                       "HOST_SELFTEST_V2")  # auto-test : durée choisie (1 h), arrêt, détail par seconde
 
 
 def client_no_inbound_greeting(_config):
@@ -1351,6 +1369,9 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
 
                 elif received_data['COMMAND'] == "HOST_SELFTEST":
                     client_command_host_selftest(_config, received_data, dict_data_to_send_to_server)
+
+                elif received_data['COMMAND'] == "HOST_SELFTEST_STOP":
+                    client_command_host_selftest_stop(_config, received_data, dict_data_to_send_to_server)
 
                 elif received_data['COMMAND'] == "TARGETS":
                     client_command_targets(_config, received_data, dict_data_to_send_to_server)
@@ -1959,6 +1980,15 @@ def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, s
     # The others stay queued for the next polls.
     sent_an_action = False
     action = next_command(dict_of_commands_for_network_clients, client_uid)
+    if action is None:  # arrêt d'auto-test demandé : tenu par son carnet (survit à un redémarrage du serveur)
+        try:
+            from lib import st_host_selftest
+            stop_id = st_host_selftest.next_stop(client_uid)
+        except Exception as exc:  # noqa: BLE001 - le carnet ne doit jamais couper la session d'une sonde
+            server_log.warning(f"HOST SELF-TEST STOP OF {client_uid} NOT CHECKED: {type(exc).__name__}: {exc}")
+            stop_id = None
+        if stop_id:
+            action = {"ACTION": "HOST_SELFTEST_STOP", "RUN_ID": stop_id}
     if action is not None:
         server_log.info(f"SENDING THE ACTION '{action['ACTION']}' TO THE CLIENT {client_uid}")  # jamais le contenu (jeton)
         if action['ACTION'] == "RECONNECT_CLIENT":
@@ -1985,11 +2015,15 @@ def server_awaiting_commands(client_uid, dict_of_commands_for_network_clients, s
             sent_an_action = True
         elif action['ACTION'] == "HOST_SELFTEST":  # auto-test du poste (lib/st_host_selftest.py)
             from lib import st_host_selftest
-            if st_host_selftest.still_wanted(client_uid, action.get("RUN_ID")):
+            if st_host_selftest.still_wanted(client_uid, action.get("RUN_ID")):  # envoi réservé (sent_at posé)
                 send({k: v for k, v in action.items() if k != "ACTION"}, "HOST_SELFTEST")
                 sent_an_action = True
-            else:  # demande expirée : la sonde n'en saura rien, le serveur l'a déjà comptée comme sans réponse
-                server_log.info(f"HOST SELF-TEST OF {client_uid} DROPPED: REQUESTED MORE THAN {st_host_selftest.TIMEOUT_S} S AGO")
+            else:  # demande expirée ou arrêtée : la sonde n'en saura rien, le serveur l'a close
+                server_log.info(f"HOST SELF-TEST OF {client_uid} DROPPED: STOPPED, OR REQUESTED MORE THAN "
+                                f"{st_host_selftest.SEND_SLACK_S} S AGO")
+        elif action['ACTION'] == "HOST_SELFTEST_STOP":  # arrêt de l'auto-test (sondes HOST_SELFTEST_V2)
+            send({"RUN_ID": action.get("RUN_ID")}, "HOST_SELFTEST_STOP")
+            sent_an_action = True
         elif action['ACTION'] == "NEWCONFIG":  # flux changés : la configuration du moment, sans reconnexion
             sent_an_action = generated is not None and _config is not None and                 send_config(generated, client_uid, sckt, _config)
         elif action['ACTION'] == "PATH_TRACE":  # trace du chemin vers une autre sonde (lib/st_paths.py)

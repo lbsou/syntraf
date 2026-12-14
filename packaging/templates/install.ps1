@@ -139,7 +139,7 @@ if (-not $NoService) {
 New-Item -ItemType Directory -Force $Prefix, $DataDir, $logDir, $dataSub | Out-Null
 
 # S016 : sous le superviseur, SYNTRAF range ses données persistantes dans <préfixe>\app (crypto\ : clés X509 épinglées,
-# clés RSA iperf3, certificats web ; paths.json ; reachability.json), que cette installation efface. Elles sont donc
+# clés RSA iperf3, certificats web ; paths.json ; reachability.json ; host_selftests.json), que cette installation efface. Elles sont donc
 # mises à l'abri avant l'effacement (déplacement dans <préfixe>\.syntraf-preserved, même volume : renommage, droits
 # conservés, aucune copie) et remises dans le nouveau <préfixe>\app ensuite ; uninstall.ps1 (sans -Purge) laisse le même
 # dossier. Règle de conflit unique (la même dans uninstall.ps1) : un élément présent dans app est celui EN SERVICE et
@@ -147,7 +147,7 @@ New-Item -ItemType Directory -Force $Prefix, $DataDir, $logDir, $dataSub | Out-N
 # (jamais effacé, avertissement). Exception : si .syntraf-preserved\.install-in-progress est là (installation précédente
 # interrompue entre la mise à l'abri et la remise en place, le service a pu recréer une identité dans app), l'élément
 # CONSERVÉ gagne et celui d'app est écarté en .old-*. Une erreur arrête le script.
-function Get-AppDataItems { "crypto", "paths.json", "reachability.json" }
+function Get-AppDataItems { "crypto", "paths.json", "reachability.json", "host_selftests.json" }
 
 function Save-AppData([string]$PrefixDir) {
     $app = Join-Path $PrefixDir "app"; $keep = Join-Path $PrefixDir ".syntraf-preserved"

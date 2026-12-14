@@ -2775,32 +2775,82 @@ def request_reachability(state, body, actor):
     return rec
 
 
-def request_host_selftest(state, uid, actor):
-    """Auto-test du poste de la sonde uid (lib/st_host_selftest.py) : une action en file, un seul à la fois."""
-    from lib import st_host_selftest as hst
+def _selftest_probe(state, uid):
+    """(sonde connectée ou None, ses capacités) ; 404 si la sonde n'existe pas."""
     known = {c.get("UID") for c in state["config"].get("SERVER_CLIENT", [])} | set(state.get("dict_of_clients") or {})
     if uid not in known:
         raise OpError(404, f"Client '{uid}' not found")
-    obj = state["dict_of_clients"].get(uid)
-    if obj is None or getattr(obj, "status", "") != "CONNECTED":
+    obj = (state.get("dict_of_clients") or {}).get(uid)
+    connected = obj is not None and getattr(obj, "status", "") == "CONNECTED"
+    return (obj if connected else None), set(getattr(obj, "capabilities", None) or ())
+
+
+def request_host_selftest(state, uid, actor, params=None):
+    """Auto-test du poste de la sonde uid (lib/st_host_selftest.py) : une action en file, un seul à la fois.
+    params : {RATE_MBPS, DURATION_S}, chacun facultatif (débit proposé, 30 s par passe)."""
+    from lib import st_host_selftest as hst
+    obj, caps = _selftest_probe(state, uid)
+    if obj is None:
         raise OpError(409, f"Probe '{uid}' is not connected")
-    if hst.CAPABILITY not in (getattr(obj, "capabilities", None) or ()):
+    if hst.CAPABILITY not in caps:
         raise OpError(409, f"Probe '{uid}' is too old for the host self-test: update it")
-    command = hst.new_command(hst.plan(state.get("_dict_by_node_generated_config") or {}, uid))
-    if not hst.reserve(uid, command):  # vérifié et réservé d'un bloc : deux demandes simultanées, une seule part
+    proposed = hst.plan(state.get("_dict_by_node_generated_config") or {}, uid)
+    try:
+        rate, duration = hst.requested(params if isinstance(params, dict) else {}, proposed["RATE_BPS"])
+    except ValueError as exc:
+        raise OpError(400, str(exc))
+    if duration > hst.OLD_MAX_DURATION_S and hst.CAPABILITY_V2 not in caps:
+        raise OpError(409, f"Probe '{uid}' runs at most {hst.OLD_MAX_DURATION_S} seconds per pass: update it for a longer self-test")
+    command = hst.new_command(dict(proposed, RATE_BPS=rate), duration)
+    if not hst.reserve(uid, command, actor=actor):  # vérifié et réservé d'un bloc : deux demandes simultanées, une seule part
         raise OpError(409, f"A self-test of probe '{uid}' is already running")
     st_cc_commands.enqueue(state.setdefault("dict_of_commands_for_network_clients", {}), uid, command)
     store.log_event(state["config_file_path"], actor, "HOST_SELFTEST",
-                    f"Host self-test of {uid} requested ({command['RATE_BPS']} bit/s, {command['LENGTH']} bytes)")
+                    f"Host self-test of {uid} requested ({command['RATE_BPS']} bit/s, {command['LENGTH']} bytes, {duration} s per pass)")
+    return hst.status(uid)
+
+
+def stop_host_selftest(state, uid, actor):
+    """Arrête l'auto-test en cours de uid : annulé s'il n'est pas encore parti, sinon arrêté par la sonde."""
+    from lib import st_host_selftest as hst
+    obj, caps = _selftest_probe(state, uid)
+    outcome = hst.stop(uid, can_stop=hst.CAPABILITY_V2 in caps)  # vérifié et décidé d'un bloc
+    if outcome is None:
+        raise OpError(409, f"No self-test of probe '{uid}' is running")
+    if outcome == "refused":
+        raise OpError(409, f"Probe '{uid}' is too old to stop a self-test: it ends by itself")
+    # "stopping" : l'action HOST_SELFTEST_STOP part au prochain échange avec la sonde (st_mesh, next_stop)
+    store.log_event(state["config_file_path"], actor, "HOST_SELFTEST", f"Host self-test of {uid} stopped")
     return hst.status(uid)
 
 
 def host_selftest_status(state, uid):
+    """Dernier résultat, test en cours, débit proposé, limites de la sonde et historique."""
     from lib import st_host_selftest as hst
-    known = {c.get("UID") for c in state["config"].get("SERVER_CLIENT", [])} | set(state.get("dict_of_clients") or {})
-    if uid not in known:
-        raise OpError(404, f"Client '{uid}' not found")
-    return hst.status(uid)
+    obj, caps = _selftest_probe(state, uid)
+    proposed = hst.plan(state.get("_dict_by_node_generated_config") or {}, uid)
+    v2 = hst.CAPABILITY_V2 in caps
+    return hst.status(uid) | {
+        "plan": {"RATE_MBPS": round(proposed["RATE_BPS"] / 1e6, 2), "LENGTH": proposed["LENGTH"],
+                 "DURATION_S": hst.DURATION_S},
+        "connected": obj is not None, "capable": hst.CAPABILITY in caps, "can_stop": v2,
+        "max_duration_s": hst.MAX_DURATION_S if v2 else hst.OLD_MAX_DURATION_S,
+        "history": hst.history(uid)}
+
+
+def host_selftests_overview(state):
+    """Une ligne par sonde (déclarée ou connectée) : auto-test en cours, dernier résultat, nombre de tests gardés."""
+    from lib import st_host_selftest as hst
+    clients = state.get("dict_of_clients") or {}
+    uids = {c.get("UID") for c in state["config"].get("SERVER_CLIENT", []) if c.get("UID")} | set(clients)
+    rows = hst.overview(uids)
+    for r in rows:
+        obj = clients.get(r["uid"])
+        caps = set(getattr(obj, "capabilities", None) or ())
+        r.update(connected=obj is not None and getattr(obj, "status", "") == "CONNECTED",
+                 capable=hst.CAPABILITY in caps, can_stop=hst.CAPABILITY_V2 in caps,
+                 known=r["uid"] in uids)
+    return rows
 
 
 def tcp_tests_status(state):

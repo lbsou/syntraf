@@ -602,13 +602,24 @@ def client_diagnosis(uid):
 
 @st_api_v1.get("/clients/<uid>/host-selftest")
 def client_host_selftest(uid):
-    """Dernier auto-test du poste de la sonde (iperf3 en boucle locale) et celui en cours."""
+    """Dernier auto-test du poste de la sonde (iperf3 en boucle locale), celui en cours et l'historique."""
     return jsonify(ops.host_selftest_status(_state(), uid))
 
 
 @st_api_v1.post("/clients/<uid>/host-selftest")
 def request_client_host_selftest(uid):
-    return jsonify(ops.request_host_selftest(_state(), uid, _actor())), 202
+    return jsonify(ops.request_host_selftest(_state(), uid, _actor(), _body())), 202
+
+
+@st_api_v1.post("/clients/<uid>/host-selftest/stop")
+def stop_client_host_selftest(uid):
+    return jsonify(ops.stop_host_selftest(_state(), uid, _actor()))
+
+
+@st_api_v1.get("/host-selftests")
+def host_selftests():
+    """Auto-tests du poste de toutes les sondes : en cours, dernier résultat."""
+    return jsonify({"probes": ops.host_selftests_overview(_state())})
 
 
 @st_api_v1.get("/diagnostic-bundle")
@@ -1016,8 +1027,11 @@ OPENAPI = {
         "/api/v1/clients/{uid}/host-selftest": {
             "get": _op("Last host self-test of a probe (UDP over its loopback, default then larger buffer) and the "
                        "one running", params=("uid",)),
-            "post": _op("Run the host self-test of a connected probe: does the host keep up without the network?",
-                        params=("uid",))},
+            "post": _op("Run the host self-test of a connected probe: does the host keep up without the network? "
+                        "Optional {RATE_MBPS, DURATION_S} (seconds per pass, up to 3600)", True, params=("uid",))},
+        "/api/v1/clients/{uid}/host-selftest/stop": {
+            "post": _op("Stop the running host self-test of a probe", params=("uid",))},
+        "/api/v1/host-selftests": {"get": _op("Host self-tests of every probe: running, last result")},
         "/api/v1/config/clients/{uid}/addresses": {
             "get": _op("Addresses of a probe (learned from its interfaces, seen by the server, added by hand) and the "
                        "address each peer uses to reach it, with the reason (forced, same_network, declared)"),

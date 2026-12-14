@@ -27,18 +27,61 @@
     <p class="small text-white-50" id="dg_when"></p>
 </section>
 
-<section id="hs_section" class="mt-4" hidden>
+<section id="hs_section" class="mt-4">
     <h2 class="h5"><i class="fas fa-microchip me-1"></i>Host self-test</h2>
-    <p class="small text-white-50 mb-2">Does the probe host keep up, without the network? iperf3 sends UDP over the probe's own loopback at the rate it receives from its peers (× 1.5), first with the default UDP buffer, then with a larger one. Loss here owes nothing to the network. Both iperf3 run on the host: the test is harder than reality. About 30 seconds, during which it loads the probe: its own measurements may show it.</p>
-    <button type="button" class="btn btn-outline-primary btn-sm" id="hs_run"><i class="fas fa-play me-1"></i>Test the host</button>
-    <span class="small ms-2" id="hs_state" aria-live="polite"></span>
-    <div id="hs_result" class="mt-3" hidden>
-        <div id="hs_verdict" class="alert mb-2"></div>
-        <table class="table table-sm align-middle w-auto">
-            <thead><tr><th>UDP buffer</th><th>Loss</th><th>Received</th><th>CPU (sender / receiver)</th></tr></thead>
-            <tbody id="hs_rows"></tbody>
+    <p class="small text-white-50 mb-1">Does the probe host keep up, without the network? iperf3 sends UDP over the probe's own loopback, first with the default UDP buffer, then, only if more than 0.1% of the datagrams were lost, with a larger one. Loss here owes nothing to the network. Both iperf3 run on the host: the test is harder than reality, and it loads the probe while it runs: its own measurements may show it.</p>
+    <p class="small text-white-50 mb-2">Losses on a host come in bursts, when the receiver stalls longer than its buffer lasts. A longer test catches the rare ones, and the seconds with loss tell a host that never keeps up from one that stalls now and then.</p>
+    <div class="alert alert-warning small py-1" id="hs_list_error" hidden></div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle">
+            <thead><tr><th>Probe</th><th>State</th><th>Last test</th><th>Bandwidth</th><th>Duration per pass</th><th>Loss (default / larger buffer)</th><th>Seconds with loss</th><th>Verdict</th><th></th></tr></thead>
+            <tbody id="hs_table"></tbody>
         </table>
-        <p class="small text-white-50" id="hs_when"></p>
+    </div>
+
+    <div id="hs_detail" class="card bg-transparent border-secondary mt-3" hidden>
+        <div class="card-body">
+            <h3 class="h6" id="hs_title"></h3>
+            <form id="hs_form" class="row g-2 align-items-end" novalidate>
+                <div class="col-sm-3">
+                    <label for="hs_rate" class="form-label">Bandwidth (Mb/s)</label>
+                    <input type="number" class="form-control form-control-sm" id="hs_rate" min="0.1" max="2000" step="any">
+                </div>
+                <div class="col-sm-2">
+                    <label for="hs_duration" class="form-label">Duration per pass</label>
+                    <input type="number" class="form-control form-control-sm" id="hs_duration" min="1" step="1">
+                </div>
+                <div class="col-sm-2">
+                    <label for="hs_unit" class="form-label visually-hidden">Unit</label>
+                    <select class="form-select form-select-sm" id="hs_unit"><option value="1">Seconds</option><option value="60">Minutes</option></select>
+                </div>
+                <div class="col-sm-5">
+                    <button type="submit" class="btn btn-outline-primary btn-sm" id="hs_run"><i class="fas fa-play me-1"></i>Test the host</button>
+                    <button type="button" class="btn btn-outline-danger btn-sm" id="hs_stop" hidden><i class="fas fa-stop me-1"></i>Stop</button>
+                </div>
+                <div class="col-12 small text-white-50"><span id="hs_hint"></span> <span id="hs_total"></span></div>
+            </form>
+            <div class="small mt-2" id="hs_state" aria-live="polite"></div>
+            <div id="hs_result" class="mt-3" hidden>
+                <div id="hs_verdict" class="alert mb-2"></div>
+                <table class="table table-sm align-middle w-auto">
+                    <thead><tr><th>UDP buffer</th><th>Loss</th><th>Received</th><th>CPU (sender / receiver)</th><th>Seconds with loss</th><th>Worst second</th></tr></thead>
+                    <tbody id="hs_rows"></tbody>
+                </table>
+                <div id="hs_events" class="small mb-2"></div>
+                <p class="small text-white-50 mb-1" id="hs_dropped" hidden>Per-second detail is kept for the last 10 tests of each probe only.</p>
+                <p class="small text-white-50" id="hs_when"></p>
+            </div>
+            <div id="hs_history_box" hidden>
+                <h4 class="h6 mt-3">History of this probe</h4>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle">
+                        <thead><tr><th>Requested</th><th>By</th><th>Bandwidth</th><th>Duration per pass</th><th>Outcome</th><th>Loss (default / larger buffer)</th><th>Seconds with loss</th><th>Verdict</th></tr></thead>
+                        <tbody id="hs_history"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
     </div>
 </section>
 
@@ -55,6 +98,8 @@ async function loadProbes() {
     const wanted = new URLSearchParams(location.search).get("uid");
     el("dg_probe").innerHTML = r.data.map(c => `<option value="${st.esc(c.uid)}">${st.esc(c.uid)} (${st.esc(c.status_label || c.status)})</option>`).join("");
     if (wanted && r.data.some(c => c.uid === wanted)) { el("dg_probe").value = wanted; run(); }
+    else if (el("dg_probe").value) hsSelect(el("dg_probe").value);
+    else hsOverview();
 }
 
 async function run() {
@@ -79,23 +124,96 @@ async function run() {
     }).join("");
     el("dg_when").textContent = `Diagnosed at ${st.time(new Date().toISOString())}.`;
     el("dg_result").hidden = false;
-    el("hs_section").hidden = false;
-    hsShow(uid);
+    hsSelect(uid);
 }
 
-// Auto-test du poste (lib/st_host_selftest.py) : demandé, puis suivi jusqu'au résultat
-let hsTimer = null;
-const HS_KIND = {ok: "alert-success", warn: "alert-warning", fail: "alert-danger"};
+// Auto-test du poste (lib/st_host_selftest.py) : tableau de toutes les sondes, puis la sonde choisie (formulaire,
+// résultat, moments des pertes, historique)
+let hsTimer = null, hsListTimer = null, hsUid = null, hsFormFor = null, hsShown = null, hsListFails = 0, hsFails = 0;
+// échec d'une requête : erreur durable (4xx : sonde retirée, droits) → plus d'essai ; sinon essais de plus en plus espacés
+function hsRetry(r, fails) {
+    return r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429 ? null : Math.min(300000, 10000 * 2 ** fails);
+}
+const HS_KIND = {ok: "alert-success", warn: "alert-warning", fail: "alert-danger", stopped: "alert-secondary"};
+const HS_BADGE = {ok: "text-bg-success", warn: "text-bg-warning", fail: "text-bg-danger", stopped: "text-bg-secondary"};
+const HS_VERDICT = {ok: "OK", warn: "Warning", fail: "Failed", stopped: "Stopped"};
+const HS_OUTCOME = {done: "Done", stopped: "Stopped", timed_out: "No answer", busy: "Probe busy"};
 const num = v => (v === undefined || v === null) ? "—" : String(v);
-async function hsShow(uid) {
-    clearTimeout(hsTimer);
-    const r = await st.api("GET", `/api/v1/clients/${encodeURIComponent(uid)}/host-selftest`);
-    if (!r.ok || uid !== el("dg_probe").value) return;
-    const s = r.data;
-    el("hs_run").disabled = !!s.pending;
-    el("hs_state").textContent = s.pending ? "Self-test running…" : (s.timed_out ? "No answer from the probe (older than this server, or disconnected)" : "");
-    if (s.pending) hsTimer = setTimeout(() => hsShow(uid), 3000);
-    const res = s.result;
+const epoch = s => (s === undefined || s === null) ? "—" : st.time(new Date(s * 1000).toISOString());
+const span = s => (s === undefined || s === null) ? "—" : (s >= 60 && s % 60 === 0 ? `${s / 60} min` : `${s} s`);
+const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+function hsLoss(f) {  // HTML : chaque mot dans son nœud, pour la traduction
+    if (!f) return "—";
+    const one = sfx => f["FAILED" + sfx] ? "failed" : (f["SKIPPED" + sfx] ? "not needed" : (f["LOSS_PCT" + sfx] === undefined ? "—" : `${f["LOSS_PCT" + sfx]} %`));
+    return `<span>${st.esc(one(""))}</span> / <span>${st.esc(one("_BIG"))}</span>`;
+}
+function hsSeconds(f, sfx = "") {
+    if (!f || f["SECONDS" + sfx] === undefined) return "—";
+    return `${f["LOSS_SECONDS" + sfx]} / ${f["SECONDS" + sfx]}`;
+}
+function hsBadge(v) {
+    return v ? `<span class="badge ${HS_BADGE[v.status] || "text-bg-secondary"}">${st.esc(HS_VERDICT[v.status] || v.status)}</span>` : "";
+}
+function hsRunning(p) {
+    if (p.stopping) return "Stopping…";
+    if (!p.sent_at) return "Waiting for the probe…";
+    return `Running since ${epoch(p.sent_at)}`;
+}
+
+async function hsOverview() {
+    clearTimeout(hsListTimer);
+    const r = await st.api("GET", "/api/v1/host-selftests");
+    if (!r.ok) {
+        const wait = hsRetry(r, hsListFails++);
+        if (wait) hsListTimer = setTimeout(hsOverview, wait);
+        el("hs_list_error").hidden = false;
+        el("hs_list_error").textContent = `Table not refreshed: ${r.error.message}`;
+        return;
+    }
+    hsListFails = 0;
+    el("hs_list_error").hidden = true;
+    const rows = r.data.probes;
+    el("hs_table").innerHTML = rows.map(p => {
+        const last = p.last, f = last ? last.fields : null;
+        // les colonnes décrivent le dernier résultat ; un test en cours est décrit dans « État »
+        let state = st.esc(last ? "Tested" : "Never tested");
+        if (p.running) state = `<span>${st.esc(hsRunning(p.running))}</span><br><span class="text-white-50">${st.esc(num(p.running.rate_mbps))} Mb/s, ${st.esc(span(p.running.duration))} per pass</span>`;
+        else if (p.last_status === "timed_out") state = st.esc("No answer");
+        const shown = last || {};
+        const stop = p.running && (p.can_stop || !p.running.sent_at)
+            ? `<button type="button" class="btn btn-outline-danger btn-sm" data-stop="${st.esc(p.uid)}"><i class="fas fa-stop me-1"></i>Stop</button>` : "";
+        const mark = p.uid === hsUid ? ' class="table-active"' : "";
+        return `<tr${mark} data-uid="${st.esc(p.uid)}" role="button">
+            <td class="text-nowrap">${st.esc(p.uid)}${p.connected ? "" : ' <span class="badge text-bg-secondary">disconnected</span>'}</td>
+            <td class="small">${state}</td>
+            <td class="small text-nowrap">${last ? st.esc(st.time(last.time)) : "—"}</td>
+            <td class="text-nowrap">${shown.rate_mbps !== undefined && shown.rate_mbps !== null ? `${shown.rate_mbps} Mb/s` : "—"}</td>
+            <td class="text-nowrap">${st.esc(span(shown.duration))}</td>
+            <td class="text-nowrap">${hsLoss(f)}</td>
+            <td class="text-nowrap">${st.esc(hsSeconds(f))}</td>
+            <td>${hsBadge(last && last.verdict)}</td>
+            <td>${stop}</td></tr>`;
+    }).join("") || `<tr><td colspan="9" class="small text-white-50">No probe declared.</td></tr>`;
+    hsListTimer = setTimeout(hsOverview, rows.some(p => p.running) ? 5000 : 60000);
+}
+
+function hsBursts(events, more) {
+    // secondes avec pertes qui se suivent : une rafale
+    const bursts = [];
+    for (const [t, lost] of events || []) {
+        const b = bursts[bursts.length - 1];
+        if (b && t <= b.end + 1) { b.end = t; b.lost += lost; } else bursts.push({start: t, end: t, lost});
+    }
+    const shown = bursts.slice(0, 60).map(b => b.start === b.end
+        ? `<li>at ${clock(b.start)}: ${b.lost} datagrams lost</li>`
+        : `<li>from ${clock(b.start)} to ${clock(b.end)}: ${b.lost} datagrams lost</li>`).join("");
+    const rest = bursts.length > 60 ? `<li>${bursts.length - 60} more bursts</li>` : "";
+    const beyond = more ? `<li>${more} more seconds with loss, not detailed</li>` : "";
+    return {count: bursts.length, html: shown + rest + beyond};
+}
+
+function hsRender(res) {
     el("hs_result").hidden = !res;
     if (!res) return;
     const v = res.verdict, f = res.fields;
@@ -103,22 +221,144 @@ async function hsShow(uid) {
     el("hs_verdict").innerHTML = `<div class="fw-bold">${st.esc(v.text)}</div>${v.action ? `<div class="mt-1"><i class="fas fa-arrow-right me-1"></i>${st.esc(v.action)}</div>` : ""}`;
     const row = (label, sfx) => {
         const g = k => num(f[k + sfx]);
-        if (f["FAILED" + sfx]) return `<tr><td>${label}</td><td colspan="3">Pass failed</td></tr>`;
+        const pct = k => f[k + sfx] === undefined ? "—" : `${f[k + sfx]} %`;
+        if (f["SKIPPED" + sfx]) return `<tr><td>${label}</td><td colspan="5">Not needed: 0.1% lost or less with the default buffer</td></tr>`;
+        if (f["FAILED" + sfx] || f["LOSS_PCT" + sfx] === undefined) return `<tr><td>${label}</td><td colspan="5">Pass failed</td></tr>`;
         return `<tr><td>${label}</td><td>${g("LOSS_PCT")} %</td><td>${g("BITRATE_MBPS")} Mb/s</td>
-            <td>${g("CPU_LOCAL")} % / ${g("CPU_REMOTE")} %</td></tr>`;
+            <td>${pct("CPU_LOCAL")} / ${pct("CPU_REMOTE")}</td><td>${st.esc(hsSeconds(f, sfx))}</td>
+            <td>${f["WORST_SECOND_PCT" + sfx] === undefined ? "—" : `${f["WORST_SECOND_PCT" + sfx]} %`}</td></tr>`;
     };
-    el("hs_rows").innerHTML = row(`Default (${num(f.RCVBUF_BYTES)} bytes)`, "") + row(`Larger (${num(f.BUFFER_BYTES)} bytes)`, "_BIG");
-    el("hs_when").textContent = `${num(f.RATE_MBPS)} Mb/s, ${num(f.LENGTH)}-byte datagrams, ${num(f.DURATION)} s per pass. Tested at ${st.time(res.time)}.`;
+    const big = f.STOPPED && f.LOSS_PCT_BIG === undefined && !f.SKIPPED_BIG ? "" : row(`Larger (${num(f.BUFFER_BYTES)} bytes)`, "_BIG");
+    const dflt = f.RCVBUF_BYTES === undefined ? "Default" : `Default (${num(f.RCVBUF_BYTES)} bytes)`;
+    el("hs_rows").innerHTML = (f.STOPPED && f.LOSS_PCT === undefined ? "" : row(dflt, "")) + big;
+    const parts = [["Default buffer", res.events, f.LOSS_EVENTS_MORE], ["Larger buffer", res.events_big, f.LOSS_EVENTS_MORE_BIG]]
+        .map(([label, events, more]) => [label, hsBursts(events, more)]).filter(([, b]) => b.html);
+    el("hs_events").innerHTML = parts.map(([label, b]) =>
+        `<div class="fw-bold"><span>${label}</span> — <span>Bursts: ${b.count}, time from the start of the pass</span></div><ul class="mb-1">${b.html}</ul>`).join("");
+    // un arrêt sans mesure (sonde redémarrée) n'a pas ces champs : ceux de la demande
+    const pick = (k, r) => f[k] !== undefined ? f[k] : res[r];
+    el("hs_when").textContent = `${num(pick("RATE_MBPS", "rate_mbps"))} Mb/s, ${num(pick("LENGTH", "length"))}-byte datagrams, ${span(pick("DURATION", "duration"))} per pass. Tested at ${st.time(res.time)}.`;
+    el("hs_dropped").hidden = !res.events_dropped;
 }
-el("hs_run").addEventListener("click", async () => {
-    const uid = el("dg_probe").value;
+
+async function hsShow(uid) {
+    clearTimeout(hsTimer);
     if (!uid) return;
+    const r = await st.api("GET", `/api/v1/clients/${encodeURIComponent(uid)}/host-selftest`);
+    if (uid !== hsUid) return;
+    if (!r.ok) {
+        const wait = hsRetry(r, hsFails++);
+        if (wait) hsTimer = setTimeout(() => hsShow(uid), wait);
+        // carte visible même au premier affichage (sonde retirée : 404), au nom de la sonde demandée
+        el("hs_detail").hidden = false;
+        el("hs_title").textContent = `Probe ${uid}`;
+        el("hs_state").textContent = `Not refreshed: ${r.error.message}`;
+        if (hsFormFor !== uid) {  // rien de la sonde précédente sous ce titre
+            hsRender(null); el("hs_history_box").hidden = true; el("hs_run").disabled = true; el("hs_stop").hidden = true;
+            el("hs_form").hidden = true;
+        }
+        return;
+    }
+    hsFails = 0;
+    const s = r.data;
+    el("hs_detail").hidden = false;
+    el("hs_title").textContent = `Probe ${uid}`;
+    el("hs_form").hidden = false;
+    if (hsFormFor !== uid) {  // pré-rempli une fois par sonde : une saisie en cours n'est pas écrasée
+        hsFormFor = uid;
+        el("hs_rate").value = s.plan.RATE_MBPS;
+        el("hs_duration").value = s.plan.DURATION_S;
+        el("hs_unit").value = "1";
+        hsTotal();
+    }
+    el("hs_duration").dataset.max = s.max_duration_s;
+    el("hs_hint").textContent = s.can_stop
+        ? `Proposed: ${s.plan.RATE_MBPS} Mb/s (1.5 × what the probe receives), ${s.plan.LENGTH}-byte datagrams. Up to ${span(s.max_duration_s)} per pass. The second pass runs only if the first loses more than 0.1%.`
+        : `Proposed: ${s.plan.RATE_MBPS} Mb/s (1.5 × what the probe receives), ${s.plan.LENGTH}-byte datagrams. This probe runs at most ${span(s.max_duration_s)} per pass and cannot stop a test: update it for longer tests.`;
+    const busy = !!s.pending;
+    el("hs_run").disabled = busy || !s.connected || !s.capable;
+    el("hs_stop").hidden = !(busy && (s.can_stop || !s.pending.sent_at));
+    el("hs_state").innerHTML = busy ? `<span>${st.esc(hsRunning(s.pending))}</span> (<span>${st.esc(num(s.pending.rate_mbps))} Mb/s, ${st.esc(span(s.pending.duration))} per pass</span>)`
+        : st.esc(!s.connected ? "The probe is not connected." : (!s.capable ? "The probe is too old for the host self-test: update it."
+        : (s.timed_out ? "No answer from the probe to the last request (disconnected, or older than this server)" : "")));
+    if (busy) hsTimer = setTimeout(() => hsShow(uid), 3000);
+    // hsShown : test de l'historique choisi à la main ; sinon le dernier résultat
+    if (!hsShown || !s.history.some(h => h.run_id === hsShown)) { hsShown = null; hsRender(s.result); }
+    el("hs_history_box").hidden = !s.history.length;
+    el("hs_history").innerHTML = s.history.map(h => {
+        const f = h.fields;
+        return `<tr data-run="${st.esc(h.run_id)}" role="button"${h.run_id === hsShown ? ' class="table-active"' : ""}>
+            <td class="small text-nowrap">${st.esc(epoch(h.requested_at))}</td><td class="small">${st.esc(h.requested_by || "—")}</td>
+            <td class="text-nowrap">${num(h.rate_mbps)} Mb/s</td><td class="text-nowrap">${st.esc(span(h.duration))}</td>
+            <td class="small">${st.esc(HS_OUTCOME[h.status] || h.status)}</td>
+            <td class="text-nowrap">${hsLoss(f)}</td><td class="text-nowrap">${st.esc(hsSeconds(f))}</td>
+            <td>${hsBadge(h.verdict)}</td></tr>`;
+    }).join("");
+    el("hs_history").dataset.rows = JSON.stringify(s.history);
+}
+
+function hsSelect(uid) {
+    if (!uid) return;
+    hsUid = uid;
+    hsShown = null;
+    hsFails = 0;
+    hsShow(uid);
+    hsOverview();
+}
+
+el("hs_table").addEventListener("click", async e => {
+    const stop = e.target.closest("[data-stop]");
+    if (stop) { e.stopPropagation(); hsStop(stop.dataset.stop); return; }
+    const row = e.target.closest("tr[data-uid]");
+    if (row) {
+        if (el("dg_probe").querySelector(`option[value="${CSS.escape(row.dataset.uid)}"]`)) el("dg_probe").value = row.dataset.uid;
+        hsSelect(row.dataset.uid);
+        el("hs_detail").scrollIntoView({behavior: "smooth", block: "nearest"});
+    }
+});
+el("hs_history").addEventListener("click", e => {
+    const row = e.target.closest("tr[data-run]");
+    if (!row) return;
+    const rec = JSON.parse(el("hs_history").dataset.rows || "[]").find(h => h.run_id === row.dataset.run);
+    if (!rec || !rec.fields) return;
+    hsShown = rec.run_id;
+    hsRender(rec);
+    for (const tr of el("hs_history").querySelectorAll("tr")) tr.classList.toggle("table-active", tr === row);
+});
+
+async function hsStop(uid) {
+    const r = await st.api("POST", `/api/v1/clients/${encodeURIComponent(uid)}/host-selftest/stop`);
+    if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    if (uid === hsUid) hsShow(uid);
+    hsOverview();
+}
+el("hs_stop").addEventListener("click", () => hsStop(hsUid));
+
+el("hs_form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const uid = hsUid;
+    if (!uid) return;
+    const seconds = Math.round(Number(el("hs_duration").value) * Number(el("hs_unit").value));
+    const max = Number(el("hs_duration").dataset.max || 0);
+    if (!(seconds >= 2) || (max && seconds > max)) {
+        st.toast(`Duration per pass: 2 seconds to ${span(max)}`, "danger");
+        return;
+    }
     st.setBusy(el("hs_run"), true);
-    const r = await st.api("POST", `/api/v1/clients/${encodeURIComponent(uid)}/host-selftest`);
+    const r = await st.api("POST", `/api/v1/clients/${encodeURIComponent(uid)}/host-selftest`,
+                           {RATE_MBPS: el("hs_rate").value, DURATION_S: seconds});
     st.setBusy(el("hs_run"), false);
     if (!r.ok) { st.toast(r.error.message, "danger"); return; }
+    hsShown = null;
     hsShow(uid);
+    hsOverview();
 });
+function hsTotal() {  // durée totale : une passe, deux si la première perd plus de 0,1 %
+    const seconds = Math.round(Number(el("hs_duration").value) * Number(el("hs_unit").value));
+    el("hs_total").textContent = seconds >= 2 ? `In all: ${span(seconds)}, or ${span(2 * seconds)} if the second pass runs.` : "";
+}
+for (const id of ["hs_duration", "hs_unit"]) el(id).addEventListener("input", hsTotal);
+el("dg_probe").addEventListener("change", () => hsSelect(el("dg_probe").value));
 
 el("dg_form").addEventListener("submit", e => { e.preventDefault(); run(); });
 el("dg_bundle_one").addEventListener("click", e => {

@@ -7,7 +7,7 @@ OS=$(uname -s)
 PURGE=0
 [ "${1:-}" = "--purge" ] && PURGE=1
 # S016 : sous le superviseur, SYNTRAF range ses données persistantes dans <préfixe>/app (crypto/ : clés X509 épinglées,
-# clés RSA iperf3, certificats web ; paths.json ; reachability.json). Sans --purge elles sont mises à l'abri par
+# clés RSA iperf3, certificats web ; paths.json ; reachability.json ; host_selftests.json). Sans --purge elles sont mises à l'abri par
 # renommage (même volume : droits conservés, aucune copie) dans <préfixe>/.syntraf-preserved (0700), le reste de
 # <préfixe> est supprimé, et la prochaine installation les remet dans <préfixe>/app. Règle de conflit (la même que
 # install.sh) : un élément présent dans app est celui EN SERVICE et gagne ; si .syntraf-preserved contient déjà le même
@@ -15,7 +15,7 @@ PURGE=0
 # .install-in-progress d'une installation interrompue est là : l'élément conservé gagne alors aussi. Une erreur arrête
 # le script avant toute suppression (set -e). --purge supprime <préfixe> entièrement. Ce bloc précède le retrait des
 # services : check_preserved_dir doit refuser AVANT d'y toucher.
-APP_DATA="crypto paths.json reachability.json"
+APP_DATA="crypto paths.json reachability.json host_selftests.json"
 
 app_has() { [ -e "$1" ] || [ -L "$1" ]; }
 

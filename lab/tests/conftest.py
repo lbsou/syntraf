@@ -23,6 +23,18 @@ def _isolated_release_memory(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_host_selftests(tmp_path, monkeypatch):
+    """Carnet des auto-tests du poste : un par test, jamais <données>/host_selftests.json du dépôt."""
+    try:
+        from lib import st_host_selftest as hst
+    except ImportError:
+        yield
+        return
+    monkeypatch.setattr(hst, "_STORE", [hst.SelfTestStore(tmp_path / "host_selftests.json")])
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _fresh_raw_probe_clock():
     """st_mesh ne lance la sonde TCP brute qu'une fois par minute et par processus : chaque test repart sans sonde récente."""
     module = sys.modules.get("lib.st_mesh")
