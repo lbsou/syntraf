@@ -48,6 +48,12 @@
                 <label class="form-check-label" for="c_nat">Behind a NAT or a firewall (no inbound connection)</label>
                 {{ tip("The client then opens no port: it measures both directions itself (iperf3 --bidir) with each peer. Two such clients cannot measure each other: hub & spoke with a reachable hub suits them.") }}
             </div>
+            <div class="form-check form-switch ms-4 mt-1" id="c_nat_ka_box" hidden>
+                <input class="form-check-input" type="checkbox" role="switch" id="c_nat_ka">
+                <label class="form-check-label" for="c_nat_ka">Keep the NAT mapping open (keepalive every 15 s)</label>
+                {{ tip("Off by default. Useful almost only behind a carrier-grade NAT (CGNAT) that keeps a mapping open with outgoing traffic only, such as Starlink: without it, the return direction stops after 30 s to 2 min.") }}
+            </div>
+            <div class="small text-warning ms-4" id="c_nat_ka_warn" hidden><i class="fas fa-exclamation-triangle me-1"></i>Keepalive on: its peers count each empty datagram as a UDP receive error (local losses on their side).</div>
             <div class="small text-warning mt-1" id="c_nat_hint" hidden><i class="fas fa-exclamation-triangle me-1"></i>At its last connection, the server saw an address that is none of this client's own: it is probably behind a NAT.</div>
             <div id="c_reach" class="mt-2 small" hidden>
                 <div class="d-flex flex-wrap align-items-center gap-2">
@@ -221,6 +227,7 @@ function summarizeReach() {
             : verdict === "partial" ? part("inbound partly blocked", "badge bg-warning text-dark")
             : verdict === "open" ? part("reachable", "badge bg-success") : part("accepts inbound connections"));
     }
+    if (!el("c_nat_ka_box").hidden && el("c_nat_ka").checked) parts.push(part("NAT keepalive", "badge bg-warning text-dark"));
     if (!el("c_nat_hint").hidden) parts.push(part("NAT detected", "badge bg-warning text-dark"));
     el("c_fold_reach_sum").innerHTML = parts.join(" ");
 }
@@ -256,7 +263,37 @@ function foldAttention(row) {
     summarizeAdvanced();
 }
 
-el("c_nat").addEventListener("change", summarizeReach);
+// Une phrase par paragraphe : le traducteur (st_i18n.js) remplace des nœuds de texte entiers
+function natKeepaliveWarning() {
+    const box = document.createElement("div");
+    for (const text of [
+        "Useful almost only behind a carrier-grade NAT (CGNAT) that keeps a mapping open with outgoing traffic only.",
+        "Typical case: a Starlink dish (or a 4G/5G connection). Without keepalive, the return direction stops after 30 s to 2 min.",
+        "Behind an ordinary NAT or firewall, leave it off: the return traffic is enough.",
+        "Once on, the probe sends an empty datagram to each peer every 15 s. Their iperf3 never reads it: each peer discards it and counts a UDP receive error, seen as false local losses on that peer and in other monitoring tools."]) {
+        const p = document.createElement("p");
+        p.textContent = text;
+        box.appendChild(p);
+    }
+    return box;
+}
+
+// Maintien NAT (lib/st_nat.keepalive_wanted) : seulement pour une sonde sortant seulement, éteint par défaut
+function syncNatKeepalive() {
+    const outbound = el("c_nat").checked || !!(reachRow && reachRow.NO_INBOUND);
+    el("c_nat_ka_box").hidden = !outbound;
+    el("c_nat_ka_warn").hidden = !(outbound && el("c_nat_ka").checked);
+}
+
+el("c_nat").addEventListener("change", () => { syncNatKeepalive(); summarizeReach(); });
+el("c_nat_ka").addEventListener("change", async () => {
+    if (el("c_nat_ka").checked && !await st.confirm({
+        title: "Turn on the NAT keepalive?",
+        body: natKeepaliveWarning(),
+        confirmText: "Turn on"})) el("c_nat_ka").checked = false;
+    syncNatKeepalive();
+    summarizeReach();
+});
 ["c_desc", "c_max_bw", "c_ports", "c_deploy"].forEach(id => el(id).addEventListener("input", summarizeAdvanced));
 
 function syncIpMode() {
@@ -323,6 +360,7 @@ const crud = st.crud({
         el("c_ip").value = row && !dynamic ? row.IP_ADDRESS : "";
         syncIpMode();
         el("c_nat").checked = !!(row && row.BEHIND_NAT);
+        el("c_nat_ka").checked = !!(row && row.NAT_KEEPALIVE);
         el("c_nat_hint").hidden = !(row && row.NAT_DETECTED && !row.BEHIND_NAT && !row.NO_INBOUND);
         showReach(row);
         loadAddresses(row ? row.UID : null);
@@ -346,6 +384,10 @@ const crud = st.crud({
         MAX_BANDWIDTH: el("c_max_bw").value.trim(),
         MESH_LISTENERS_PORT_RANGE: el("c_ports").value.trim(),
         BEHIND_NAT: el("c_nat").checked,
+        // caché (sonde pas sortant seulement, ou NO_INBOUND inconnu : déconnectée, serveur redémarré) : réglage gardé,
+        // sauf si l'on vient de décocher « Behind a NAT » (recoché plus tard, il repasserait par la confirmation)
+        NAT_KEEPALIVE: !el("c_nat_ka_box").hidden ? el("c_nat_ka").checked
+            : (reachRow && reachRow.BEHIND_NAT && !el("c_nat").checked ? false : undefined),
         DEPLOYMENT_GROUP: el("c_deploy").value.trim(),
         DESCRIPTION: el("c_desc").value.trim(),
     }),
@@ -400,6 +442,7 @@ function fullToSummary(rec) {
 
 function showReach(row) {
     reachRow = row;
+    syncNatKeepalive();
     el("c_reach").hidden = !row;
     el("c_reach_status").textContent = "";
     if (row) el("c_reach_result").innerHTML = renderReach(row.REACHABILITY, row.BEHIND_NAT || row.NO_INBOUND);

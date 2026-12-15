@@ -1699,6 +1699,7 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                                                          PACKET_PACING=mesh_group['PACKET_PACING'],
                                                          BIDIR=to_client2["BIDIR"], IPERF3=to_client2["IPERF3"],
                                                          ECHO=to_client2["ECHO"],
+                                                         NAT_KEEPALIVE=bool(to_client2["BIDIR"]) and st_nat.flag(client.get("NAT_KEEPALIVE")),
                                                          **connector_socket_buffer(mesh_group))
 
         # if this client can receive a connection, open a listener
@@ -1728,6 +1729,7 @@ def generate_client_config_mesh(_config, _dict_by_node_generated_config=None):
                                                           PACKET_PACING=mesh_group['PACKET_PACING'],
                                                           BIDIR=to_client["BIDIR"], IPERF3=to_client["IPERF3"],
                                                           ECHO=to_client["ECHO"],
+                                                          NAT_KEEPALIVE=bool(to_client["BIDIR"]) and st_nat.flag(client2.get("NAT_KEEPALIVE")),
                                                           **connector_socket_buffer(mesh_group))
 
         # Creating array inside dictionary before appending the objects

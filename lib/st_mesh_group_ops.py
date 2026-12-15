@@ -1165,6 +1165,7 @@ def list_clients(state):
         c["PINNED"] = bool(c.get("PUBLIC_KEY_SHA256"))
         c["OWN_TOKEN"] = bool(c.pop("TOKEN", None))  # jamais la valeur du jeton
         c["BEHIND_NAT"] = bool(c.get("BEHIND_NAT"))  # déclaré (formulaire)
+        c["NAT_KEEPALIVE"] = st_nat.flag(c.get("NAT_KEEPALIVE"))  # maintien NAT (lib/st_nat.keepalive_wanted), éteint par défaut
         c["NO_INBOUND"] = c["UID"] in st_nat.NO_INBOUND  # annoncé par la sonde (installée sans droits admin)
         c["PAUSED"] = c.get("PAUSED") is True
         # NAT constaté à la dernière connexion : adresse vue par le serveur ≠ adresses du client
@@ -1613,6 +1614,11 @@ def _apply_client_form(c, values):
             c["BEHIND_NAT"] = True
         else:
             c.pop("BEHIND_NAT", None)
+    if "NAT_KEEPALIVE" in values:  # idem
+        if _bool_text(values.get("NAT_KEEPALIVE")):
+            c["NAT_KEEPALIVE"] = True
+        else:
+            c.pop("NAT_KEEPALIVE", None)
     if "DEPLOYMENT_GROUP" in values:  # idem
         group = str(values.get("DEPLOYMENT_GROUP") or "").strip()
         if group:

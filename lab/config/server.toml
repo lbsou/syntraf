@@ -31,6 +31,8 @@ MESH_GROUP_UID_LIST = ["LAB_MESH"]
 UID = "STARLINK"
 IP_ADDRESS = "0.0.0.0"
 BEHIND_NAT = true
+# CGNAT qui n'entretient la correspondance qu'avec le trafic sortant : maintien NAT allumé (éteint par défaut)
+NAT_KEEPALIVE = true
 MESH_GROUP_UID_LIST = ["LAB_MESH"]
 
 # Sonde mobile 5G/LTE derrière le CGNAT de l'opérateur (c5, routeur mobile-gw)

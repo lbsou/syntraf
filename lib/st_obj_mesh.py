@@ -35,7 +35,10 @@ class st_obj_mesh:
             # Tampon UDP d'iperf3 (-w, lib/st_conf_validation.connector_socket_buffer) : dans l'empreinte seulement s'il
             # est réglé, pour qu'une mise à jour du serveur ne relance aucun connecteur
             self.socket_buffer = kwargs.get('SOCKET_BUFFER') or ""
-            self.hash = hashlib.sha1(f"{self.syntraf_instance_type}{self.uid_client}{self.uid_server}{self.port}{self.destination_address}{self.dscp}{self.packet_size}{self.mesh_group}{self.bandwidth}{self.socket_buffer}".encode('utf-8')).hexdigest()
+            # Maintien NAT du flux de retour (lib/st_nat.keepalive_wanted), éteint par défaut : dans l'empreinte seulement
+            # s'il est allumé, pour que le changer relance le connecteur et qu'un connecteur sans maintien reste identique
+            self.nat_keepalive = kwargs.get('NAT_KEEPALIVE') is True
+            self.hash = hashlib.sha1(f"{self.syntraf_instance_type}{self.uid_client}{self.uid_server}{self.port}{self.destination_address}{self.dscp}{self.packet_size}{self.mesh_group}{self.bandwidth}{self.socket_buffer}{'NAT_KEEPALIVE' if self.nat_keepalive else ''}".encode('utf-8')).hexdigest()
 
     def __str__(self):
         if self.syntraf_instance_type == "LISTENER":
@@ -53,6 +56,8 @@ class st_obj_mesh:
         out = {k: False for k, on in (('IPERF3', self.iperf3), ('ECHO', self.echo)) if on is False}
         if self.socket_buffer:
             out['SOCKET_BUFFER'] = self.socket_buffer
+        if self.nat_keepalive:
+            out['NAT_KEEPALIVE'] = True
         return out
 
     def theindexname(self):

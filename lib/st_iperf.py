@@ -17,6 +17,8 @@ import shlex
 from cryptography.utils import CryptographyDeprecationWarning
 warnings.filterwarnings("ignore", category=CryptographyDeprecationWarning)
 
+from lib import st_nat  # noqa: E402  (socket et struct seulement)
+
 iperf3_connectors_log = logging.getLogger("syntraf." + "lib.st_iperf3_connectors")
 iperf3_listeners_log = logging.getLogger("syntraf." + "lib.st_iperf3_listeners")
 
@@ -232,8 +234,8 @@ def iperf3_client(config, connector_key, connector_value, threads_n_processes):
 
         #print(_config['CLIENT']['IPERF3_PASSWORD'])
 
-        if edge['BIDIR']:
-            # Make sure we have udp_hole punching and read_log thread for each bidir connector
+        if st_nat.keepalive_wanted(edge):
+            # Maintien NAT du flux de retour, seulement si le serveur le demande (éteint par défaut : lib/st_nat.py)
             thread_udp_hole(config, connector_key, connector_value, threads_n_processes, iperf3_obj_proc_n_thread)
             time.sleep(2)
 

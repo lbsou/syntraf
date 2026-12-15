@@ -686,13 +686,20 @@ be cancelled (its key is deleted).</p>
 <strong>Behind a NAT or a firewall</strong> (<code>BEHIND_NAT = true</code>; the Clients page shows it as
 <em>outbound only</em>). It then opens no port: it starts iperf3 in <code>--bidir</code> mode towards each peer, and
 the same session measures both directions; it also initiates the latency echoes and the TCP tests. Every flow stays
-measured. A stateful firewall forgets idle UDP sessions like a NAT does: the keepalive below serves both.</p>
+measured. The return stream usually keeps the mapping alive by itself: most NATs and stateful firewalls refresh it
+with traffic in either direction.</p>
 <ul>
   <li>Two outbound-only clients cannot measure each other (no flow between them). A hub &amp; spoke with a reachable
     hub suits them. The topology summary of the Mesh groups page lists the pairs left unmeasured.</li>
-  <li>To keep the NAT mapping of the return stream open, the client sends an empty UDP datagram from the return
-    stream's port to the peer every 15 seconds (raw socket: Linux with root or <code>CAP_NET_RAW</code>; elsewhere a
-    single warning is logged and the mapping relies on the traffic itself).</li>
+  <li><strong>NAT keepalive</strong> (off by default; <em>Keep the NAT mapping open</em> on the Clients page,
+    <code>NAT_KEEPALIVE = true</code>): the client sends an empty UDP datagram from the return stream's port to the
+    peer every 15 seconds. It is useful almost only behind a carrier-grade NAT (CGNAT) that refreshes a mapping with
+    outgoing traffic only, such as Starlink or some 4G/5G connections: without it, the return direction stops after
+    30 s to 2 min. Leave it off elsewhere: the peer's iperf3 never reads these datagrams, so the peer discards each one
+    and counts a UDP receive error (<code>RcvbufErrors</code>), which other monitoring tools see as losses. The Diagnosis
+    page of the peer tolerates one such drop per 15 s on these flows only. Raw socket: Linux with root or
+    <code>CAP_NET_RAW</code>; elsewhere a single warning is logged. Probes older than 0.45.408 ignore the setting and
+    always send it: it takes effect once they are updated.</li>
   <li>NAT detection: clients send their local addresses when they connect. If the server sees another address, the
     client is flagged <em>NAT detected</em> on the Clients page.</li>
 </ul>

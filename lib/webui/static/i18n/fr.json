@@ -1959,5 +1959,15 @@
  "Not refreshed: {0}": "Pas mis à jour : {0}",
  "Table not refreshed: {0}": "Tableau pas mis à jour : {0}",
  "Per-second detail is kept for the last 10 tests of each probe only.": "Le détail par seconde n'est gardé que pour les 10 derniers tests de chaque sonde.",
- "The self-test returned no measure": "L'auto-test n'a rendu aucune mesure"
+ "The self-test returned no measure": "L'auto-test n'a rendu aucune mesure",
+ "Behind an ordinary NAT or firewall, leave it off: the return traffic is enough.": "Derrière un NAT ou un pare-feu ordinaire, laissez-le éteint : le trafic de retour suffit.",
+ "Keep the NAT mapping open (keepalive every 15 s)": "Garder la correspondance NAT ouverte (maintien toutes les 15 s)",
+ "Keepalive on: its peers count each empty datagram as a UDP receive error (local losses on their side).": "Maintien allumé : ses pairs comptent chaque datagramme vide comme une erreur de réception UDP (pertes locales de leur côté).",
+ "NAT keepalive": "maintien NAT",
+ "Off by default. Useful almost only behind a carrier-grade NAT (CGNAT) that keeps a mapping open with outgoing traffic only, such as Starlink: without it, the return direction stops after 30 s to 2 min.": "Éteint par défaut. Utile presque uniquement derrière un NAT d'opérateur (CGNAT) qui ne garde une correspondance ouverte qu'avec du trafic sortant, comme Starlink : sans lui, le sens retour s'arrête après 30 s à 2 min.",
+ "Once on, the probe sends an empty datagram to each peer every 15 s. Their iperf3 never reads it: each peer discards it and counts a UDP receive error, seen as false local losses on that peer and in other monitoring tools.": "Une fois allumé, la sonde envoie un datagramme vide à chaque pair toutes les 15 s. Leur iperf3 ne le lit jamais : chaque pair le jette et compte une erreur de réception UDP, vue comme de fausses pertes locales sur ce pair et dans les autres outils de supervision.",
+ "Turn on": "Allumer",
+ "Turn on the NAT keepalive?": "Allumer le maintien NAT ?",
+ "Typical case: a Starlink dish (or a 4G/5G connection). Without keepalive, the return direction stops after 30 s to 2 min.": "Cas typique : une antenne Starlink (ou une connexion 4G/5G). Sans maintien, le sens retour s'arrête après 30 s à 2 min.",
+ "Useful almost only behind a carrier-grade NAT (CGNAT) that keeps a mapping open with outgoing traffic only.": "Utile presque uniquement derrière un NAT d'opérateur (CGNAT) qui ne garde une correspondance ouverte qu'avec du trafic sortant."
 }

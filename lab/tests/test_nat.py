@@ -139,3 +139,102 @@ def test_generation_does_not_reuse_the_objects_of_the_previous_pair(nat):
     others = set(nodes) - {nat}
     for uid in others:
         assert sorted(lst["UID_CLIENT"] for lst in gen[uid]["LISTENERS"].values()) == sorted(set(nodes) - {uid})
+
+
+# ------------------------------------------- maintien NAT désactivé par défaut (2026-12-14)
+# Le datagramme vide toutes les 15 s n'est utile que derrière un CGNAT qui n'entretient une correspondance qu'avec le
+# trafic sortant (Starlink, 4G/5G) ; ailleurs, il remplit la socket du flux retour du pair, jamais lue, et le noyau du pair
+# compte chaque datagramme comme une erreur de réception UDP (fausses pertes locales). Réglage par sonde, éteint par défaut.
+
+def _bidir_connectors(gen, uid):
+    return list((gen[uid].get("CONNECTORS") or {}).items())
+
+
+@needs_syntraf
+def test_the_nat_keepalive_is_off_by_default():
+    gen = generate(config(nat=("NODE_A",)))
+    assert all(c["BIDIR"] and "NAT_KEEPALIVE" not in c for _, c in _bidir_connectors(gen, "NODE_A"))
+
+
+@needs_syntraf
+def test_the_nat_keepalive_is_set_on_the_connectors_of_that_probe_only():
+    cfg = config(nat=("NODE_A",))
+    off = generate(cfg)
+    cfg["SERVER_CLIENT"][0]["NAT_KEEPALIVE"] = True
+    on = generate(cfg)
+    assert all(c["NAT_KEEPALIVE"] is True for _, c in _bidir_connectors(on, "NODE_A"))
+    # nouvelle clé : la sonde relance ses iperf3 (et le fil de maintien) quand le réglage change
+    assert not {k for k, _ in _bidir_connectors(on, "NODE_A")} & {k for k, _ in _bidir_connectors(off, "NODE_A")}
+    for uid in ("NODE_B", "NODE_C"):  # les autres sondes sont inchangées
+        assert on[uid] == off[uid]
+
+
+@needs_syntraf
+def test_the_nat_keepalive_needs_an_outbound_only_probe():
+    cfg = config()
+    cfg["SERVER_CLIENT"][0]["NAT_KEEPALIVE"] = True  # sonde joignable : pas de flux bidirectionnel, rien à garder ouvert
+    assert all("NAT_KEEPALIVE" not in c for _, c in _bidir_connectors(generate(cfg), "NODE_A"))
+
+
+def test_the_probe_sends_keepalives_only_when_asked():
+    assert st_nat.keepalive_wanted({"BIDIR": True, "NAT_KEEPALIVE": True}) is True
+    assert st_nat.keepalive_wanted({"BIDIR": True}) is False  # serveur plus ancien, ou réglage éteint
+    assert st_nat.keepalive_wanted({"BIDIR": False, "NAT_KEEPALIVE": True}) is False
+    assert st_nat.keepalive_wanted({"BIDIR": True, "NAT_KEEPALIVE": "false"}) is False
+
+
+def test_the_connector_launch_asks_keepalive_wanted():
+    source = (Path(__file__).resolve().parents[2] / "lib" / "st_iperf.py").read_text(encoding="utf-8")
+    launch = source[source.index("if st_nat.keepalive_wanted(edge):"):]
+    assert "thread_udp_hole(" in launch.split("\n", 3)[2]  # le fil de maintien démarre sous cette condition seulement
+    assert source.count("thread_udp_hole(") == 1
+
+
+@needs_syntraf
+def test_the_nat_keepalive_is_set_from_the_client_form(state):
+    ops.update_client(state, "NODE_A", form(BEHIND_NAT=True, NAT_KEEPALIVE=True), actor="x")
+    assert toml.load(state["config_file_path"])["SERVER_CLIENT"][0]["NAT_KEEPALIVE"] is True
+    assert {r["UID"]: r for r in ops.list_clients(state)}["NODE_A"]["NAT_KEEPALIVE"] is True
+    ops.update_client(state, "NODE_A", form(BEHIND_NAT=True), actor="x")  # ancien appel sans la clé : inchangé
+    assert toml.load(state["config_file_path"])["SERVER_CLIENT"][0]["NAT_KEEPALIVE"] is True
+    ops.update_client(state, "NODE_A", form(BEHIND_NAT=True, NAT_KEEPALIVE=False), actor="x")
+    assert "NAT_KEEPALIVE" not in toml.load(state["config_file_path"])["SERVER_CLIENT"][0]
+    assert {r["UID"]: r for r in ops.list_clients(state)}["NODE_A"]["NAT_KEEPALIVE"] is False
+
+
+@needs_syntraf
+def test_the_nat_keepalive_accepts_true_written_by_hand():
+    # audit B355 (P4) : comme CLIENT.NO_INBOUND, « true » écrit entre guillemets dans le fichier vaut oui
+    cfg = config(nat=("NODE_A",))
+    cfg["SERVER_CLIENT"][0]["NAT_KEEPALIVE"] = "true"
+    assert all(c["NAT_KEEPALIVE"] is True for _, c in _bidir_connectors(generate(cfg), "NODE_A"))
+    cfg["SERVER_CLIENT"][0]["NAT_KEEPALIVE"] = "no"
+    assert all("NAT_KEEPALIVE" not in c for _, c in _bidir_connectors(generate(cfg), "NODE_A"))
+
+
+def test_the_client_form_keeps_the_keepalive_when_its_switch_is_hidden():
+    # audit B355 (P3) : NO_INBOUND vit en mémoire ; sonde déconnectée ou serveur redémarré, l'interrupteur est caché et
+    # une simple modification du client ne doit pas effacer le réglage : la clé n'est pas envoyée
+    page = (Path(__file__).resolve().parents[2] / "lib" / "webui" / "templates" / "client_config.html").read_text(
+        encoding="utf-8")
+    assert 'NAT_KEEPALIVE: !el("c_nat_ka_box").hidden ? el("c_nat_ka").checked' in page
+    assert "? false : undefined)," in page
+
+
+def test_the_keepalive_badge_does_not_break_the_reachability_summary():
+    # audit B355 (P3) : le test du maintien coupait la chaîne if / else if / else (verdict affiché pour une sonde
+    # sortant seulement, badge « announced by the probe » perdu)
+    page = (Path(__file__).resolve().parents[2] / "lib" / "webui" / "templates" / "client_config.html").read_text(
+        encoding="utf-8")
+    body = page[page.index("function summarizeReach()"):page.index("function summarizeAddresses()")]
+    chain = body.index('if (el("c_nat").checked) parts.push(')
+    assert body.index("else if (row && row.NO_INBOUND)") < body.index("NAT keepalive") and \
+        body[chain:body.index("else if (row && row.NO_INBOUND)")].count("parts.push") == 1
+
+
+def test_unticking_behind_nat_turns_the_keepalive_off():
+    # audit de B357 (P4) : décocher « Behind a NAT » laissait NAT_KEEPALIVE=True dans le fichier ; recoché plus tard,
+    # le maintien revenait sans la confirmation
+    page = (Path(__file__).resolve().parents[2] / "lib" / "webui" / "templates" / "client_config.html").read_text(
+        encoding="utf-8")
+    assert "reachRow && reachRow.BEHIND_NAT && !el(\"c_nat\").checked ? false : undefined" in page

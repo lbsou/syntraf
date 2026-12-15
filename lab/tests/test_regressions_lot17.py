@@ -62,7 +62,8 @@ def bidir_config(binary, count, uid="b"):
     base = config["CONNECTORS"].pop(f"K{uid}0")
     config["LISTENERS"] = {}
     for i in range(count):
-        config["CONNECTORS"][f"K{uid}{i}"] = dict(base, BIDIR=True, PORT=16000 + i)
+        config["CONNECTORS"][f"K{uid}{i}"] = dict(base, BIDIR=True, NAT_KEEPALIVE=True,  # maintien : attente de 2 s
+                                                   PORT=16000 + i)
     return config
 
 

@@ -6,6 +6,9 @@ sortie ; beaucoup de NAT n'entretiennent une correspondance qu'avec le trafic so
 paquet sortant depuis ce port, elle expire (souvent 30 s à 2 min) et le flux de retour est coupé. Un datagramme
 vide, envoyé régulièrement depuis ce port vers le pair, la garde ouverte.
 
+Le maintien est éteint par défaut et se règle par sonde (SERVER_CLIENT.NAT_KEEPALIVE, keepalive_wanted) : il ne sert
+presque que derrière un CGNAT (Starlink, 4G/5G) et fausse ailleurs les compteurs UDP du pair.
+
 Une sonde peut aussi annoncer elle-même qu'elle ne reçoit aucune connexion (CLIENT.NO_INBOUND, écrit par une
 installation Windows sans droits admin : pare-feu fermé) : le serveur la traite alors comme BEHIND_NAT. L'annonce vit
 en mémoire (NO_INBOUND), pas dans la config sur disque : un réglage de l'interface ne l'efface pas, et la sonde la
@@ -23,12 +26,25 @@ def outbound_only(client):
     return bool(client.get("BEHIND_NAT")) or client.get("UID") in NO_INBOUND
 
 
-def config_no_inbound(client_section):
-    """CLIENT.NO_INBOUND de la config d'une sonde : le booléen TOML true, ou "1", "true", "yes" (casse ignorée)."""
-    value = (client_section or {}).get("NO_INBOUND")
+def keepalive_wanted(edge):
+    """Le connecteur doit-il entretenir la correspondance NAT de son flux de retour ? Seulement si le serveur l'a
+    demandé (SERVER_CLIENT.NAT_KEEPALIVE, éteint par défaut) : utile presque uniquement derrière un CGNAT qui ne
+    garde une correspondance ouverte qu'avec du trafic sortant (Starlink, 4G/5G). Ailleurs, chaque datagramme arrive
+    chez le pair sur la socket du flux retour, qu'iperf3 ne lit jamais, et son noyau le compte comme une erreur de
+    réception UDP (fausses pertes locales). Un serveur plus ancien n'envoie pas la clé : pas de maintien."""
+    return bool((edge or {}).get("BIDIR")) and (edge or {}).get("NAT_KEEPALIVE") is True
+
+
+def flag(value):
+    """Réglage oui/non d'un fichier : le booléen TOML true, ou "1", "true", "yes" (casse ignorée)."""
     if value is True:
         return True
     return isinstance(value, str) and value.strip().lower() in ("1", "true", "yes")
+
+
+def config_no_inbound(client_section):
+    """CLIENT.NO_INBOUND de la config d'une sonde (flag)."""
+    return flag((client_section or {}).get("NO_INBOUND"))
 
 KEEPALIVE_INTERVAL_S = 15
 

@@ -469,11 +469,15 @@ def test_keepalive_budget_without_a_count_by_peer():
 
 
 def test_bidir_ports_come_from_the_peers_bidirectional_connectors():
-    generated = {"W1": {"CONNECTORS": {"c": {"UID_SERVER": "A", "PORT": "5300", "BIDIR": True}}},
-                 "A": {"CONNECTORS": {"x": {"UID_SERVER": "W1", "PORT": 5201, "BIDIR": True},
-                                      "y": {"UID_SERVER": "B", "PORT": 5202, "BIDIR": True}}},
-                 "B": {"CONNECTORS": {"z": {"UID_SERVER": "W1", "PORT": 5203, "BIDIR": False}}}}
+    # seuls les flux dont l'émetteur entretient la correspondance NAT (NAT_KEEPALIVE, éteint par défaut, 2026-12-14)
+    # envoient des maintiens : la tolérance ne vaut que pour eux, sinon de vraies pertes s'y cachaient (45 / 10 min)
+    generated = {"W1": {"CONNECTORS": {"c": {"UID_SERVER": "A", "PORT": "5300", "BIDIR": True, "NAT_KEEPALIVE": True}}},
+                 "A": {"CONNECTORS": {"x": {"UID_SERVER": "W1", "PORT": 5201, "BIDIR": True, "NAT_KEEPALIVE": True},
+                                      "y": {"UID_SERVER": "B", "PORT": 5202, "BIDIR": True, "NAT_KEEPALIVE": True}}},
+                 "B": {"CONNECTORS": {"z": {"UID_SERVER": "W1", "PORT": 5203, "BIDIR": False}}},
+                 "C": {"CONNECTORS": {"w": {"UID_SERVER": "W1", "PORT": 5204, "BIDIR": True}}}}  # sans maintien
     assert ll.bidir_ports(generated, "W1") == {"5201"}
+    assert ll.probe_index(generated)["W1"]["bidir"] == {"5201"}
     assert ll.bidir_ports(None, "W1") == set()
 
 

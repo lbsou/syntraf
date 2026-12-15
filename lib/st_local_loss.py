@@ -424,13 +424,16 @@ def selftest_disturbs(selftest, window_s=WINDOW_S):
 
 
 def bidir_ports(generated, uid):
-    """Ports des écouteurs de la sonde qui servent un flux bidirectionnel (connecteur BIDIR d'un pair vers elle)."""
+    """Ports des écouteurs de la sonde qui reçoivent des maintiens NAT : flux bidirectionnel d'un pair qui entretient
+    sa correspondance NAT (lib/st_nat.keepalive_wanted, éteint par défaut). Sans maintien, pas de tolérance : de
+    vraies pertes s'y cacheraient."""
+    from lib.st_nat import keepalive_wanted
     out = set()
     for source, cfg in (generated or {}).items():
         if source == uid:
             continue
         for c in list(((cfg or {}).get("CONNECTORS") or {}).values()):
-            if (c or {}).get("UID_SERVER") == uid and c.get("BIDIR") and c.get("PORT") not in (None, ""):
+            if (c or {}).get("UID_SERVER") == uid and keepalive_wanted(c) and c.get("PORT") not in (None, ""):
                 out.add(str(c["PORT"]))
     return out
 
@@ -543,6 +546,7 @@ def probe_index(generated):
     wanted_buffer(generated, uid) et bidir_ports(generated, uid) (qui reparcourent tout, pour une sonde). Une sonde
     absente : EMPTY_INDEX."""
     from lib.st_conf_validation import socket_buffer_bytes
+    from lib.st_nat import keepalive_wanted
     out = {}
 
     def entry(uid):
@@ -556,7 +560,7 @@ def probe_index(generated):
                 for uid in {source, server} - {None}:
                     e = entry(uid)
                     e["wanted_buffer"] = max(e["wanted_buffer"] or 0, size)
-            if c.get("BIDIR") and server is not None and server != source and c.get("PORT") not in (None, ""):
+            if keepalive_wanted(c) and server is not None and server != source and c.get("PORT") not in (None, ""):
                 entry(server)["bidir"].add(str(c["PORT"]))
     return out
 
