@@ -143,3 +143,6 @@ html.st-embed .st-topbar, html.st-embed .st-sidebar, html.st-embed .st-skip,
 html.st-embed #st-main > :not(.modal) { display: none !important; }
 .st-embed-frame { position: fixed; inset: 0; width: 100vw; height: 100vh; border: 0; z-index: 2000;
                   background: transparent; color-scheme: dark; }
+
+/* Alertes acquittées (page Alertes) : en retrait */
+tr.st-acked > td { opacity: .6; }

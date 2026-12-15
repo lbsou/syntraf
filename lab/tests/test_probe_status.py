@@ -134,7 +134,10 @@ def test_the_write_is_atomic(status, tmp_path, monkeypatch):
     real = os.replace
     monkeypatch.setattr(ps.os, "replace", lambda a, b: calls.append((a, b)) or real(a, b))
     status.write(CONFIG, [], 0, path, now=1000.0)
-    assert len(calls) == 1 and calls[0][1] == str(path) and not os.path.exists(calls[0][0])
+    # Windows : un antivirus ou l'indexeur qui lit le fichier fait refaire le remplacement (REPLACE_TRIES) ; un fil
+    # d'un autre test peut aussi appeler os.replace pendant ce temps : seuls comptent les appels vers ce fichier
+    mine = [c for c in calls if c[1] == str(path)]
+    assert mine and set(mine) == {mine[0]} and not os.path.exists(mine[0][0])
     assert [p.name for p in tmp_path.iterdir()] == ["status.json"]
 
 

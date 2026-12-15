@@ -35,6 +35,19 @@ def _isolated_host_selftests(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_address_history(tmp_path, monkeypatch):
+    """Adresses vues des sondes : un carnet par test, jamais <données>/client_addresses.json du dépôt (l'écriture à
+    l'arrêt le créait à la racine après les tests qui authentifient une sonde)."""
+    try:
+        from lib import st_address_history as ah
+    except ImportError:
+        yield
+        return
+    monkeypatch.setattr(ah, "_STORE", [ah.AddressHistory(tmp_path / "client_addresses.json")])
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _fresh_raw_probe_clock():
     """st_mesh ne lance la sonde TCP brute qu'une fois par minute et par processus : chaque test repart sans sonde récente."""
     module = sys.modules.get("lib.st_mesh")

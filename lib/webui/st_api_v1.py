@@ -690,7 +690,48 @@ def grafana_deploy():
 @st_api_v1.get("/alerts")
 def alerts():
     from lib import st_baseline
+    # dans la boucle : un carnet n'écrit jamais sur disque en tenant son verrou (AlertBook._write_open)
     return jsonify(st_baseline.summary())
+
+
+def _alert_label(alert):
+    source = alert.get("SUBJECT") or alert.get("CLIENT") or alert.get("SERVER", "")
+    dest = alert.get("TARGET") or (alert.get("SERVER", "") if alert.get("CLIENT") else "")
+    flow = f"{source} -> {dest}" if dest else source
+    return f"{alert.get('MESH_GROUP', '')} {flow} {alert.get('METRIC', '')}".strip()
+
+
+@st_api_v1.post("/alerts/<alert_id>/ack")
+def acknowledge_alert(alert_id):
+    """Acquittement d'une alerte ouverte ({COMMENT}, facultatif) : elle garde son cours, le menu ne la compte plus."""
+    from lib import st_baseline
+    me = g.get("actor") or "anonymous"   # le nom du compte ou du jeton (« admin », « token:noc ») ; l'audit garde aussi l'adresse
+    try:
+        comment = st_baseline.ack_comment(_body().get("COMMENT"))   # avant le pool : un refus n'y laisse pas de trace
+    except ValueError as exc:
+        raise ops.OpError(400, str(exc), {"COMMENT": str(exc)})
+    # hors de la boucle gevent : l'écriture des alertes ouvertes peut attendre le verrou de l'historique
+    alert = off_loop(st_baseline.acknowledge, alert_id, me, comment)
+    if alert is None:
+        raise ops.OpError(404, "This alert is not open any more")
+    if alert["ack"]["by"] != me:
+        raise ops.OpError(409, f"Already acknowledged by {alert['ack']['by']}")
+    comment = alert["ack"]["comment"]
+    store.log_event(_state()["config_file_path"], _actor(), "ALERT_ACK",
+                    f"Alert acknowledged: {_alert_label(alert)}" + (f" ({comment})" if comment else ""))
+    return jsonify(alert)
+
+
+@st_api_v1.delete("/alerts/<alert_id>/ack")
+def unacknowledge_alert(alert_id):
+    from lib import st_baseline
+    alert, had = off_loop(st_baseline.unacknowledge, alert_id)
+    if alert is None:
+        raise ops.OpError(404, "This alert is not open any more")
+    if had:
+        store.log_event(_state()["config_file_path"], _actor(), "ALERT_UNACK",
+                        f"Acknowledgement withdrawn: {_alert_label(alert)}")
+    return jsonify(alert)
 
 
 @st_api_v1.get("/alerts/history")
@@ -806,7 +847,16 @@ def off_loop(fn, *args, **kwargs):
     try:
         import gevent
         if isinstance(gevent.getcurrent(), gevent.Greenlet):
-            return gevent.get_hub().threadpool.apply(fn, args, kwargs)
+            # l'exception revient à l'appelant (400, 404...) sans que le pool imprime sa trace sur stderr
+            def run():
+                try:
+                    return True, fn(*args, **kwargs)
+                except Exception as exc:  # noqa: BLE001 - relancée ci-dessous, dans la requête
+                    return False, exc
+            ok, value = gevent.get_hub().threadpool.apply(run)
+            if not ok:
+                raise value
+            return value
     except ImportError:
         pass
     return fn(*args, **kwargs)
@@ -986,6 +1036,10 @@ OPENAPI = {
                                                False, True)},
         "/api/v1/alerts": {"get": _op("Out-of-baseline alerts: open ones, recently closed ones, flows watched or "
                                       "still learning their baseline")},
+        "/api/v1/alerts/{id}/ack": {"post": _op("Acknowledge an open alert ({COMMENT}, optional, 200 characters at "
+                                                "most): it still closes on its own; the menu no longer counts it",
+                                                True, params=("id",)),
+                                    "delete": _op("Withdraw the acknowledgement of an open alert", params=("id",))},
         "/api/v1/topology/live": {"get": _op("Live map of one mesh group (?mesh_group=, default: the first one): probes "
                                              "and expected links with the quality of each direction over the last "
                                              "minute ; ?at= (Unix time): the network as it was then")},

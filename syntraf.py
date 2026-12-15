@@ -338,6 +338,9 @@ def run():
             server_update_tick(config)
             # Accessibilité entrante des sondes (NAT, pare-feu) : tests demandés ou automatiques
             reach_tick(config, dict_of_clients, _dict_by_node_generated_config, dict_of_commands_for_network_clients)
+            # Adresse vue en dernier de chaque sonde : connectées vues jusqu'à maintenant, fichier écrit chaque minute
+            from lib import st_address_history
+            st_address_history.tick(dict_of_clients, config)
         # Sonde et serveur : une release confirmée peut remplacer le superviseur de l'installation (jamais mis à jour
         # à distance autrement) ; SYNTRAF s'arrête alors proprement et sort avec le code que le service relance
         from lib import st_updater

@@ -178,6 +178,24 @@ _NETWORK_ERRNOS = {getattr(errno, name) for name in ("ECONNREFUSED", "ETIMEDOUT"
                                                      "ENETDOWN", "EHOSTDOWN", "ENETRESET") if hasattr(errno, name)}
 
 
+def _note_address(uid, address):
+    """Adresse « vue en dernier » et son historique (lib/st_address_history.py) : affichage seulement, jamais une
+    erreur pour la connexion."""
+    try:
+        from lib import st_address_history
+        st_address_history.store().seen(uid, address)
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).warning(f"ADDRESS OF {uid} NOT NOTED: {type(exc).__name__}: {exc}")
+
+
+def _note_departure(uid):
+    try:
+        from lib import st_address_history
+        st_address_history.store().left(uid)
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).warning(f"DEPARTURE OF {uid} NOT NOTED: {type(exc).__name__}: {exc}")
+
+
 def client_network_failure(exc):
     """La connexion a échoué au niveau RÉSEAU (le serveur n'a pas pu être atteint) ?"""
     if isinstance(exc, ssl.SSLError):  # sous-classe d'OSError : le serveur a répondu, ce n'est pas le réseau
@@ -1709,6 +1727,7 @@ def server_auth(received_data, obj_client, _config, address, dict_of_commands_fo
     addresses_changed = st_addresses.LEARNED.record(obj_client.client_uid,
                                                     received_data['PAYLOAD'].get('LOCAL_INTERFACES'),
                                                     obj_client.ip_address)
+    _note_address(obj_client.client_uid, obj_client.ip_address)
     regenerated = False
 
     for server_client in _config.get('SERVER_CLIENT', []):
@@ -2361,6 +2380,7 @@ class Handler(StreamRequestHandler):
                 # Updating the status
                 # We don't want to overwrite a reason for failed authentication, so we overwrite only when the client was connected
                 if current and session_is_current(obj, session) and "CONNECTED" in obj.status:  # revérifiée
+                    _note_departure(obj.client_uid)
                     obj.status = "DISCONNECTED"
                     obj.status_since = datetime.now()
 

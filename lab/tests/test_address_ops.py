@@ -192,3 +192,57 @@ def test_the_authentication_passes_the_clients_to_the_address_propagation():
     source = inspect.getsource(st_mesh)
     call = source[source.index("if not server_auth("):]
     assert "dict_of_clients=dict_of_clients" in call[:call.index("):")]
+
+
+# ------------------------------------------------------------- adresse vue en dernier et historique (Clients, fiche)
+
+@pytest.fixture
+def history(tmp_path, monkeypatch):
+    from lib import st_address_history as ah
+    h = ah.AddressHistory(tmp_path / "client_addresses.json")
+    monkeypatch.setattr(ah, "store", lambda: h)
+    return h
+
+
+def test_the_client_list_shows_the_last_seen_address(state, history):
+    history.seen("X", "203.0.113.7", now=1000.0)
+    history.seen("DISTANT", "198.51.100.40", now=1000.0)
+    history.left("DISTANT", now=1600.0)
+    state["dict_of_clients"]["DISTANT"].status = "DISCONNECTED"
+    rows = {c["UID"]: c for c in ops.list_clients(state)}
+    assert rows["X"]["LAST_SEEN"] == {"address": "203.0.113.7", "at": 1000.0, "connected": True}
+    assert rows["DISTANT"]["LAST_SEEN"] == {"address": "198.51.100.40", "at": 1600.0, "connected": False}
+    assert rows["INTERNE"]["LAST_SEEN"] is None
+
+
+def test_the_client_list_survives_a_broken_history(state, monkeypatch):
+    from lib import st_address_history as ah
+
+    def boom():
+        raise RuntimeError("x")
+    monkeypatch.setattr(ah, "store", boom)
+    assert all(c["LAST_SEEN"] is None for c in ops.list_clients(state))
+
+
+def test_the_addresses_of_a_probe_include_its_history(state, history):
+    history.seen("X", "198.51.100.1", now=1000.0)
+    history.seen("X", "203.0.113.7", now=2000.0)
+    a = ops.client_addresses(state, "X")
+    assert [h["address"] for h in a["history"]] == ["203.0.113.7", "198.51.100.1"]
+    assert a["connected"] is True
+
+
+def test_a_renamed_probe_keeps_its_history_and_a_deleted_one_loses_it(state, history):
+    history.seen("DISTANT", "198.51.100.40", now=1000.0)
+    ops.rename_client(state, "DISTANT", {"NEW_UID": "LOIN"}, "test")
+    assert history.last("LOIN")["address"] == "198.51.100.40" and history.last("DISTANT") is None
+    history.seen("INTERNE", "10.0.0.21", now=1000.0)
+    ops.delete_client(state, "INTERNE", "test")
+    assert history.last("INTERNE") is None
+
+
+def test_a_preview_keeps_the_history(state, history):
+    history.seen("DISTANT", "198.51.100.40", now=1000.0)
+    ops.rename_client(state, "DISTANT", {"NEW_UID": "LOIN"}, "test", dry_run=True)
+    ops.delete_client(state, "DISTANT", "test", dry_run=True)
+    assert history.last("DISTANT")["address"] == "198.51.100.40"

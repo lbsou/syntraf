@@ -538,6 +538,47 @@ def alerts(uid, r, peers_by_port, wanted_buffer=None, selftest=None, bidir=(), h
     return out
 
 
+def _drops(f):
+    """Rejets de chaque cause d'alerte, comptés comme alerts()."""
+    return {"probe_local_loss": min(f["sock_lost"], f["lost"]), "probe_card_errors": min(f["nic_err"], f["lost"]),
+            "probe_send_drops": f["tx"]}
+
+
+def hold_until(obj_client, now, peers_by_port, selftest=None, bidir=(), step_s=60):
+    """Heure vers laquelle l'heure glissante (HOLD_WINDOW_S) ne comptera plus aucun rejet de chaque cause, s'il n'en
+    vient plus : une alerte tenue se referme alors (page Alertes). La plus courte fenêtre (multiple de step_s) qui
+    contient un rejet date le dernier, à step_s près (borne haute) ; cherchée par dichotomie (une vingtaine de passes
+    sur l'historique au plus, pas soixante). Estimation : la tolérance des maintiens NAT et la mise de côté de
+    l'auto-test se calculent par fenêtre, comme dans alerts(). None : rien ne la tient, ou historique inconnu."""
+    memo = {}
+
+    def drops(k):
+        if k not in memo:
+            r = recent(obj_client, now, k * step_s)
+            memo[k] = _drops(_figures(r, peers_by_port, selftest, bidir, k * step_s)) \
+                if r and int(r.get("span_s") or 0) > 0 else dict.fromkeys(LOCAL_ALERTS, 0)
+        return memo[k]
+    out = dict.fromkeys(LOCAL_ALERTS)
+    for metric in LOCAL_ALERTS:
+        # tenue tant que les 10 min (WINDOW_S) OU l'heure comptent un rejet (alerts() : max des deux) : la plus
+        # tardive des deux fins ; la tolérance des maintiens NAT, plus grande sur l'heure, peut la laisser vide
+        ends = []
+        for horizon in (WINDOW_S, HOLD_WINDOW_S):
+            top = -(-horizon // step_s)
+            if drops(top)[metric] < ALERT_CLOSE_DROPS:
+                continue
+            lo, hi = 1, top
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if drops(mid)[metric] >= ALERT_CLOSE_DROPS:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            ends.append(now - lo * step_s + step_s + horizon)
+        out[metric] = max(ends) if ends else None
+    return out
+
+
 EMPTY_INDEX = {"wanted_buffer": None, "bidir": frozenset()}
 
 

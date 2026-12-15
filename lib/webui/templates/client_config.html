@@ -87,6 +87,9 @@
             <button type="button" class="btn btn-sm btn-primary" id="c_addr_save" disabled>Review address changes…</button>
             {{ tip("Applied live: only the peers concerned get their new configuration.") }}
             <span class="small text-white-50 ms-2" id="c_addr_status" aria-live="polite"></span>
+            <div class="small mt-3 mb-1">Address history
+                {{ tip("The address the server saw at each connection, kept across server restarts (50 changes, one year). Behind a NAT or a VPN, it is the address of the NAT or of the VPN, not always the public address of the probe.") }}</div>
+            <table class="table table-sm small mb-0" id="c_addr_history" aria-label="Address history"></table>
         </div>
     </details>
 
@@ -140,8 +143,22 @@ function addressesDirty() {
         || d.peers.some(p => (addr.forced[p.peer] || "") !== (p.forced || "")));
 }
 
+// Il y a combien de temps (liste Clients : adresse vue en dernier)
+function ago(t) {
+    const s = Math.max(0, Date.now() / 1000 - t);
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+    if (s < 172800) return `${Math.round(s / 3600)} h ago`;
+    return `${Math.round(s / 86400)} days ago`;
+}
+
 function renderAddresses() {
     const d = addr.data, when = t => t ? new Date(t * 1000).toLocaleString() : "";
+    const hist = d.history || [];
+    el("c_addr_history").innerHTML = hist.length
+        ? `<thead><tr><th scope="col">Address</th><th scope="col">First seen</th><th scope="col">Last seen</th></tr></thead><tbody>` +
+          hist.map((h, i) => `<tr><td><code>${st.esc(h.address)}</code></td><td class="text-white-50">${st.esc(when(h.first_seen))}</td>
+            <td class="text-white-50">${i === 0 && d.connected ? "now (connected)" : st.esc(when(h.last_seen))}</td></tr>`).join("") + "</tbody>"
+        : `<tbody><tr><td class="text-white-50">No connection noted yet (kept from this version on).</td></tr></tbody>`;
     const rows = d.learned.map(a => `<tr><td><code>${st.esc(a.address)}${a.prefix !== undefined ? "/" + a.prefix : ""}</code></td>
             <td>${a.source === "observed" ? "seen by the server" : st.esc(`interface ${a.interface || ""}`)}</td>
             <td class="text-white-50">${st.esc(when(a.seen_at))}</td><td></td></tr>`)
@@ -332,6 +349,8 @@ const crud = st.crud({
                : row.NO_INBOUND ? ' <span class="badge bg-info text-dark" title="Installed without administrator rights: opens no port, measures both directions itself">outbound only (announced by the probe)</span>'
                : row.NAT_DETECTED ? ' <span class="badge bg-warning text-dark" title="The server saw another address than the client&#39;s own: declare it behind a NAT">NAT detected</span>' : "")
             + reachBadge(row)},
+        {field: "LAST_SEEN", title: "Last seen", formatter: v => !v ? '<span class="text-white-50">never</span>'
+            : `<code>${st.esc(v.address)}</code> <span class="text-white-50 small" title="${st.esc(new Date(v.at * 1000).toLocaleString())}">${v.connected ? "connected" : st.esc(ago(v.at))}</span>`},
         {field: "MESH_GROUP_UID_LIST", title: "Mesh groups", formatter: v => (v || []).map(st.esc).join(", ") || '<span class="text-white-50">none</span>'},
         {field: "MAX_BANDWIDTH", title: "Max bandwidth", formatter: v => st.esc(v || "")},
         {field: "MESH_LISTENERS_PORT_RANGE", title: "Port range", formatter: v => st.esc(v || "")},

@@ -5,7 +5,8 @@
 - <données>/alerts_open.json : alertes ouvertes de chaque carnet, réécrit à chaque ouverture ou fermeture ; au
   démarrage, elles reprennent avec leur heure d'ouverture au lieu d'être oubliées puis rouvertes.
 
-Bibliothèque standard ; les écritures sont faites sous le verrou du carnet (lib/st_baseline.AlertBook).
+Bibliothèque standard ; écrit hors du verrou du carnet (lib/st_baseline.AlertBook._flush). JSON en ASCII : un
+substitut isolé (texte repris d'un fichier édité) ne fait jamais échouer une écriture.
 """
 import json
 import os
@@ -64,7 +65,7 @@ class AlertHistory:
                 if f.tell():
                     f.seek(-1, os.SEEK_END)
                     cut = f.read(1) != b"\n"
-                f.write((b"\n" if cut else b"") + (json.dumps(alert, default=str, ensure_ascii=False) + "\n").encode())
+                f.write((b"\n" if cut else b"") + (json.dumps(alert, default=str) + "\n").encode())
             if now - self._purged_at >= PURGE_EVERY_S:
                 self._purge(now)
 
@@ -143,12 +144,14 @@ class AlertHistory:
             os.makedirs(self.directory, exist_ok=True)
             tmp = self.open_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(state, f, default=str, ensure_ascii=False)
+                json.dump(state, f, default=str)
             os.replace(tmp, self.open_path)
 
     def load_open(self, name):
         with self.lock:
-            return [a for a in self._read_open().get(name, []) if isinstance(a, dict) and a.get("key")]
+            alerts = self._read_open().get(name)
+            # un carnet abîmé (null, nombre, texte) se lit vide : les autres carnets reprennent quand même
+            return [a for a in alerts if isinstance(a, dict) and a.get("key")] if isinstance(alerts, list) else []
 
     def _read_open(self):
         try:

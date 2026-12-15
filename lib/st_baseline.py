@@ -21,9 +21,12 @@ Points publiés : SYNTRAF_BASELINE{MESH_GROUP, CLIENT, SERVER, METRIC} = MEDIAN,
 import collections
 import datetime as dt
 import logging
+import re
+import secrets
 import statistics
 import threading
 import time
+import unicodedata
 
 log = logging.getLogger("syntraf." + __name__)
 
@@ -161,6 +164,55 @@ def judge(spec, base, current, k=DEFAULT_K, margin=None):
 # (persist) ne sont pas annoncées.
 ALERT_LISTENERS = []
 
+# Identifiant d'une alerte ouverte (acquittement par l'API) : une alerte qui se rouvre plus tard en reçoit un nouveau
+_ID_RE = re.compile(r"[0-9a-f]{16}")
+
+
+def _new_id():
+    return secrets.token_hex(8)
+
+
+def _ack_ok(ack):
+    """Acquittement compris : un dict avec qui (texte non vide). Un autre (fichier abîmé ou édité) vaut « aucun »."""
+    return isinstance(ack, dict) and isinstance(ack.get("by"), str) and bool(ack["by"])
+
+
+def acked(alert):
+    """L'alerte est-elle acquittée ? (le même critère partout : page, métriques, résumé)"""
+    return _ack_ok(alert.get("ack"))
+
+
+def _time_ok(t):
+    """Heure Unix plausible ; des comparaisons seulement (un entier immense ferait lever math.isfinite), NaN et
+    l'infini refusés (ils rendraient la réponse de l'API illisible pour le navigateur)."""
+    return isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= t < 1e11
+
+
+def _restored_fields_ok(alert):
+    """Champs d'une alerte reprise dont dépendent l'évaluation, la page Alertes et /metrics."""
+    score = alert.get("score")
+    return (_time_ok(alert.get("opened_at")) and _time_ok(alert.get("last_at"))
+            and isinstance(score, (int, float)) and not isinstance(score, bool) and -1e9 < score < 1e9
+            and isinstance(alert.get("explanation"), str))
+
+
+def _restored_ack(ack):
+    """Acquittement relu du fichier des alertes ouvertes, peut-être édité : nettoyé, ou None s'il n'est pas compris
+    (un substitut isolé ferait échouer chaque écriture suivante du fichier)."""
+    # auteur illisible (substitut, contrôle, texte inversé, espaces autour, rien de visible) : abandonné plutôt
+    # qu'affiché autrement ; un nom de compte ou de jeton est fait de lettres, chiffres et ponctuation
+    if not _ack_ok(ack) or len(ack["by"]) > 100 or " ".join(_visible_only(ack["by"]).split()) != ack["by"] \
+            or not any(unicodedata.category(c)[0] in "LNPS" for c in ack["by"]):
+        return None
+    at = ack.get("at")
+    try:
+        comment = ack_comment(ack.get("comment")) if isinstance(ack.get("comment"), str) else ""
+    except ValueError:
+        comment = ""
+    ok = _time_ok(at)
+    return {"by": ack["by"], "at": at if ok else None,
+            "comment": comment}
+
 
 def _announce(emitted):
     for event, alert in emitted:
@@ -175,11 +227,17 @@ class AlertBook:
     """État des alertes, avec hystérésis : ouverte après open_after jugements hors baseline de suite, fermée après
     close_after jugements franchement revenus (score < 0.5)."""
 
-    def __init__(self, open_after=OPEN_AFTER, close_after=CLOSE_AFTER, keep=200):
+    def __init__(self, open_after=OPEN_AFTER, close_after=CLOSE_AFTER, keep=200, per_result=False):
         self.open_after, self.close_after = open_after, close_after
+        # jugé à chaque résultat (cibles externes, toutes les 1 min à 1 h) plutôt qu'une fois par minute : la page
+        # Alertes compte alors en résultats, pas en minutes
+        self.per_result = per_result
         self.state, self._open, self._recent = {}, {}, collections.deque(maxlen=keep)
         self.lock = threading.Lock()
         self._history, self._name = None, ""
+        # Écritures sur disque hors du verrou du carnet (GET /api/v1/alerts et /metrics le prennent dans la boucle du
+        # serveur web) : les refermées attendent dans _pending ; _flush les écrit, puis l'état des ouvertes du moment
+        self._pending, self._write_lock = [], threading.Lock()
 
     def persist(self, history, name):
         """Garde les alertes sur disque (lib/st_alert_history.py) : chaque alerte refermée est ajoutée à
@@ -197,26 +255,55 @@ class AlertBook:
                 key = alert["key"]
                 # B213 : une clé mal formée (fichier abîmé ou édité) est ignorée au lieu de lever à chaque démarrage
                 if not isinstance(key, list) or not key or not all(isinstance(k, (str, int, float)) for k in key):
-                    log.warning(f"OPEN ALERT IGNORED, KEY NOT UNDERSTOOD: {key!r}")
+                    log.warning(f"OPEN ALERT IGNORED, KEY NOT UNDERSTOOD: {repr(key)[:200]}")
                     continue
-                key = tuple(key)
-                self._open[key] = dict(alert)
-                self.state[key] = {"bad": self.open_after, "good": 0}
+                try:
+                    if not _restored_fields_ok(alert):
+                        raise ValueError("opened_at, last_at, score or explanation not understood")
+                    key, state = tuple(key), {"bad": self.open_after, "good": 0}
+                    # retour à la normale repris à 0 ; une alerte d'une version sans identifiant en reçoit un
+                    kept = dict(alert, closing=self._closing(state),
+                                id=alert["id"] if _ID_RE.fullmatch(str(alert.get("id", ""))) else _new_id())
+                    if "ack" in alert:
+                        ack = _restored_ack(alert["ack"])
+                        if ack is None:
+                            log.warning(f"ACKNOWLEDGEMENT IGNORED, NOT UNDERSTOOD: {str(alert['ack'])[:200]}")
+                            del kept["ack"]
+                        else:
+                            kept["ack"] = ack
+                except Exception as exc:  # noqa: BLE001 - une alerte illisible n'arrête pas la reprise des autres
+                    log.warning(f"OPEN ALERT IGNORED, NOT UNDERSTOOD: id {str(alert.get('id'))[:40]}, key "
+                                f"{repr(key)[:200]}: {type(exc).__name__}: {str(exc)[:200]}")
+                    continue
+                self.state[key], self._open[key] = state, kept
             self._recent.clear()
             self._recent.extend(recent)
+        if restored:
+            self._flush()   # identifiants donnés aux reprises, acquittements nettoyés : les mêmes au prochain démarrage
 
     def _closed(self, alert):
+        """Sous le verrou : l'alerte refermée rejoint les récentes et attend d'être écrite dans l'historique."""
         self._recent.appendleft(alert)
         if self._history is not None:
-            try:
-                self._history.append(dict(alert, BOOK=self._name))
-            except Exception as exc:  # noqa: BLE001 - l'historique ne doit jamais arrêter les alertes
-                log.warning(f"ALERT HISTORY NOT WRITTEN: {type(exc).__name__}: {exc}")
+            self._pending.append(dict(alert, BOOK=self._name))
 
-    def _save_open(self):
-        if self._history is not None:
+    def _flush(self):
+        """Hors du verrou du carnet. Sous le verrou d'écriture : les refermées en attente dans l'historique, puis les
+        ouvertes telles qu'elles sont à cet instant. Celui qui écrit le fichier des ouvertes a donc toujours écrit
+        avant lui les refermées qui n'y sont plus : un arrêt du serveur entre deux écritures ne perd aucune alerte."""
+        if self._history is None:
+            return
+        with self._write_lock:
+            with self.lock:
+                closed, self._pending = self._pending, []
+                alerts = [dict(a) for a in self._open.values()]
+            for alert in closed:
+                try:
+                    self._history.append(alert)
+                except Exception as exc:  # noqa: BLE001 - l'historique ne doit jamais arrêter les alertes
+                    log.warning(f"ALERT HISTORY NOT WRITTEN: {type(exc).__name__}: {exc}")
             try:
-                self._history.save_open(self._name, list(self._open.values()))
+                self._history.save_open(self._name, alerts)
             except Exception as exc:  # noqa: BLE001
                 log.warning(f"OPEN ALERTS NOT SAVED: {type(exc).__name__}: {exc}")
 
@@ -231,38 +318,99 @@ class AlertBook:
             alert, events, emitted = self._open.get(key), [], []
             if alert is not None:
                 alert.update(last_at=now, explanation=verdict.explanation if verdict.anomalous else alert["explanation"],
-                             score=round(max(alert["score"], verdict.score), 2))
+                             score=round(max(alert["score"], verdict.score), 2), closing=self._closing(st),
+                             judged_at=now)
                 if st["good"] >= self.close_after:
                     alert["closed_at"] = now
+                    alert.pop("closing", None)
+                    alert.pop("judged_at", None)
                     self._closed(self._open.pop(key))
                     events.append("close")
                     emitted.append(("close", dict(alert)))
             elif st["bad"] >= self.open_after:
-                self._open[key] = dict(info or {}, key=list(key), opened_at=now, last_at=now, closed_at=None,
-                                       explanation=verdict.explanation, score=round(verdict.score, 2))
+                self._open[key] = dict(info or {}, key=list(key), id=_new_id(), opened_at=now, last_at=now, closed_at=None,
+                                       explanation=verdict.explanation, score=round(verdict.score, 2),
+                                       closing=self._closing(st), judged_at=now)
                 events.append("open")
                 emitted.append(("open", dict(self._open[key])))
-            if events:
-                self._save_open()
+        if events:
+            self._flush()
         _announce(emitted)
         return events
 
+    def _closing(self, st):
+        """Quand l'alerte se refermera (page Alertes) : dans in_min jugements si elle revient, sinon close_after
+        jugements après son retour franc à la normale. Un jugement par minute, ou par résultat (per_result)."""
+        unit = {"unit": "result"} if self.per_result else {}
+        if st["good"]:
+            return {"state": "recovering", "in_min": max(1, self.close_after - st["good"]), **unit}
+        return {"state": "out", "after_min": self.close_after, **unit}
+
+    def hint(self, key, closing, now=None):
+        """Contrôle qu'on ne juge pas en ce moment (lib/st_baseline.evaluate_health) : ce qui refermera son alerte."""
+        with self.lock:
+            if key in self._open:
+                self._open[key]["closing"] = closing
+                if now is not None:
+                    self._open[key]["judged_at"] = now
+
+    def unjudged(self, now):
+        """Fin d'une évaluation : une alerte ouverte que ce tour n'a ni jugée ni indiquée (maintenance, flux en
+        apprentissage) garde son état ; la page le dit au lieu d'un retour à la normale figé."""
+        with self.lock:
+            for alert in self._open.values():
+                if alert.get("judged_at") != now:
+                    alert["closing"] = {"state": "unjudged", "why": "not_checked"}
+
     def forget(self, keys_alive):
         """Flux qui n'existent plus (groupe retiré) : leurs alertes se ferment."""
-        emitted = []
+        emitted, write = [], False
         with self.lock:
             gone = [k for k in self._open if k not in keys_alive]
             for key in gone:
                 alert = self._open.pop(key)
                 alert["closed_at"] = alert["last_at"]
+                alert.pop("closing", None)
+                alert.pop("judged_at", None)
                 self._closed(alert)
                 emitted.append(("close", dict(alert)))
             # une fois par évaluation : la dernière activité des ouvertes (last_at) est gardée aussi (B212)
-            if gone or self._open:
-                self._save_open()
+            write = bool(gone or self._open)
             for key in [k for k in self.state if k not in keys_alive]:
                 del self.state[key]
+        if write:
+            self._flush()
         _announce(emitted)
+
+    def _by_id(self, alert_id):
+        return next((a for a in self._open.values() if a.get("id") == alert_id), None)
+
+    def acknowledge(self, alert_id, by, now, comment=""):
+        """« Vue, je m'en occupe » : l'alerte garde son cours (elle se referme toute seule) ; qui, quand, commentaire.
+        None si elle n'est pas (ou plus) ouverte dans ce carnet. Déjà acquittée par quelqu'un d'autre : rien ne
+        change, l'alerte est rendue avec l'acquittement en place (deux personnes qui cliquent en même temps)."""
+        with self.lock:
+            alert = self._by_id(alert_id)
+            if alert is None:
+                return None
+            if acked(alert) and alert["ack"]["by"] != by:
+                return dict(alert)
+            alert["ack"] = {"by": by, "at": now, "comment": comment}
+            alert = dict(alert)
+        self._flush()
+        return alert
+
+    def unacknowledge(self, alert_id):
+        """(alerte, True s'il y avait un acquittement) ; (None, False) si elle n'est pas (ou plus) ouverte."""
+        with self.lock:
+            alert = self._by_id(alert_id)
+            if alert is None:
+                return None, False
+            had = alert.pop("ack", None) is not None
+            alert = dict(alert)
+        if had:
+            self._flush()
+        return alert, had
 
     def open_keys(self):
         with self.lock:
@@ -456,6 +604,7 @@ def evaluate(vm, now=None, det=None, book=BOOK, k=None, specs=None, write=None, 
                 continue
             record(book.update(key, verdict, now, info), info, verdict, "mtu_fragmentation")
     book.forget(alive)
+    book.unjudged(now)
     STATUS.update(watched=watched, learning=learning, evaluated_at=now, detector=det.name, sensitivity=settings.k,
                   in_maintenance=paused,
                   maintenance_windows=maintenance.active_uids() if maintenance is not None else [])
@@ -521,7 +670,7 @@ DATABASE_BACKLOG = 10000  # points en attente d'écriture dans une base
 SERVER_QUEUE = 10000      # mesures reçues que le serveur n'a pas encore transmises
 HEALTH_BOOK = AlertBook()
 # Cibles externes (lib/st_targets_server.py) : seuils fixes jugés à chaque résultat reçu
-TARGET_BOOK = AlertBook(open_after=OPEN_AFTER, close_after=CLOSE_AFTER)
+TARGET_BOOK = AlertBook(open_after=OPEN_AFTER, close_after=CLOSE_AFTER, per_result=True)
 
 
 _PERSIST_TRIED = False
@@ -537,11 +686,15 @@ def persist_alerts(history=None):
     from lib import st_alert_history
     try:
         history = history or st_alert_history.history()
-        BOOK.persist(history, "flow")
-        HEALTH_BOOK.persist(history, "health")
-        TARGET_BOOK.persist(history, "targets")
     except Exception as exc:  # noqa: BLE001 - les alertes continuent en mémoire
         log.warning(f"ALERT HISTORY UNAVAILABLE, ALERTS KEPT IN MEMORY ONLY: {type(exc).__name__}: {exc}")
+        return
+    # un carnet illisible n'empêche pas la reprise des autres
+    for book, name in ((BOOK, "flow"), (HEALTH_BOOK, "health"), (TARGET_BOOK, "targets")):
+        try:
+            book.persist(history, name)
+        except Exception as exc:  # noqa: BLE001 - ce carnet continue en mémoire
+            log.warning(f"ALERTS OF {name.upper()} KEPT IN MEMORY ONLY: {type(exc).__name__}: {str(exc)[:200]}")
 
 
 def health_checks(snap, settings=None):
@@ -636,6 +789,28 @@ def health_unknown(snap):
     return out
 
 
+MIN_LOCAL_SPAN_S = 60  # = lib/st_local_loss.MIN_SPAN_S : en deçà, pas de statistiques pour juger
+
+
+def _hint_unknown(snap, unknown, book, now=None):
+    """Alertes ouvertes de contrôles qu'on ne juge pas maintenant (health_unknown) : ce qui les refermera. Pertes
+    locales tenues par l'heure : vers local_loss_hold + close_after min s'il n'y a plus de rejet (lib/st_local_loss
+    .hold_until) ; sonde déconnectée : elles restent en l'état jusqu'à son retour."""
+    from lib.st_local_loss import LOCAL_ALERTS
+    clients = {c.get("uid"): c for c in snap.get("clients", [])}
+    for metric, subject in unknown:
+        c = clients.get(subject) or {}
+        fresh = int(((c.get("host") or {}).get("local_loss") or {}).get("span_s") or 0) >= MIN_LOCAL_SPAN_S
+        if metric in LOCAL_ALERTS and c.get("status") == "CONNECTED" and fresh:
+            until = (c.get("local_loss_hold") or {}).get(metric)
+            closing = {"state": "held", "at": until + book.close_after * 60 if until is not None else None}
+        elif c and c.get("status") != "CONNECTED":
+            closing = {"state": "unjudged", "why": "disconnected"}
+        else:
+            closing = {"state": "unjudged", "why": "waiting"}
+        book.hint(("SYNTRAF", subject, "", metric), closing, now)
+
+
 def evaluate_health(snap, now=None, book=HEALTH_BOOK, write=None, settings=None, maintenance=None):
     now = now if now is not None else time.time()
     if settings is not None:
@@ -643,7 +818,9 @@ def evaluate_health(snap, now=None, book=HEALTH_BOOK, write=None, settings=None,
     # Contrôles qu'on ne peut pas juger : leur alerte OUVERTE reste en l'état, sans limite de durée, jusqu'à ce qu'ils
     # soient jugés de nouveau ou que la sonde ou le flux quitte la configuration (une limite refermait puis rouvrait
     # l'alerte : B306). Sans alerte ouverte, rien n'est gardé : la série hors seuil repart de zéro au retour (B300).
-    alive = {("SYNTRAF", subject, "", metric) for metric, subject in health_unknown(snap)} & book.open_keys()
+    unknown = health_unknown(snap)
+    alive = {("SYNTRAF", subject, "", metric) for metric, subject in unknown} & book.open_keys()
+    _hint_unknown(snap, unknown, book, now)
     points = []
     when = dt.datetime.fromtimestamp(now, dt.timezone.utc)
     # Fenêtres actives : zone « Maintenance » dans Grafana (un point par minute tant qu'elles durent)
@@ -670,6 +847,7 @@ def evaluate_health(snap, now=None, book=HEALTH_BOOK, write=None, settings=None,
                                     "FLOW": c["subject"], "SUMMARY": c["explanation"][:200]},
                            "fields": {"EVENT": 1}})
     book.forget(alive)
+    book.unjudged(now)
     if write and points:
         write(points)
 
@@ -710,13 +888,65 @@ class HealthPublisher:
 HEALTH = HealthPublisher()
 
 
-def summary(book=BOOK, health_book=HEALTH_BOOK, target_book=None):
+def summary(book=None, health_book=None, target_book=None):
+    book = BOOK if book is None else book
+    health_book = HEALTH_BOOK if health_book is None else health_book
     target_book = TARGET_BOOK if target_book is None else target_book
     alerts = sorted(health_book.open() + book.open() + target_book.open(), key=lambda a: a["opened_at"],
                     reverse=True)
     recent = sorted(health_book.recent() + book.recent() + target_book.recent(),
                     key=lambda a: a.get("closed_at") or 0, reverse=True)
-    return {"open": alerts, "recent": recent[:50], **STATUS}
+    return {"open": alerts, "recent": recent[:50], "acknowledged": sum(1 for a in alerts if acked(a)), **STATUS}
+
+
+ACK_COMMENT_MAX = 200
+# Contrôles bidirectionnels (propriété Bidi_Control) : ils inverseraient l'affichage du texte qui suit
+_BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _visible_only(text):
+    """Retire ce qui est dangereux, rien d'autre : contrôles (nul, échappements de terminal dans les journaux),
+    substituts isolés (encodage impossible) et contrôles bidirectionnels (texte affiché inversé). Le commentaire est
+    échappé partout où il s'affiche : émojis, drapeaux, sélecteurs, écritures du monde entier restent tels quels.
+    (Un filtre plus fin des caractères invisibles a été essayé : chaque règle ouvrait un nouveau cas limite.)"""
+    return "".join(c for c in text
+                   if c.isspace() or not (unicodedata.category(c) in ("Cc", "Cs") or c in _BIDI_CONTROLS))
+
+
+def ack_comment(comment):
+    """Commentaire d'un acquittement : une ligne, sans espaces autour, ACK_COMMENT_MAX caractères au plus."""
+    if comment is None:
+        return ""
+    if not isinstance(comment, str):
+        raise ValueError("COMMENT must be text")
+    text = " ".join(_visible_only(comment).split())
+    if len(text) > ACK_COMMENT_MAX:
+        raise ValueError(f"COMMENT: {ACK_COMMENT_MAX} characters at most")
+    return text
+
+
+def _books():
+    return (BOOK, HEALTH_BOOK, TARGET_BOOK)
+
+
+def acknowledge(alert_id, by, comment="", now=None):
+    """Acquitte l'alerte ouverte alert_id, quel que soit son carnet ; None si elle n'est pas (ou plus) ouverte."""
+    comment = ack_comment(comment)
+    now = time.time() if now is None else now
+    for book in _books():
+        alert = book.acknowledge(alert_id, by, now, comment)
+        if alert is not None:
+            return alert
+    return None
+
+
+def unacknowledge(alert_id):
+    """(alerte, True s'il y avait un acquittement) ; (None, False) si elle n'est pas (ou plus) ouverte."""
+    for book in _books():
+        alert, had = book.unacknowledge(alert_id)
+        if alert is not None:
+            return alert, had
+    return None, False
 
 
 class Publisher:

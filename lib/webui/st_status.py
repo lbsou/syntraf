@@ -46,6 +46,7 @@ def clients(state):
     for uid in sorted(set(declared) | set(known)):
         obj, decl, gen = known.get(uid), declared.get(uid, {}), generated.get(uid) or {}
         host = st_host_stats.latest(obj)
+        local_alerts = _local_loss_alerts(uid, host, generated, index, obj)
         rows.append({
             "uid": uid,
             "status": getattr(obj, "status", "NEVER_SEEN") if obj is not None else "NEVER_SEEN",
@@ -67,7 +68,8 @@ def clients(state):
             "declared": uid in declared,
             "host": host,  # charge du poste : CPU, mémoire, carte réseau (None si inconnue)
             "listener_peers": st_local_loss.peers_by_port(gen),  # port d'écoute -> pair (pertes par socket)
-            "local_loss_alerts": _local_loss_alerts(uid, host, generated, index, obj),
+            "local_loss_alerts": local_alerts,
+            "local_loss_hold": _local_loss_hold(uid, obj, local_alerts, generated, index, host),
         })
     return rows
 
@@ -112,6 +114,39 @@ def _local_loss_alerts(uid, host, generated, index, obj=None):
     except Exception as exc:  # noqa: BLE001 - une indication : l'état s'affiche sans elle
         _local_loss_failed(exc)
         return dict.fromkeys(st_local_loss.LOCAL_ALERTS)
+
+
+_HOLD_CACHE = {}  # uid -> (heure du calcul, {métrique: heure})
+HOLD_CACHE_S = 60
+
+
+def _local_loss_hold(uid, obj, verdicts, generated, index, host=None):
+    """Alertes de pertes locales OUVERTES et tenues par l'heure (verdict None, statistiques fraîches) : vers quelle
+    heure elle ne comptera plus de rejet (lib/st_local_loss.hold_until), {métrique: heure} ; la page Alertes dit quand
+    elles se refermeront. Calcul gardé HOLD_CACHE_S : l'instantané est demandé toutes les 3 s par onglet ouvert."""
+    held = [m for m, v in (verdicts or {}).items() if v is None]
+    if obj is None or index is None or not held or not (host or {}).get("local_loss"):
+        return {}
+    try:
+        from lib import st_baseline
+        opened = st_baseline.HEALTH_BOOK.open_keys()
+        held = [m for m in held if ("SYNTRAF", uid, "", m) in opened]
+        if not held:
+            return {}
+        now = st_host_stats.time.time()
+        cached = _HOLD_CACHE.get(uid)
+        if cached is not None and 0 <= now - cached[0] < HOLD_CACHE_S:
+            until = cached[1]
+        else:
+            from lib import st_host_selftest
+            mine = index.get(uid, st_local_loss.EMPTY_INDEX)
+            until = st_local_loss.hold_until(obj, now, st_local_loss.peers_by_port(generated.get(uid)),
+                                             selftest=st_host_selftest.window_load(uid), bidir=mine["bidir"])
+            _HOLD_CACHE[uid] = (now, until)
+        return {m: until.get(m) for m in held if until.get(m) is not None}
+    except Exception as exc:  # noqa: BLE001 - une indication : l'état s'affiche sans elle
+        _local_loss_failed(exc)
+        return {}
 
 
 def _reply_lost(uid):
@@ -320,7 +355,7 @@ def metrics(state):
     # Alertes (hors baseline, et santé de SYNTRAF) : 1 ouverte, 0 refermée récemment. Un collecteur (Zabbix,
     # Prometheus) découvre chacune et lève, puis résout, son propre problème.
     from lib import st_baseline
-    alerts = {}
+    alerts, unacked = {}, set()
     for value, rows in ((0, st_baseline.BOOK.recent() + st_baseline.HEALTH_BOOK.recent()),
                         (1, st_baseline.BOOK.open() + st_baseline.HEALTH_BOOK.open())):
         for alert in rows:
@@ -328,9 +363,15 @@ def metrics(state):
                       "destination": alert.get("SERVER", ""), "metric": alert.get("METRIC", ""),
                       "kind": alert.get("KIND", "")}
             alerts[tuple(labels.values())] = (labels, value)
+            if value and not st_baseline.acked(alert):
+                unacked.add(tuple(labels.values()))
     metric("syntraf_alert_open", "1 while the alert is open, 0 once closed (recent alerts only).", "gauge",
            list(alerts.values()))
     metric("syntraf_alerts_open", "Open alerts.", "gauge", [({}, sum(v for _, v in alerts.values()))])
+    # Acquittées sur la page Alertes : un collecteur qui réveille quelqu'un s'en tient à celles que personne n'a vues
+    metric("syntraf_alerts_unacknowledged", "Open alerts nobody has acknowledged yet.", "gauge",
+           # mêmes alertes que syntraf_alerts_open (flux et santé, regroupées par étiquettes) : jamais plus que lui
+           [({}, len(unacked))])
     return "\n".join(out) + "\n"
 
 

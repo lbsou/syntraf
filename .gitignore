@@ -34,6 +34,7 @@ packaging/cache/
 
 # Fichiers locaux : clés, journaux, environnement, états de débogage, ancien code
 crypto/
+client_addresses.json*
 log/
 proc/
 venv/

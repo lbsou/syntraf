@@ -129,10 +129,13 @@
             // Alertes ouvertes (hors baseline) : nombre dans le menu, sur toutes les pages
             (() => { const badge = document.getElementById("st-alert-count");
                      if (!badge) return;
+                     // les acquittées ne comptent plus ; s'il ne reste qu'elles, leur nombre en gris
+                     const show = open => { const n = open.filter(a => !a.ack).length, acked = open.length - n;
+                         badge.hidden = n + acked === 0; badge.textContent = String(n || acked);
+                         badge.classList.toggle("bg-danger", n > 0); badge.classList.toggle("bg-secondary", n === 0); };
                      const refresh = async () => { const r = await st.api("GET", "/api/v1/alerts");
-                         if (!r.ok) return;
-                         const n = r.data.open.length;
-                         badge.hidden = n === 0; badge.textContent = String(n); };
+                         if (r.ok) show(r.data.open); };
+                     window.st_alert_count = show;   // la page Alertes lui passe ce qu'elle vient de lire (sans 2e appel)
                      refresh(); setInterval(refresh, 30000); })();
             (() => { const sel = document.getElementById("st-lang");
                      sel.value = window.st_i18n ? st_i18n.lang : "en";

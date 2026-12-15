@@ -257,9 +257,14 @@ class EventPublisher:
 EVENTS = EventPublisher()
 
 
+# Entrées du journal d'audit qui ne changent rien au réseau mesuré : pas de repère « changement de configuration »
+# sur les tableaux de bord (un acquittement en plein incident y passerait pour la cause)
+NOT_CHANGES = frozenset({"ALERT_ACK", "ALERT_UNACK"})
+
+
 def audit_listener(conn_db):
     """Abonné du journal d'audit (lib/st_config_store.set_listener) : écrit chaque entrée dans les bases."""
-    return lambda entry: EVENTS.submit(entry, conn_db)
+    return lambda entry: None if entry.get("action") in NOT_CHANGES else EVENTS.submit(entry, conn_db)
 
 
 class Publisher:

@@ -1177,7 +1177,24 @@ def list_clients(state):
             c["REACHABILITY"] = st_reach.summary(reach.latest(c["UID"], finished=True))
     except Exception as exc:  # noqa: BLE001 - une indication : la liste s'affiche sans elle
         log.info(f"REACHABILITY NOT LISTED: {type(exc).__name__}:{exc}")
+    for c in rows:
+        c["LAST_SEEN"] = _last_seen(state, c["UID"])
     return rows
+
+
+def _connected(state, uid):
+    return getattr((state.get("dict_of_clients") or {}).get(uid), "status", None) == "CONNECTED"
+
+
+def _last_seen(state, uid):
+    """Adresse d'où la sonde s'est connectée en dernier et quand (lib/st_address_history.py) ; None si inconnue."""
+    try:
+        from lib import st_address_history
+        last = st_address_history.store().last(uid)
+    except Exception as exc:  # noqa: BLE001 - une indication : la liste s'affiche sans elle
+        log.info(f"LAST SEEN ADDRESS NOT LISTED: {type(exc).__name__}:{exc}")
+        return None
+    return dict(last, connected=_connected(state, uid)) if last else None
 
 
 def create_client(state, values, actor, dry_run=False):
@@ -1247,7 +1264,14 @@ def client_addresses(state, uid):
         peers.append({"peer": p["UID"], "address": address, "reason": reason,
                       "forced": (p.get("OVERRIDE_DST_NODE_IP") or {}).get(uid)})
     declared = str(c.get("IP_ADDRESS") or "")
+    try:
+        from lib import st_address_history
+        history = st_address_history.store().changes(uid)
+    except Exception as exc:  # noqa: BLE001 - une indication : la fiche s'affiche sans elle
+        log.info(f"ADDRESS HISTORY NOT LISTED: {type(exc).__name__}:{exc}")
+        history = []
     return {"uid": uid, "declared": declared, "dynamic": declared == st_addresses.DYNAMIC,
+            "history": history, "connected": _connected(state, uid),
             "current": str(me.get("IP_ADDRESS") or ""), "behind_nat": st_nat.outbound_only(c),
             "learned": learned, "manual": list(c.get("EXTRA_ADDRESSES") or []),
             "preferred": str(c.get("PREFERRED_ADDRESS") or ""),
@@ -1327,6 +1351,22 @@ def set_client_paused(state, uid, paused, actor, dry_run=False):
     return dict(_commit(state, cfg, actor, action, summary, dry_run), uid=uid, paused=bool(paused))
 
 
+def _forget_addresses(uid):
+    try:
+        from lib import st_address_history
+        st_address_history.store().drop(uid)  # recréée sous ce nom : un nouvel historique
+    except Exception as exc:  # noqa: BLE001 - affichage seulement
+        log.info(f"ADDRESS HISTORY OF {uid} NOT DROPPED: {type(exc).__name__}:{exc}")
+
+
+def _rename_addresses(uid, new):
+    try:
+        from lib import st_address_history
+        st_address_history.store().rename(uid, new)  # son historique d'adresses la suit
+    except Exception as exc:  # noqa: BLE001 - affichage seulement
+        log.info(f"ADDRESS HISTORY OF {uid} NOT RENAMED: {type(exc).__name__}:{exc}")
+
+
 def delete_client(state, uid, actor, dry_run=False):
     """Retire un client ; s'il est connecté, il est invité à se reconnecter et sera alors refusé."""
     cfg = read_disk(state)
@@ -1348,6 +1388,7 @@ def delete_client(state, uid, actor, dry_run=False):
     if not dry_run:
         from lib import st_release_memory
         st_release_memory.memory().forget(uid)  # recréée sous ce nom : pas de release connue périmée (B235)
+        _forget_addresses(uid)
         if obj is None or getattr(obj, "status", "") != "CONNECTED":  # hors ligne : rien ne lui sera remis
             (state.get("dict_of_commands_for_network_clients") or {}).pop(uid, None)
     return result
@@ -1412,6 +1453,7 @@ def rename_client(state, uid, values, actor, dry_run=False):
     if not dry_run:
         from lib import st_addresses
         st_addresses.LEARNED.rename(uid, new)  # ses adresses apprises le suivent
+        _rename_addresses(uid, new)
         from lib import st_release_memory
         st_release_memory.memory().rename(uid, new)  # sa dernière release aussi (B235)
         # Le client connecté sous l'ancien nom reçoit le nouveau, l'écrit et se reconnecte

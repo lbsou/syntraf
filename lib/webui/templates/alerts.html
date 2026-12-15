@@ -8,6 +8,8 @@
 <p id="alerts_status" class="small text-white-50"></p>
 
 <h2 class="h5 mt-3">Open</h2>
+<p class="small text-white-50">An open alert closes on its own: a few minutes after the measurement is clearly back to normal (the "Closes" column says when). A flow is judged on its average of the last 5 minutes, so count a few more minutes after the real return. Local drops of a probe close only after a full hour without any drop of that kind.</p>
+<p class="small text-white-50">Acknowledge an alert to tell the others someone is on it: the menu no longer counts it, and it still closes on its own. An alert that opens again later is a new one.</p>
 <table id="alerts_open" class="table table-sm table-hover"></table>
 
 <h2 class="h5 mt-4">History</h2>
@@ -37,6 +39,21 @@
 const el = id => document.getElementById(id);
 const when = t => t ? new Date(t * 1000).toLocaleString() : "";
 const minutes = (a, b) => Math.max(1, Math.round(((b || Date.now() / 1000) - a) / 60));
+const LOCAL = ["probe_local_loss", "probe_card_errors", "probe_send_drops"];
+const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+
+// Quand l'alerte ouverte se refermera (lib/st_baseline.AlertBook._closing, _hint_unknown)
+function closes(c, row) {
+    if (!c) return "";
+    if (c.state === "unjudged") return c.why === "disconnected" ? "when the probe is back (kept as is meanwhile)"
+        : c.why === "not_checked" ? "not checked now (maintenance or baseline learning): kept as is" : "when it can be checked again";
+    if (row.METRIC === "flow_no_data") return "as soon as a measurement arrives";
+    if (c.unit === "result") return c.state === "recovering" ? `after ${c.in_min} more good results` : `after ${c.after_min} good results in a row`;
+    if (c.state === "recovering") return `in about ${c.in_min} min, if it stays normal`;
+    if (c.state === "held") return c.at ? `around ${clock(c.at)}, if the probe drops nothing more` : "1 h after the probe's last drop";
+    if (LOCAL.includes(row.METRIC)) return `1 h after the probe's last drop, then ${c.after_min} min`;
+    return `${c.after_min} min after it is back to normal`;
+}
 const METRICS = {loss: "Loss", jitter: "Jitter", rtt: "Round trip", mos: "Voice score (MOS)", tcp: "TCP bitrate",
                  mtu: "Path MTU", mtu_fragmentation: "Fragmented flows (path MTU)",
                  owd_fwd: "One-way delay", owd_rev: "One-way delay",
@@ -56,9 +73,47 @@ function flow(row) {
     return `${row.CLIENT} → ${row.SERVER}${tcp}`;
 }
 
+// Acquittement (POST/DELETE /api/v1/alerts/<id>/ack) : qui, quand, commentaire ; boutons masqués en lecture seule
+function acked(a, row, closed) {
+    if (!a) return closed || !row.id ? "" :
+        `<button type="button" class="btn btn-sm btn-outline-warning py-0 st-admin-only" data-ack="${st.esc(row.id)}">Acknowledge</button>`;
+    const comment = a.comment ? `<div class="fst-italic">${st.esc(a.comment)}</div>` : "";
+    const undo = closed ? "" :
+        ` <button type="button" class="btn btn-sm btn-link p-0 align-baseline st-admin-only" data-unack="${st.esc(row.id)}">Withdraw</button>`;
+    return `<span>${st.esc(a.by)}</span> <span class="text-white-50 small">${st.esc(when(a.at))}</span>${undo}${comment}`;
+}
+
+async function acknowledge(id) {
+    const body = document.createElement("div");
+    body.innerHTML = `<p>The alert stays open and still closes on its own. The menu no longer counts it.</p>
+        <label for="ack_comment" class="form-label">Comment (optional)</label>
+        <input type="text" class="form-control" id="ack_comment" maxlength="200" placeholder="Ticket 1234">`;
+    body.querySelector("input").addEventListener("keydown", e => { if (e.key === "Enter") el("st-confirm-ok").click(); });
+    const go = st.confirm({title: "Acknowledge this alert?", body, confirmText: "Acknowledge"});
+    setTimeout(() => el("ack_comment") && el("ack_comment").focus(), 300);
+    const comment = await go ? el("ack_comment").value : null;
+    if (comment === null) return;
+    const r = await st.api("POST", `/api/v1/alerts/${encodeURIComponent(id)}/ack`, {COMMENT: comment});
+    if (!r.ok) st.toast(r.error.message, "danger");
+    refresh();
+}
+
+async function withdraw(id) {
+    const r = await st.api("DELETE", `/api/v1/alerts/${encodeURIComponent(id)}/ack`);
+    if (!r.ok) st.toast(r.error.message, "danger");
+    refresh();
+}
+
+el("alerts_open").addEventListener("click", e => {
+    const ack = e.target.closest("[data-ack]"), undo = e.target.closest("[data-unack]");
+    if (ack) acknowledge(ack.dataset.ack);
+    else if (undo) withdraw(undo.dataset.unack);
+});
+
 function draw(id, rows, closed) {
     $("#" + id).bootstrapTable("destroy").bootstrapTable({
         data: rows, pagination: rows.length > 15, pageSize: 15,
+        rowStyle: row => !closed && row.ack ? {classes: "st-acked"} : {},
         formatNoMatches: () => closed ? "No closed alert matches these filters for this period." : "No open alert: every watched flow is within its baseline.",
         columns: st.escapedColumns([
             {field: "opened_at", title: closed ? "Opened" : "Since", formatter: v => st.esc(when(v))},
@@ -66,7 +121,9 @@ function draw(id, rows, closed) {
             {field: "CLIENT", title: "Flow", formatter: (v, row) => st.esc(flow(row))},
             {field: "METRIC", title: "Metric", formatter: v => st.esc(METRICS[v] || v)},
             {field: "explanation", title: "What"},
-            {field: "closed_at", title: closed ? "Duration" : "For", formatter: (v, row) => st.esc(minutes(row.opened_at, v) + " min")},
+            {field: "closed_at", title: closed ? "Duration" : "Open for", formatter: (v, row) => st.esc(minutes(row.opened_at, v) + " min")},
+            {field: "closing", title: "Closes", visible: !closed, formatter: (v, row) => st.esc(closes(v, row))},
+            {field: "ack", title: "Acknowledged", formatter: (v, row) => acked(v, row, closed)},
             {field: "KIND", title: "Investigate", formatter: (v, row) => v === "target" ?
                 `<a href="/targets.html?${new URLSearchParams({target: row.TARGET, client: row.SERVER})}">Target</a>` +
                 ` · <a href="/paths.html?${new URLSearchParams({source: row.SERVER, destination: row.TARGET, at: Math.round(row.opened_at)})}">Path</a>` :
@@ -85,6 +142,7 @@ async function refresh() {
         ? `${d.watched} flow × metric series watched, ${d.learning} still learning their baseline (24 h of history needed). Last check: ${when(d.evaluated_at)}.`
         : "The first check runs within a minute after the server starts.";
     draw("alerts_open", d.open, false);
+    if (window.st_alert_count) window.st_alert_count(d.open);
     await history();
     document.body.dataset.alertsLoaded = "1";
 }
