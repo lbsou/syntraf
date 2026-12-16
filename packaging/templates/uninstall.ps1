@@ -90,9 +90,44 @@ function Remove-TrayShortcut([string]$Folder) {
         Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
     }
 }
+# Dossier Démarrage de l'utilisateur. Windows le rend vide pour un profil jamais ouvert dans Explorer (installation par
+# un outil de gestion, session « batch ») : son emplacement par défaut est alors pris et créé, celui que Windows lira à
+# la prochaine ouverture de session (VM Windows du lab, 2026-12-15 : Join-Path plantait sur la chaîne vide).
+function Get-UserStartup([string]$Known = [Environment]::GetFolderPath("Startup")) {
+    if ($Known) { return $Known }
+    $folder = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    return $folder
+}
+# Processus de CETTE installation (python, pythonw, iperf3 livré…) : arrêtés et attendus jusqu'à leur fin réelle.
+# Stop-Process rend la main avant que Windows ait fermé le processus : remplacer python\ aussitôt échouait sur une DLL
+# encore tenue (python\DLLs\libcrypto-3-x64.dll, 1 fois sur 3, VM Windows du lab, 2026-12-15).
+# WMI en panne : liste par Get-Process (chemin de chaque processus), jamais une liste vide prise pour « plus rien ».
+function Stop-PrefixProcesses([int]$TimeoutMs = 30000, [string]$Hint = "Les arrêter, puis relancer. Rien n'a été remplacé.") {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $warned = $false
+    while ($true) {
+        try {
+            $all = @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Name = $_.Name; ProcessId = $_.ProcessId; ExecutablePath = $_.ExecutablePath } })
+        } catch {
+            if (-not $warned) { Write-Warning "WMI indisponible ($_) : processus listés par Get-Process"; $warned = $true }
+            $all = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; ProcessId = $_.Id; ExecutablePath = $_.Path } })
+        }
+        $left = @($all | Where-Object { Test-UnderPrefix $_.ExecutablePath })
+        if (-not $left) { return }
+        if ($clock.ElapsedMilliseconds -ge $TimeoutMs) {
+            throw "Processus encore en marche sous $Prefix après $($TimeoutMs / 1000) s : $(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', '). $Hint"
+        }
+        foreach ($proc in $left) {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+            try { (Get-Process -Id $proc.ProcessId -ErrorAction Stop).WaitForExit(2000) | Out-Null } catch { }
+        }
+    }
+}
+
 Stop-TrayIcons
 # icône de la zone de notification : raccourci de l'utilisateur (mode utilisateur) ou de tous les utilisateurs
-foreach ($folder in [Environment]::GetFolderPath("Startup"), [Environment]::GetFolderPath("CommonStartup")) {
+foreach ($folder in (Get-UserStartup), [Environment]::GetFolderPath("CommonStartup")) {
     Remove-TrayShortcut $folder
 }
 if (-not $userMode) {
@@ -105,11 +140,10 @@ if (-not $userMode) {
     }
 } else {
     # mode utilisateur : le raccourci du dossier Démarrage d'abord (plus de relance à l'ouverture de session)
-    $lnk = Join-Path ([Environment]::GetFolderPath("Startup")) "SYNTRAF probe.lnk"
+    $lnk = Join-Path (Get-UserStartup) "SYNTRAF probe.lnk"
     if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }
 }
-Get-CimInstance Win32_Process | Where-Object { Test-UnderPrefix $_.ExecutablePath } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Stop-PrefixProcesses -Hint "Les arrêter, puis relancer uninstall.ps1 (le service est déjà retiré)."
 # S016 : sous le superviseur, SYNTRAF range ses données persistantes dans <préfixe>\app (crypto\ : clés X509 épinglées,
 # clés RSA iperf3, certificats web ; paths.json ; reachability.json ; host_selftests.json). Sans -Purge elles sont mises à l'abri par
 # déplacement (même volume : renommage, droits et ACL conservés, aucune copie) dans <préfixe>\.syntraf-preserved, le

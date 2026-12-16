@@ -2,6 +2,7 @@
 
 lab/reports/
 lab/.venv/
+lab/.wincache/
 __pycache__/
 .pytest_cache/
 

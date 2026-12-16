@@ -57,3 +57,10 @@ def test_win_summary_vm_on_but_silent_is_not_called_offline():
     """VM joignable mais aucun flux frais : c'est une panne (canal perdu ?), pas « hors ligne »."""
     text = labctl.win_summary({f: None for f in topology.win_flows()}, vm_up=True)
     assert "hors ligne" not in text and "0/6" in text and "--lan" in text
+
+
+def test_scenarios_exclude_windows_unless_asked():
+    from types import SimpleNamespace as NS
+    assert labctl.test_marker(NS(quick=False, win=False)) == "not win"
+    assert labctl.test_marker(NS(quick=True, win=False)) == "not slow and not win"
+    assert labctl.test_marker(NS(quick=False, win=True)) == "win"

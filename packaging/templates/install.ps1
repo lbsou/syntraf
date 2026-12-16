@@ -124,6 +124,41 @@ function Remove-TrayShortcut([string]$Folder) {
     }
 }
 
+# Dossier Démarrage de l'utilisateur. Windows le rend vide pour un profil jamais ouvert dans Explorer (installation par
+# un outil de gestion, session « batch ») : son emplacement par défaut est alors pris et créé, celui que Windows lira à
+# la prochaine ouverture de session (VM Windows du lab, 2026-12-15 : Join-Path plantait sur la chaîne vide).
+function Get-UserStartup([string]$Known = [Environment]::GetFolderPath("Startup")) {
+    if ($Known) { return $Known }
+    $folder = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup"
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    return $folder
+}
+# Processus de CETTE installation (python, pythonw, iperf3 livré…) : arrêtés et attendus jusqu'à leur fin réelle.
+# Stop-Process rend la main avant que Windows ait fermé le processus : remplacer python\ aussitôt échouait sur une DLL
+# encore tenue (python\DLLs\libcrypto-3-x64.dll, 1 fois sur 3, VM Windows du lab, 2026-12-15).
+# WMI en panne : liste par Get-Process (chemin de chaque processus), jamais une liste vide prise pour « plus rien ».
+function Stop-PrefixProcesses([int]$TimeoutMs = 30000, [string]$Hint = "Les arrêter, puis relancer. Rien n'a été remplacé.") {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $warned = $false
+    while ($true) {
+        try {
+            $all = @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Name = $_.Name; ProcessId = $_.ProcessId; ExecutablePath = $_.ExecutablePath } })
+        } catch {
+            if (-not $warned) { Write-Warning "WMI indisponible ($_) : processus listés par Get-Process"; $warned = $true }
+            $all = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; ProcessId = $_.Id; ExecutablePath = $_.Path } })
+        }
+        $left = @($all | Where-Object { Test-UnderPrefix $_.ExecutablePath })
+        if (-not $left) { return }
+        if ($clock.ElapsedMilliseconds -ge $TimeoutMs) {
+            throw "Processus encore en marche sous $Prefix après $($TimeoutMs / 1000) s : $(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', '). $Hint"
+        }
+        foreach ($proc in $left) {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+            try { (Get-Process -Id $proc.ProcessId -ErrorAction Stop).WaitForExit(2000) | Out-Null } catch { }
+        }
+    }
+}
+
 Write-Host "SYNTRAF $role $version -> $Prefix"
 Assert-PreservedDirectory $Prefix
 Stop-TrayIcons
@@ -133,8 +168,7 @@ if (-not $NoService) {
             if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
         }
     }
-    Get-CimInstance Win32_Process | Where-Object { Test-UnderPrefix $_.ExecutablePath } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-PrefixProcesses
 }
 New-Item -ItemType Directory -Force $Prefix, $DataDir, $logDir, $dataSub | Out-Null
 
@@ -481,19 +515,42 @@ LOG_LEVEL = "INFO"
     if ($at -ge 0) { $lines.Insert($at + 1, $noInboundLine); Write-Utf8 $conf (($lines -join "`r`n") + "`r`n") }
 }
 
-# Lanceur : la tâche planifiée ne sait pas fixer de variable d'environnement
+# Lanceur : la tâche planifiée ne sait pas fixer de variable d'environnement. Il relance le superviseur s'il meurt
+# (tué, plantage de Python) : RestartCount ne couvre que l'échec du lancement, la tâche serait restée arrêtée jusqu'au
+# redémarrage de Windows (B407, VM du lab, 2026-12-16). Arrêts voulus (DELIBERATE_EXITS de lib/st_updater.py) : fin.
+# Avant la relance : orphelins de ce préfixe arrêtés (python, iperf3 : l'enfant d'un superviseur tué continuait et
+# faisait refuser le nouveau) ; attente de 10 s doublée à chaque relance jusqu'à 300 s ; pause par ping (« timeout »
+# échoue sans console), PowerShell si ping échoue. Les quatre premières lignes sont celles d'avant B407 et la boucle
+# vient après : le superviseur l'ajoute ainsi aux lanceurs déjà installés pendant que cmd.exe les exécute (il lit le
+# fichier au fil de l'eau). Même texte que st_updater.launcher_tail.
 $launcher = Join-Path $Prefix "syntraf-service.cmd"
+$cmdLine = "`"$py`" `"$Prefix\app\syntraf.py`" -c `"$conf`" -l `"$logDir`""
+$q = $Prefix -replace "'", "''"
 Set-Content -Path $launcher -Encoding ASCII -Value @"
 @echo off
 set SYNTRAF_BASE_DIR=$dataSub
 cd /d "$dataSub"
-"$py" "$Prefix\app\syntraf.py" -c "$conf" -l "$logDir"
+$cmdLine
+:check
+set code=%ERRORLEVEL%
+rem SYNTRAF B407: relance du superviseur sauf arret voulu (0, 2, 78)
+if %code%==0 exit /b 0
+if %code%==2 exit /b 2
+if %code%==78 exit /b 78
+if not defined SYNTRAF_WAIT set SYNTRAF_WAIT=10
+powershell -NoProfile -NonInteractive -Command "Get-Process python, iperf3* -ErrorAction SilentlyContinue | Where-Object { `$_.Path -like '$q\*' } | Stop-Process -Force -ErrorAction SilentlyContinue"
+set /a SYNTRAF_PINGS=SYNTRAF_WAIT+1
+ping -n %SYNTRAF_PINGS% 127.0.0.1 >nul || powershell -NoProfile -NonInteractive -Command "Start-Sleep %SYNTRAF_WAIT%"
+set /a SYNTRAF_WAIT=SYNTRAF_WAIT*2
+if %SYNTRAF_WAIT% gtr 300 set SYNTRAF_WAIT=300
+$cmdLine
+goto check
 "@
 
 if ($userMode) {
     # Démarrage à l'ouverture de session : raccourci du dossier Démarrage, pythonw.exe (aucune fenêtre)
     Copy-Item "$here\payload\syntraf-user.pyw" (Join-Path $Prefix "syntraf-user.pyw") -Force
-    $lnk = Join-Path ([Environment]::GetFolderPath("Startup")) "SYNTRAF probe.lnk"
+    $lnk = Join-Path (Get-UserStartup) "SYNTRAF probe.lnk"
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
     $shortcut.TargetPath = Join-Path $Prefix "python\pythonw.exe"
     $shortcut.Arguments = "`"$Prefix\syntraf-user.pyw`" `"$dataSub`" -c `"$conf`" -l `"$logDir`""
@@ -510,11 +567,11 @@ if ($userMode) {
 # l'ouverture de session de l'utilisateur (mode utilisateur) ou de tous les utilisateurs (service), par pythonw.exe
 if ($role -eq "probe" -and -not $NoService) {
     Copy-Item "$here\payload\syntraf-tray.pyw" (Join-Path $Prefix "syntraf-tray.pyw") -Force
-    $startup = if ($userMode) { [Environment]::GetFolderPath("Startup") } else { [Environment]::GetFolderPath("CommonStartup") }
+    $startup = if ($userMode) { (Get-UserStartup) } else { [Environment]::GetFolderPath("CommonStartup") }
     $trayLnk = Join-Path $startup "SYNTRAF probe tray.lnk"
     # service : le raccourci d'une installation en mode utilisateur au même préfixe (ou disparue) est retiré ; celui
     # d'une installation en mode utilisateur encore présente ailleurs reste (elle a sa propre icône)
-    if (-not $userMode) { Remove-TrayShortcut ([Environment]::GetFolderPath("Startup")) }
+    if (-not $userMode) { Remove-TrayShortcut (Get-UserStartup) }
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($trayLnk)
     $shortcut.TargetPath = Join-Path $Prefix "python\pythonw.exe"
     $shortcut.Arguments = "`"$Prefix\syntraf-tray.pyw`" `"$Prefix\app\status.json`" `"$logDir`""
@@ -530,7 +587,7 @@ if ($role -eq "probe" -and -not $NoService) {
 }
 if ($role -eq "probe" -and $NoService) {
     # sans service ni lanceur, rien ne tourne à afficher : pas d'icône ; celle d'une installation précédente est retirée
-    foreach ($folder in [Environment]::GetFolderPath("Startup"), [Environment]::GetFolderPath("CommonStartup")) {
+    foreach ($folder in (Get-UserStartup), [Environment]::GetFolderPath("CommonStartup")) {
         Remove-TrayShortcut $folder
     }
 }

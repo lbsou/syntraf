@@ -161,7 +161,8 @@ def test_install_puts_the_icon_in_the_startup_folder():
     s = (TEMPLATES / "install.ps1").read_text(encoding="utf-8")
     assert 'Copy-Item "$here\payload\syntraf-tray.pyw" (Join-Path $Prefix "syntraf-tray.pyw") -Force' in s
     # mode utilisateur : le dossier Démarrage de l'utilisateur ; service : celui de tous les utilisateurs
-    assert '$startup = if ($userMode) { [Environment]::GetFolderPath("Startup") } else { [Environment]::GetFolderPath("CommonStartup") }' in s
+    # (Get-UserStartup : repli quand Windows ne donne pas le dossier, B406)
+    assert '$startup = if ($userMode) { (Get-UserStartup) } else { [Environment]::GetFolderPath("CommonStartup") }' in s
     assert '"SYNTRAF probe tray.lnk"' in s
     # le fichier d'état est dans le dossier des données de la sonde supervisée : <préfixe>\app
     # (lib/st_global.py : SYNTRAF_DATA_DIR = SYNTRAF_BASE_DIR posé par le superviseur), pas dans data
@@ -477,7 +478,8 @@ def test_install_closes_the_icons_cleanly_and_only_launches_one_in_a_desktop_ses
     s = (TEMPLATES / "install.ps1").read_text(encoding="utf-8")
     calls = [m.start() for m in re.finditer(r"^Stop-TrayIcons\r?$", s, re.M)]
     assert len(calls) == 1
-    assert calls[0] < s.index("Get-CimInstance Win32_Process | Where-Object { Test-UnderPrefix $_.ExecutablePath }")
+    # avant l'arrêt des processus du préfixe (Stop-PrefixProcesses, B405)
+    assert calls[0] < re.search(r"^\s*Stop-PrefixProcesses\b", s, re.M).start()
     assert '-like "$Prefix' not in s
     assert 'WriteAllText($stop, "$PID $([guid]::NewGuid())")' in s
     for script in ("install.ps1", "uninstall.ps1"):
@@ -495,7 +497,7 @@ def test_install_closes_the_icons_cleanly_and_only_launches_one_in_a_desktop_ses
     assert "$session = (Get-Process -Id $PID).SessionId" in s
     assert "Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }" in s
     # service : le raccourci d'une ancienne installation en mode utilisateur (même préfixe) est retiré
-    assert 'if (-not $userMode) { Remove-TrayShortcut ([Environment]::GetFolderPath("Startup")) }' in s
+    assert 'if (-not $userMode) { Remove-TrayShortcut (Get-UserStartup) }' in s
     # -NoService : pas d'icône (rien ne tourne à afficher), raccourci d'une installation précédente retiré
     block = s[s.index("if ($role -eq \"probe\" -and $NoService)"):]
     assert "Remove-TrayShortcut $folder" in block[:400]
@@ -507,7 +509,8 @@ def test_uninstall_closes_the_icons_cleanly_and_purges_the_log():
     s = (TEMPLATES / "uninstall.ps1").read_text(encoding="utf-8")
     calls = [m.start() for m in re.finditer(r"^Stop-TrayIcons\r?$", s, re.M)]
     assert len(calls) == 1
-    assert calls[0] < s.index("Get-CimInstance Win32_Process | Where-Object { Test-UnderPrefix $_.ExecutablePath }")
+    # avant l'arrêt des processus du préfixe (Stop-PrefixProcesses, B405)
+    assert calls[0] < re.search(r"^\s*Stop-PrefixProcesses\b", s, re.M).start()
     assert "Remove-TrayShortcut $folder" in s and '-like "$Prefix' not in s
     assert 'WriteAllText($stop, "$PID $([guid]::NewGuid())")' in s   # contenu propre à chaque passage
     purge = s[s.index("if ($Purge) {"):]

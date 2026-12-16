@@ -84,6 +84,57 @@ Conception : `docs/superpowers/specs/2026-12-15-vm-windows-lab-design.md`.
 - Les clés survivent à `labctl down` / `up`. Après `labctl down --volumes`, réinstaller la sonde dans la VM (même
   commande : `install.ps1 -Server 192.168.3.41 -ServerPort 16531 -Token <LAB_TOKEN> -Uid W11_LAB`).
 
+### Tests Windows sur la VM
+
+Conception : `docs/superpowers/specs/2026-12-15-tests-windows-vm-design.md`. Déroulé complet (étape de chaque
+publication) :
+
+1. allumer la VM (TrueNAS, VM 20 `W11_LTSC_LAB`) ;
+2. `python lab/labctl.py up --lan` (canal publié sur le LAN) ;
+3. `python lab/labctl.py win deploy` (sonde du code de l'arbre) ;
+4. `python lab/labctl.py test --win` (w1 à w6) ; tout échec bloque la publication ;
+5. éteindre la VM, relancer le lab sans `--lan` si besoin.
+
+Si Windows Update attend un redémarrage, l'installer d'abord : sinon le redémarrage de w5 lance l'installation et la
+VM reste inutilisable des heures (w5 saute alors ce test, avec la raison).
+
+
+- `python lab/labctl.py win status` : VM joignable, écart d'horloge (au-delà de 60 s, les scénarios sont sautés :
+  `w32tm /resync /force` dans la VM), sonde installée (mode, version, release du superviseur), flux `LAB_WIN`.
+- `python lab/labctl.py win deploy` : fabrique le paquet de sonde Windows du code de l'arbre
+  (`packaging/build_packages.py`, Internet et Docker, quelques minutes) dans `lab/.wincache/<empreinte>/` (jamais
+  dans `dist/`), le copie dans la VM (`C:\SYNTRAF-tests\`) et l'installe par `install.ps1`, comme un utilisateur ; puis
+  attend la connexion de `W11_LAB`. Un paquet n'est reconstruit que si un fichier livré ou `packaging/` a changé.
+- `python lab/labctl.py win deploy --fast` : copie seulement les fichiers de la release client par-dessus le code en
+  service, puis relance la sonde (quelques secondes). Pour essayer vite ; aveugle à tout ce que le paquet change :
+  un bug trouvé ainsi se confirme avec `win deploy`.
+- `win deploy --package <zip>` installe un autre zip (par exemple celui d'une release).
+- `python lab/labctl.py test --win` : les scénarios Windows seuls (`lab/scenarios/win`, marqueur `win`), 24 min
+  mesurées (2026-12-16) ; `labctl test` sans `--win` les exclut. VM éteinte, canal non publié sur le LAN ou horloge décalée de
+  60 s ou plus : sautés, avec la raison.
+
+| Scénario | Ce qu'il vérifie |
+|---|---|
+| w1 | installation propre en service (tâche planifiée SYSTEM) : connexion, release de l'arbre, 6 flux |
+| w2 | installation sans droits d'administrateur (`install.ps1 -User`, compte `syntraf_user`) : connexion, processus sous ce compte, survie après la session, désinstallation propre (sans flux : en mode `-User` la sonde n'ouvre aucun port et les pairs de `LAB_WIN` sont derrière un NAT) |
+| w3 | mise à jour depuis la dernière release publiée par le serveur du lab ; retour arrière seul d'une release cassée |
+| w4 | diagnostic : auto-test du poste, sonde saine, causes nommées (pause, horloge avancée de 30 s, iperf3 tués) |
+| w5 | iperf3 tués, processus SYNTRAF tués (enfant, relancé par le superviseur ; superviseur, relancé par le lanceur de la tâche, B407), redémarrage de Windows : retour seul, flux repris |
+| w6 | réinstallation sans `-Purge` (même identité, aucune demande d'admission), `-Purge` (plus rien) |
+
+Après chaque scénario qui la retire, la sonde de référence `W11_LAB` est réinstallée et reconnectée, même en échec.
+
+- Compte standard `syntraf_user` (w2) : créé par les scénarios (`winvm.ensure_user_account`), groupe Utilisateurs,
+  droit « ouvrir une session en tant que tâche ». Il n'est pas ouvert par SSH (par clé, OpenSSH donne à un compte
+  standard un jeton que WMI refuse) mais par une tâche planifiée ponctuelle, avec un mot de passe tiré au hasard
+  pour l'occasion puis remplacé, jamais conservé (`winvm.run_as_user`).
+- Horloge : la VM dérive d'environ 1,5 s en 17 min, au-delà de la limite de 1 s du diagnostic ; les scénarios la
+  synchronisent au départ (`winvm.sync_clock` : w32time toutes les 60 s, puis resynchronisation).
+
+Le jeton du lab est passé à `install.ps1` dans la commande SSH (visible un instant dans la liste des processus de la
+VM), jamais écrit dans un fichier ni dans un journal. Les appels à l'API du lab utilisent un jeton temporaire, créé
+dans le conteneur du serveur et révoqué à la fin.
+
 ## Commandes `labctl`
 
 ```

@@ -649,6 +649,7 @@ def test_tick_exits_with_76_when_the_upgrade_is_done(monkeypatch):
 def test_tick_waits_for_the_uptime_without_using_its_rate_limit(monkeypatch):
     monkeypatch.setenv(up.ENV_CHILD, "1")
     monkeypatch.setenv(ENV_UPGRADE_AFTER, "600")
+    monkeypatch.setattr(up, "_STARTED", time.time())   # âge du processus fixé : la suite dure plus de 600 s
     calls = []
     monkeypatch.setattr(up, "maybe_upgrade_supervisor", lambda log_dir=None, **kw: calls.append(1) or False)
     up._TICK["next"] = 0

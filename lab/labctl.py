@@ -348,6 +348,45 @@ def wait_child_then_heal(proc, heal) -> int:
         heal()
 
 
+def cmd_win(args) -> int:
+    """VM Windows du lab : état (win status) ou installation du code de l'arbre (win deploy [--fast] [--package])."""
+    from lablib import labapi, winpkg, winvm
+    if not winvm.reachable():
+        print(f"VM éteinte ou injoignable ({topology.WIN_VM_IP}:22) : l'allumer (TrueNAS, VM W11_LTSC_LAB) d'abord.")
+        return 0 if args.win_cmd == "status" else 1
+    if args.win_cmd == "status":
+        skew = winvm.clock_skew_s()
+        state = winvm.install_state()
+        print(f"VM {topology.WIN_VM_IP} joignable ; écart d'horloge {skew:+.1f} s"
+              f"{'  (TROP GRAND : resynchroniser w32time)' if abs(skew) >= 60 else ''}")
+        print(f"Sonde : {state.get('mode') or 'non installée'}, version {state.get('version') or '-'}, "
+              f"release {state.get('release') or '-'}, tâche {state.get('task') or '-'}")
+        print(f"Canal de contrôle : {docker.published_control_address() or 'serveur absent'}")
+        ages = collect_status()["win_flow_age_s"]
+        print(f"{topology.WIN_GROUP} : {win_summary(ages, vm_up=True)}")
+        return 0
+    if docker.published_control_address() != topology.LAN_HOST_IP:
+        print("Canal de contrôle non publié sur le LAN : lancer d'abord « labctl up --lan ».")
+        return 1
+    with labapi.temporary_token() as token:
+        api = labapi.Api(token)
+        if args.fast:
+            winvm.deploy_fast(winpkg.ROOT)
+        else:
+            zip_path = Path(args.package) if args.package else winpkg.probe_zip()
+            winvm.deploy_package(zip_path)
+        row = winvm.wait_connected(api)
+    print(f"{topology.WIN_VM_UID} connectée, release {row.get('release')}")
+    return 0
+
+
+def test_marker(args) -> str:
+    """Les scénarios Windows (marqueur win) ne tournent qu'avec --win, et seuls : ils réinstallent la sonde de la VM."""
+    if getattr(args, "win", False):
+        return "win"
+    return "not slow and not win" if args.quick else "not win"
+
+
 def cmd_test(args) -> int:
     py = LAB_DIR / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     if not py.exists():
@@ -358,8 +397,7 @@ def cmd_test(args) -> int:
            f"--report-dir={report}", f"--junitxml={report / 'junit.xml'}", "-q", "-rA"]
     if args.k:
         cmd += ["-k", args.k]
-    if args.quick:
-        cmd += ["-m", "not slow"]
+    cmd += ["-m", test_marker(args)]
     print(f"Rapport : {report}")
     code = wait_child_then_heal(subprocess.Popen(cmd, cwd=LAB_DIR), _heal_all_quietly)
     summary = report / "summary.md"
@@ -442,9 +480,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_versions)
     s = sub.add_parser("install-shortcut", help="crée les raccourcis du Bureau (démarrage et arrêt)")
     s.set_defaults(func=cmd_install_shortcut)
+    s = sub.add_parser("win", help="VM Windows du lab : état ou installation du code de l'arbre")
+    wsub = s.add_subparsers(dest="win_cmd", required=True)
+    wsub.add_parser("status", help="VM joignable, horloge, sonde installée, flux LAB_WIN")
+    w = wsub.add_parser("deploy", help="installe le paquet de l'arbre (construit et gardé en cache)")
+    w.add_argument("--fast", action="store_true", help="copie rapide du code par-dessus l'installation")
+    w.add_argument("--package", help="zip de sonde Windows à installer à la place")
+    s.set_defaults(func=cmd_win)
     s = sub.add_parser("test", help="lance les scénarios ; rapport dans lab/reports/<date>/")
     s.add_argument("-k", help="filtre pytest (ex. s3)")
     s.add_argument("--quick", action="store_true", help="exclut les scénarios longs (S1, S8)")
+    s.add_argument("--win", action="store_true", help="scénarios Windows seuls (VM allumée, labctl up --lan)")
     s.set_defaults(func=cmd_test)
     return p
 

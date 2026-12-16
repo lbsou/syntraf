@@ -1474,6 +1474,54 @@ def _restore_backups(base):
             log.error(f"{name} not restored from its backup: {exc}")
 
 
+LAUNCHER_MARKER = "rem SYNTRAF B407: relance du superviseur sauf arret voulu (0, 2, 78)"
+
+
+def launcher_tail(prefix, command_line):
+    """Boucle de syntraf-service.cmd après la ligne qui lance SYNTRAF (B407) : même texte qu'install.ps1. Relance le
+    superviseur qui meurt, sauf arrêt voulu (DELIBERATE_EXITS) ; avant, arrête les orphelins du préfixe (python, iperf3) ;
+    attente de 10 s doublée jusqu'à 300 s."""
+    q = prefix.replace("'", "''")
+    lines = [":check", "set code=%ERRORLEVEL%", LAUNCHER_MARKER]
+    lines += [f"if %code%=={c} exit /b {c}" for c in DELIBERATE_EXITS]
+    lines += ["if not defined SYNTRAF_WAIT set SYNTRAF_WAIT=10",
+              'powershell -NoProfile -NonInteractive -Command "Get-Process python, iperf3* -ErrorAction SilentlyContinue'
+              f" | Where-Object {{ $_.Path -like '{q}\\*' }} | Stop-Process -Force -ErrorAction SilentlyContinue\"",
+              "set /a SYNTRAF_PINGS=SYNTRAF_WAIT+1",
+              'ping -n %SYNTRAF_PINGS% 127.0.0.1 >nul || powershell -NoProfile -NonInteractive -Command '
+              '"Start-Sleep %SYNTRAF_WAIT%"',
+              "set /a SYNTRAF_WAIT=SYNTRAF_WAIT*2",
+              "if %SYNTRAF_WAIT% gtr 300 set SYNTRAF_WAIT=300",
+              command_line, "goto check"]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def upgrade_service_launcher(base, windows=None):
+    """Windows : ajoute la boucle de relance (B407) au syntraf-service.cmd d'une installation d'avant 0.45.453, que seul
+    install.ps1 écrit (une mise à jour à distance ne le touchait pas : un superviseur tué y laissait la sonde arrêtée
+    jusqu'au redémarrage de Windows). Ajout en fin de fichier seulement : cmd.exe, qui exécute ce fichier en ce moment
+    et le lit au fil de l'eau, reprend après la ligne qui lance SYNTRAF et trouve la boucle quand le superviseur sort.
+    Ne touche qu'un lanceur reconnu (dernière ligne : la commande qui lance syntraf.py). True si modifié."""
+    windows = os.name == "nt" if windows is None else windows
+    if not windows or not base:
+        return False
+    prefix = ntpath.dirname(ntpath.abspath(base))
+    path = ntpath.join(prefix, SERVICE_LAUNCHER)
+    try:
+        with open(path, "rb") as f:
+            text = f.read().decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        return False
+    lines = [line for line in text.splitlines() if line.strip()]
+    if LAUNCHER_MARKER in text or not lines or not lines[-1].startswith('"') or "syntraf.py" not in lines[-1].lower():
+        return False
+    tail = ("" if text.endswith("\n") else "\r\n") + launcher_tail(prefix, lines[-1])
+    with open(path, "ab") as f:
+        f.write(tail.encode("ascii"))
+    log.info(f"{path}: restart loop added (a killed supervisor is now restarted)")
+    return True
+
+
 _TICK = {"next": 0.0}
 
 
@@ -1486,6 +1534,9 @@ def supervisor_upgrade_tick(log_dir=None, every_s=60.0):
         return
     _TICK["next"] = now + every_s
     try:
+        if not _TICK.get("launcher"):   # une fois par processus
+            _TICK["launcher"] = True
+            upgrade_service_launcher(os.environ.get(ENV_BASE))
         if os.getppid() == _PARENT and maybe_upgrade_supervisor(log_dir):   # superviseur mort : personne à relancer
             sys.exit(EXIT_SUPERVISOR_UPGRADE)
     except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la surveillance
