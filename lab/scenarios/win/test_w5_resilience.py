@@ -82,6 +82,8 @@ def test_windows_reboot(win_ready, lab_up, api):
     while not winvm.reachable(timeout=2):        # puis le retour de SSH
         assert time.time() < deadline, f"VM injoignable {REBOOT_TIMEOUT_S} s après le redémarrage"
         time.sleep(5)
+    # SSH répond des minutes avant PowerShell (3 min de lenteur au démarrage) : attendre une vraie réponse
+    winvm.wait_responsive(max(deadline - time.time(), 30))
     assert winvm.install_state()["task"] == "Running"
     winvm.wait_connected(api, timeout=300, approve=False)
     winvm.wait_win_flows(since, timeout=300)

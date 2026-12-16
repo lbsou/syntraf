@@ -1,4 +1,9 @@
+import time
 from datetime import datetime
+
+# Un iperf3 d'écouteur qui a tourné au moins aussi longtemps avait bien pris son port : s'il sort ensuite (délai
+# d'inactivité, pair éteint) et qu'on le relance, la période « en marche » continue (slot_s)
+SLOT_STABLE_S = 30
 
 
 class st_obj_process_n_thread:
@@ -23,6 +28,12 @@ class st_obj_process_n_thread:
                 # Retiré par close() : un iperf3 que la surveillance lance après coup est alors tué (voir adopt)
                 self.closing = False
                 self.measured_at = None
+                # Horloge monotone (une heure locale naïve saute au changement d'heure) : début de cet iperf3, début
+                # de la période continue de l'écouteur (reprise par inherit_slot), mort observée
+                self._mono0 = time.monotonic() - (max(0.0, (datetime.now() - self.starttime).total_seconds())
+                                                    if isinstance(self.starttime, datetime) else 0.0)
+                self.slot_mono0 = self._mono0
+                self.dead_mono = None
             elif kwargs['syntraf_instance_type'] == "SERVER" or kwargs['syntraf_instance_type'] == "CLIENT" or \
                     kwargs['syntraf_instance_type'] == "SERVER_SOCKET" or kwargs['syntraf_instance_type'] == "READ_LOG" or kwargs['syntraf_instance_type'] == "WEBUI" or kwargs['syntraf_instance_type'] == "COVARIANCE" or kwargs['syntraf_instance_type'] == "STATS" or kwargs['syntraf_instance_type'] == "UDP_HOLE":
                 self.syntraf_instance_type = kwargs['syntraf_instance_type']
@@ -53,8 +64,35 @@ class st_obj_process_n_thread:
         else:
             return f"name: {self.name}, syntraf_instance_type: {self.syntraf_instance_type}, running: {self.getstatus()}"
 
+    def inherit_slot(self, previous):
+        """Relance normale : l'écouteur précédent avait tourné au moins SLOT_STABLE_S avant de sortir, la période continue
+        de l'écouteur se poursuit (sinon il avait échoué à prendre son port : elle repart de zéro)."""
+        try:
+            ended = previous.dead_mono if previous.dead_mono is not None else time.monotonic()
+            if previous.getstatus() is False and previous.dead_mono is not None \
+                    and ended - previous._mono0 >= SLOT_STABLE_S:
+                self.slot_mono0 = previous.slot_mono0
+        except AttributeError:
+            pass
+
     def asjson(self):
-        return {'starttime': self.starttime, 'syntraf_instance_type': self.syntraf_instance_type, 'group': self.group, 'opposite_side': self.opposite_side, 'listener_port': self.port}
+        d = {'starttime': self.starttime, 'syntraf_instance_type': self.syntraf_instance_type, 'group': self.group, 'opposite_side': self.opposite_side, 'listener_port': self.port}
+        if self.syntraf_instance_type == "LISTENER":
+            # B424 : l'objet d'un iperf3 mort (port tenu) est recréé aussitôt ; le serveur ne peut pas deviner si
+            # l'écouteur tourne. Champs en plus : une sonde plus ancienne ne les envoie pas (le serveur reste prudent).
+            try:
+                alive = bool(self.getstatus())
+                now = time.monotonic()
+                d['alive'] = alive
+                d['running_s'] = round(now - self._mono0, 1) if alive else 0.0
+                # champs en plus (W4) : durée de la période continue de l'écouteur (relances normales comprises) et
+                # temps écoulé depuis la sortie de l'iperf3 ; absents d'une sonde plus ancienne
+                end = now if alive else self.dead_mono
+                d['slot_s'] = round(end - self.slot_mono0, 1) if end is not None else 0.0
+                d['down_s'] = 0.0 if alive else (round(now - self.dead_mono, 1) if self.dead_mono is not None else None)
+            except Exception:  # noqa: BLE001 - l'état est une information en plus, jamais une raison de ne rien envoyer
+                pass
+        return d
 
     def getstatus(self):
         if hasattr(self, 'subproc'):
@@ -62,6 +100,8 @@ class st_obj_process_n_thread:
                 if self.subproc.poll() is None:
                     return True
                 else:
+                    if getattr(self, 'dead_mono', 1) is None:
+                        self.dead_mono = time.monotonic()
                     return False
             else:
                 return False

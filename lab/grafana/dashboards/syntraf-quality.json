@@ -2558,8 +2558,8 @@
     {
       "id": 18,
       "type": "table",
-      "title": "MTU du chemin · 30 min",
-      "description": "Par sens (émetteur en ligne, récepteur en colonne) : plus grand paquet IP qui traverse le chemin sans être fragmenté, sondé toutes les 10 min par l'écho (bit « ne pas fragmenter », 576 à 1500 octets). Vert : 1500 ; orange : moins (tunnel, PPPoE, VPN sur le chemin) ; rouge : moins de 1280. Une alerte signale une baisse, et une autre les flux fragmentés quand la MTU est plus petite que les paquets du mesh group (PACKET_SIZE + 28). Sens retour d'une paire NAT : mesuré par les réponses, il ne peut pas dépasser l'aller ; quand il l'atteint, la valeur est une borne basse (la vraie MTU peut être plus grande ; la carte en direct l'affiche avec « ≥ », cette matrice ne le peut pas). Pire des mesh groups de la paire. Vide : sonde plus ancienne, ou écho désactivé. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
+      "title": "MTU du chemin · dernière valeur (6 h)",
+      "description": "Par sens (émetteur en ligne, récepteur en colonne) : plus grand paquet IP qui traverse le chemin sans être fragmenté, sondé toutes les 10 min par l'écho (bit « ne pas fragmenter », 576 à 1500 octets). Vert : 1500 ; orange : moins (tunnel, PPPoE, VPN sur le chemin) ; rouge : moins de 1280. Une alerte signale une baisse, et une autre les flux fragmentés quand la MTU est plus petite que les paquets du mesh group (PACKET_SIZE + 28). Sens retour d'une paire NAT : mesuré par les réponses, il ne peut pas dépasser l'aller ; quand il l'atteint, la valeur est une borne basse (la vraie MTU peut être plus grande ; la carte en direct l'affiche avec « ≥ », cette matrice ne le peut pas). Pire des mesh groups de la paire. Un balayage dont la sonde perd trop de ses propres paquets n'est pas publié : la dernière valeur reste affichée (jusqu'à 6 h) ; la matrice voisine « âge de la mesure » dit depuis quand. Vide : sonde plus ancienne, ou écho désactivé. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
       "datasource": {
         "type": "prometheus",
         "uid": "syntraf-vm"
@@ -2577,7 +2577,7 @@
             "type": "prometheus",
             "uid": "syntraf-vm"
           },
-          "expr": "sort_by_label(label_del(((min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[30m]))) or ((max by (SRC, DST) (label_replace(label_replace(max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\"}[90s])), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) * 0 + -2) unless on(SRC, DST) (min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[30m]))))), \"__name__\"), \"DST\", \"SRC\")",
+          "expr": "sort_by_label(label_del(((min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h]) and on (SRC, DST, MESH_GROUP, SERVER, CLIENT) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])) == on (SRC, DST, MESH_GROUP) group_left () min by (SRC, DST, MESH_GROUP) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])))))) or ((max by (SRC, DST) (label_replace(label_replace(max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\"}[90s])), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) * 0 + -2) unless on(SRC, DST) (min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h]) and on (SRC, DST, MESH_GROUP, SERVER, CLIENT) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])) == on (SRC, DST, MESH_GROUP) group_left () min by (SRC, DST, MESH_GROUP) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])))))))), \"__name__\"), \"DST\", \"SRC\")",
           "instant": true,
           "range": false
         }
@@ -2716,8 +2716,9 @@
     },
     {
       "id": 19,
-      "type": "timeseries",
-      "title": "MTU du chemin par sens",
+      "type": "table",
+      "title": "MTU du chemin · âge de la mesure",
+      "description": "Âge du dernier point de MTU de chaque sens (pire des mesh groups de la paire). Un sondage a lieu toutes les 10 min : vert jusqu'à 15 min ; orange au-delà (la valeur de la matrice voisine n'est plus une mesure récente : un balayage peu fiable, parce que la sonde perd trop de ses propres paquets, garde l'ancienne valeur) ; rouge au-delà d'une heure. « NAT ↔ NAT » : deux sondes derrière un NAT ne peuvent pas se joindre ; la paire n'est pas mesurée.",
       "datasource": {
         "type": "prometheus",
         "uid": "syntraf-vm"
@@ -2725,6 +2726,164 @@
       "gridPos": {
         "x": 12,
         "y": 110,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "syntraf-vm"
+          },
+          "expr": "sort_by_label(label_del(((max by (SRC, DST) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])) and on (SRC, DST, MESH_GROUP, SERVER, CLIENT) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])) == on (SRC, DST, MESH_GROUP) group_left () min by (SRC, DST, MESH_GROUP) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])))))) or ((max by (SRC, DST) (label_replace(label_replace(max by (CLIENT, SERVER) (last_over_time(SYNTRAF_FLOW_NAT_PAIR{MESH_GROUP=~\"$mesh_group\"}[90s])), \"SRC\", \"$1\", \"CLIENT\", \"(.*)\"), \"DST\", \"$1\", \"SERVER\", \"(.*)\")) * 0 + -2) unless on(SRC, DST) (max by (SRC, DST) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])) and on (SRC, DST, MESH_GROUP, SERVER, CLIENT) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])) == on (SRC, DST, MESH_GROUP) group_left () min by (SRC, DST, MESH_GROUP) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{MESH_GROUP=~\"$mesh_group\",SRC=~\"$client\",DST=~\"$server\"}[6h])))))))), \"__name__\"), \"DST\", \"SRC\")",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "DST",
+            "rowField": "SRC",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "noValue": "—",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 900
+              },
+              {
+                "color": "red",
+                "value": 3600
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "no data",
+                  "color": "red",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "—",
+                  "color": "transparent",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "-2": {
+                  "text": "NAT ↔ NAT",
+                  "color": "transparent",
+                  "index": 2
+                }
+              }
+            }
+          ],
+          "custom": {
+            "align": "center",
+            "minWidth": 70,
+            "cellOptions": {
+              "type": "color-background",
+              "mode": "basic"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SRC\\DST"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "De ↓  Vers →"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "unit",
+                "value": "string"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "De ↓  Vers →",
+            "desc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "MTU du chemin par sens",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "syntraf-vm"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 120,
         "w": 12,
         "h": 9
       },

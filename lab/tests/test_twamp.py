@@ -495,7 +495,7 @@ def test_probe_packets_have_their_own_rate_bucket(monkeypatch):
 # ------------------------------------------------------------------------------------------ audit n° 2 (MTU)
 
 @pytest.mark.parametrize("first, second, expected", [
-    ((1400, 1400, True), (1500, None, False), (1500, 1400, True)),
+    ((1400, 1400, True), (1500, None, False), (1500, None, False)),  # W4 : retour en baisse, second balayage non fiable
     ((1400, 1400, True), (1500, 1300, False), (1500, 1400, True)),
     ((1500, 1300, False), (1400, 1400, True), (1500, 1400, True)),
     ((1400, 1300, False), (1500, 1500, True), (1500, 1500, True)),

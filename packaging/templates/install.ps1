@@ -53,6 +53,38 @@ if ($role -eq "probe" -and -not (Test-Path $conf) -and (-not $Server -or -not $T
     throw "Première installation d'une sonde : -Server et -Token sont nécessaires."
 }
 
+# Les .cmd (lanceur de la tâche, VictoriaMetrics, Grafana) sont lus par cmd.exe dans la page de code OEM de la console
+# (sous SYSTEM, celle du système : OEMCP), pas en ASCII ni en UTF-8 : un préfixe accentué (C:\Users\Éric, très courant)
+# doit y être écrit en OEM, sinon « é » devenait « ? » et python ne démarrait jamais alors que l'installation se disait
+# réussie (W1b). Un caractère absent de cette page est refusé avant toute modification (-Lenient : mode utilisateur,
+# où le lanceur n'est pas utilisé et ne doit pas faire échouer l'installation). -CodePage : page imposée (essais).
+# Windows réglé en UTF-8 (« bêta », OEMCP = 65001) : cmd.exe lit un .cmd en UTF-8, tout caractère est donc écrivable ;
+# fichier SANS BOM (GetEncoding(65001) en écrit un, et « @echo off » devient illisible).
+function Get-CmdEncoding([switch]$Lenient, [int]$CodePage = 0) {
+    $cp = $CodePage
+    if (-not $cp) {
+        try { $cp = [int](Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage" -Name OEMCP -ErrorAction Stop).OEMCP }
+        catch { $cp = [Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage }
+    }
+    if ($cp -eq 65001) { return New-Object Text.UTF8Encoding($false, -not $Lenient) }
+    if ($Lenient) { return [Text.Encoding]::GetEncoding($cp) }
+    [Text.Encoding]::GetEncoding($cp, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
+}
+function Test-CmdReadable([string]$Text, $Encoding) {
+    if ($Text -cmatch '^[\x20-\x7E]*$') { return $true }
+    # encodage strict (ExceptionFallback), pages à un ou plusieurs octets (932, 936, 949, 950) comme UTF-8
+    try { $null = $Encoding.GetBytes($Text); return $true } catch { return $false }
+}
+function Write-CmdFile([string]$Path, [string]$Text, $Encoding) { [IO.File]::WriteAllText($Path, (($Text -replace "`r?`n", "`r`n") + "`r`n"), $Encoding) }
+$cmdEncoding = Get-CmdEncoding -Lenient:$userMode
+if (-not $userMode) {
+    foreach ($dir in $Prefix, $DataDir) {
+        if (-not (Test-CmdReadable $dir $cmdEncoding)) {
+            throw "Le dossier « $dir » contient des caractères que cmd.exe ne peut pas lire (page de code OEM $($cmdEncoding.CodePage)) : les lanceurs de la tâche planifiée ne démarreraient jamais. Rien n'a été modifié. Relancer avec -Prefix (et -DataDir) vers un dossier sans ces caractères, par exemple C:\SYNTRAF\$role."
+        }
+    }
+}
+
 # .syntraf-preserved doit être un dossier : un fichier ou un lien (même vers un dossier) ferait échouer la mise à l'abri
 # après coup. À appeler AVANT d'arrêter les services ou de toucher au moindre fichier.
 function Assert-PreservedDirectory([string]$PrefixDir) {
@@ -68,11 +100,11 @@ function Assert-PreservedDirectory([string]$PrefixDir) {
 # lu chaque seconde : l'icône se retire, sans icône fantôme), arrêtées si elles traînent ; même avec -NoService (elles
 # tiennent pythonw.exe du préfixe, que l'installation remplace)
 # Chemin sous $Prefix : comparaison littérale (un -like prendrait les crochets d'un préfixe pour un motif)
-function Test-UnderPrefix([string]$Path) {
+function Test-UnderPrefix([string]$Path, [string]$Dir = $Prefix) {
     if (-not $Path) { return $false }
     try {
         # « / » ou chemin relatif : les deux côtés normalisés (relatif = dossier courant de PowerShell)
-        $root = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)).TrimEnd('\') + '\'
+        $root = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)).TrimEnd('\') + '\'
         $full = [IO.Path]::GetFullPath($Path)
     } catch { return $false }
     return $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
@@ -137,38 +169,174 @@ function Get-UserStartup([string]$Known = [Environment]::GetFolderPath("Startup"
 # Stop-Process rend la main avant que Windows ait fermé le processus : remplacer python\ aussitôt échouait sur une DLL
 # encore tenue (python\DLLs\libcrypto-3-x64.dll, 1 fois sur 3, VM Windows du lab, 2026-12-15).
 # WMI en panne : liste par Get-Process (chemin de chaque processus), jamais une liste vide prise pour « plus rien ».
-function Stop-PrefixProcesses([int]$TimeoutMs = 30000, [string]$Hint = "Les arrêter, puis relancer. Rien n'a été remplacé.") {
+# -Dir : autre dossier d'installation que $Prefix (installation précédente ailleurs). Le cmd.exe du lanceur (son
+# exécutable est dans System32) est reconnu à sa ligne de commande et arrêté d'abord : il relancerait le superviseur.
+# Le « parent » d'un processus créé APRÈS lui est un numéro réutilisé. Les heures de création sont locales : à l'heure
+# répétée d'un changement d'heure (novembre), 01:30 (heure d'été) et 01:20 (heure normale) se lisent à l'envers, et
+# ToUniversalTime lirait aussi une heure ambiguë comme normale. Quand les DEUX sont dans l'heure répétée, leur ordre est
+# inconnaissable : pas de preuve. Une seule ambiguë : l'autre est avant ou après toute cette heure, l'ordre est certain.
+function Test-ReusedParent($Parent, $Child, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local) {
+    if (-not $Parent -or -not $Child) { return $false }
+    $gap = ([datetime]$Parent) - ([datetime]$Child)
+    if ($gap -le [timespan]::Zero) { return $false }
+    if ($Zone.IsAmbiguousTime([datetime]$Parent) -and $Zone.IsAmbiguousTime([datetime]$Child)) { return $false }
+    $true
+}
+function Stop-PrefixProcesses([int]$TimeoutMs = 30000, [string]$Hint = "Les arrêter, puis relancer. Rien n'a été remplacé.", [string]$Dir = $Prefix) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $warned = $false
+    $launcherDir = $Dir.TrimEnd('\', '/').Replace('/', '\') + '\'
     while ($true) {
         try {
-            $all = @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Name = $_.Name; ProcessId = $_.ProcessId; ExecutablePath = $_.ExecutablePath } })
+            $all = @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Name = $_.Name; ProcessId = $_.ProcessId; ExecutablePath = $_.ExecutablePath; CommandLine = $_.CommandLine; ParentProcessId = $_.ParentProcessId; CreationDate = $_.CreationDate } })
         } catch {
             if (-not $warned) { Write-Warning "WMI indisponible ($_) : processus listés par Get-Process"; $warned = $true }
-            $all = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; ProcessId = $_.Id; ExecutablePath = $_.Path } })
+            $all = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Name = $_.ProcessName; ProcessId = $_.Id; ExecutablePath = $_.Path; CommandLine = ""; ParentProcessId = 0; CreationDate = $(try { $_.StartTime } catch { $null }) } })
         }
-        $left = @($all | Where-Object { Test-UnderPrefix $_.ExecutablePath })
+        # Jamais un ancêtre de ce processus (le cmd.exe d'un outil de déploiement qui attend l'installateur, ou d'un
+        # lanceur qui l'a démarré) : l'arrêter ferait perdre le code de sortie à l'appelant
+        # Un PID réutilisé ne fait pas un ancêtre : le parent d'un processus a été créé avant lui (ParentProcessId reste
+        # celui d'un parent mort dont le numéro a été donné à un autre processus, un python de la sonde par exemple)
+        $ancestors = @{}
+        $walk = $PID
+        $childStart = $null
+        while ($walk -and -not $ancestors.ContainsKey([int]$walk)) {
+            $me = $all | Where-Object { $_.ProcessId -eq $walk } | Select-Object -First 1
+            if ($me -and (Test-ReusedParent $me.CreationDate $childStart)) { break }
+            $ancestors[[int]$walk] = $true
+            $childStart = if ($me) { $me.CreationDate } else { $null }
+            $walk = if ($me) { $me.ParentProcessId } else { 0 }
+        }
+        # cmd.exe de lanceur : sa ligne de commande exécute <dossier>\syntraf-service.cmd, run-victoriametrics.cmd ou
+        # run-grafana.cmd (pas un cmd.exe qui contient seulement le préfixe et « .cmd », comme install.cmd)
+        $launcherCmds = @("syntraf-service.cmd", "run-victoriametrics.cmd", "run-grafana.cmd" | ForEach-Object { $launcherDir + $_ })
+        $isLauncher = { param([string]$Line) foreach ($l in $launcherCmds) { if ($Line.IndexOf($l, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true } }; $false }
+        $left = @($all | Where-Object { -not $ancestors.ContainsKey([int]$_.ProcessId) -and ((Test-UnderPrefix $_.ExecutablePath $Dir) -or
+            ($_.Name -eq "cmd.exe" -and $_.CommandLine -and (& $isLauncher $_.CommandLine))) })
         if (-not $left) { return }
         if ($clock.ElapsedMilliseconds -ge $TimeoutMs) {
-            throw "Processus encore en marche sous $Prefix après $($TimeoutMs / 1000) s : $(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', '). $Hint"
+            throw "Processus encore en marche sous $Dir après $($TimeoutMs / 1000) s : $(($left | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', '). $Hint"
         }
-        foreach ($proc in $left) {
+        foreach ($proc in ($left | Sort-Object { $_.Name -ne "cmd.exe" })) {
             Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
             try { (Get-Process -Id $proc.ProcessId -ErrorAction Stop).WaitForExit(2000) | Out-Null } catch { }
         }
     }
 }
 
+# Installation précédente dans un AUTRE dossier (B416) : la tâche « SYNTRAF <rôle> » existante (son action lance
+# <dossier>\syntraf-service.cmd) ou le raccourci du mode utilisateur (<dossier>\syntraf-user.pyw). Sans cela, ses
+# processus (superviseur, enfant, iperf3, lanceur) continuaient à côté de la nouvelle, avec la même identité de sonde.
+function Get-LauncherPrefix([string]$Execute) {
+    $path = "$Execute".Trim().Trim('"')
+    if ((Split-Path -Leaf $path) -notin "syntraf-service.cmd", "run-victoriametrics.cmd", "run-grafana.cmd") { return "" }
+    Split-Path -Parent $path
+}
+function Get-ShortcutPrefix([string]$Arguments) {
+    if ($Arguments -match '^\s*"([^"]+)"' -and (Split-Path -Leaf $Matches[1]) -eq "syntraf-user.pyw") { return (Split-Path -Parent $Matches[1]) }
+    ""
+}
+# Dossiers candidats : sans doublon, sans $Prefix lui-même, qui existent
+function Select-OtherPrefixes([string[]]$Candidates) {
+    $mine = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)).TrimEnd('\')
+    $seen = @{}
+    foreach ($dir in $Candidates) {
+        if (-not $dir) { continue }
+        try { $full = [IO.Path]::GetFullPath($dir).TrimEnd('\') } catch { continue }
+        if ($full -ieq $mine -or $seen.ContainsKey($full.ToLowerInvariant()) -or -not (Test-Path -LiteralPath $full -PathType Container)) { continue }
+        $seen[$full.ToLowerInvariant()] = $true
+        $full
+    }
+}
+# Dossier de la sonde en mode utilisateur de ce compte (raccourci « SYNTRAF probe.lnk » du dossier Démarrage), "" sinon
+function Get-UserShortcutPrefix([string]$Startup = [Environment]::GetFolderPath("Startup")) {
+    if ($role -eq "probe" -and $Startup) {
+        $lnk = Join-Path $Startup "SYNTRAF probe.lnk"
+        if (Test-Path -LiteralPath $lnk) {
+            try { return (Get-ShortcutPrefix (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).Arguments) } catch { }
+        }
+    }
+    ""
+}
+function Get-OtherPrefixes {
+    $found = @()
+    foreach ($t in $tasks) {
+        $existing = Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+        if ($existing) { foreach ($action in @($existing.Actions)) { $found += Get-LauncherPrefix $action.Execute } }
+    }
+    $found += Get-UserShortcutPrefix
+    @(Select-OtherPrefixes $found)
+}
+# Le raccourci du mode utilisateur lance-t-il la sonde de CE dossier ? Select-OtherPrefixes écarte $Prefix : une installation
+# en service dans le dossier d'une sonde en mode utilisateur laissait son raccourci, et la sonde revenait à l'ouverture de session
+function Test-UserShortcutIsHere([string]$Startup = [Environment]::GetFolderPath("Startup")) {
+    $dir = Get-UserShortcutPrefix $Startup
+    if (-not $dir) { return $false }
+    try {
+        $mine = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)).TrimEnd('\')
+        return ([IO.Path]::GetFullPath($dir).TrimEnd('\') -ieq $mine)
+    } catch { return $false }
+}
+# Une installation en SERVICE remplace la sonde en mode utilisateur du même compte (install.ps1 refuse déjà -User quand une
+# sonde admin existe : une seule sonde par poste, sinon deux sondes du même poste se mesurent entre elles) : ses processus
+# sont arrêtés ET son raccourci de démarrage est retiré, sinon elle reviendrait à la prochaine ouverture de session.
+# Retire le raccourci s'il lance un des dossiers $UserPrefixes ; rend vrai s'il l'a retiré.
+function Remove-ReplacedUserShortcut([string[]]$UserPrefixes, [string]$Startup = [Environment]::GetFolderPath("Startup")) {
+    if (-not $UserPrefixes -or -not $Startup) { return $false }
+    $lnk = Join-Path $Startup "SYNTRAF probe.lnk"
+    if (-not (Test-Path -LiteralPath $lnk)) { return $false }
+    Remove-Item -LiteralPath $lnk -Force
+    $true
+}
+# La ligne qui annonce une ancienne installation laissée à sa place : dit vrai sur ce qui la fait redémarrer
+function Get-PreviousInstallLine([string]$Previous, [bool]$UserPrevious, [bool]$ShortcutRemoved) {
+    $how = if ($ShortcutRemoved) { "arrêtée, son raccourci de démarrage est retiré : elle ne démarre plus" } else { "arrêtée, elle ne démarre plus" }
+    "L'ancienne installation reste dans $Previous ($how). Pour la retirer, sans effacer la configuration : .\uninstall.ps1$(if ($UserPrevious) { ' -User' }) -Prefix '$Previous'"
+}
+# Arrête ce qui tourne avant tout remplacement : les tâches existantes, les processus des installations précédentes puis
+# ceux de CE dossier. Un échec avant tout remplacement ne laisse pas la sonde arrêtée : les tâches qui tournaient sont
+# relancées (leur lanceur est celui de l'installation existante, intacte), et l'avertissement le dit.
+function Stop-BeforeReplacement([string[]]$TaskNames, [string[]]$PreviousDirs, [bool]$StopTasks) {
+    $wasRunning = @()
+    try {
+        if ($StopTasks) {
+            foreach ($t in $TaskNames) {
+                $existing = Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+                if ($existing) {
+                    if ("$($existing.State)" -eq "Running") { $wasRunning += $t }
+                    Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        foreach ($previous in $PreviousDirs) {
+            Write-Host "Installation précédente dans $previous : arrêt de ses processus (elle ferait doublon avec la nouvelle)."
+            Stop-PrefixProcesses -Dir $previous -Hint "Les arrêter (ou désinstaller l'ancienne installation : uninstall.ps1 -Prefix '$previous'), puis relancer. Rien n'a été remplacé."
+        }
+        Stop-PrefixProcesses
+    } catch {
+        $failure = $_
+        $restarted = @()
+        foreach ($t in $wasRunning) {
+            try { Start-ScheduledTask -TaskName $t -ErrorAction Stop; $restarted += $t }
+            catch { Write-Warning "La tâche « $t » n'a pas pu être relancée : $_" }
+        }
+        if ($restarted) { Write-Warning "Installation interrompue avant tout remplacement : l'installation existante tournait, ses tâches sont relancées ($($restarted -join ', '))." }
+        throw $failure
+    }
+}
+
 Write-Host "SYNTRAF $role $version -> $Prefix"
 Assert-PreservedDirectory $Prefix
 Stop-TrayIcons
+$previousPrefixes = @()
+$userPrefixes = @()
+$userShortcutHere = $false
 if (-not $NoService) {
-    if (-not $userMode) {
-        foreach ($t in $tasks) {
-            if (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
-        }
-    }
-    Stop-PrefixProcesses
+    $userShortcutHere = Test-UserShortcutIsHere
+    $previousPrefixes = @(Get-OtherPrefixes)
+    # parmi elles, la sonde en mode utilisateur de ce compte (son raccourci), à retirer si on installe le service
+    $userPrefixes = @(Select-OtherPrefixes @(Get-UserShortcutPrefix) | Where-Object { $previousPrefixes -contains $_ })
+    Stop-BeforeReplacement -TaskNames $tasks -PreviousDirs $previousPrefixes -StopTasks (-not $userMode)
 }
 New-Item -ItemType Directory -Force $Prefix, $DataDir, $logDir, $dataSub | Out-Null
 
@@ -366,15 +534,17 @@ default_home_dashboard_path = $(& $fwd "$Prefix\grafana-dashboards\syntraf.json"
         foreach ($f in $gfIni, $gfPassFile) { icacls $f /inheritance:r /grant:r "*S-1-5-32-544:F" "*S-1-5-18:F" | Out-Null }
     }
     $vmExe = Get-ChildItem $vmDir -Filter "victoria-metrics*.exe" | Select-Object -First 1
-    Set-Content -Path (Join-Path $Prefix "run-victoriametrics.cmd") -Encoding ASCII -Value @"
+    $vmText = @"
 @echo off
 "$($vmExe.FullName)" -storageDataPath="$vmData" -retentionPeriod=$RetentionMonths -httpListenAddr=127.0.0.1:8428 -promscrape.config="$DataDir\victoriametrics-scrape.yml"
 "@
-    Set-Content -Path (Join-Path $Prefix "run-grafana.cmd") -Encoding ASCII -Value @"
+    Write-CmdFile (Join-Path $Prefix "run-victoriametrics.cmd") $vmText $cmdEncoding
+    $gfText = @"
 @echo off
 cd /d "$gfDir"
 "$gfDir\bin\grafana.exe" server --homepath "$gfDir" --config "$gfIni"
 "@
+    Write-CmdFile (Join-Path $Prefix "run-grafana.cmd") $gfText $cmdEncoding
 }
 
 # Configuration : écrite seulement à la première installation
@@ -389,6 +559,29 @@ if ($role -eq "probe" -and (Test-Path $conf) -and ($Server -or $Token)) {
     Write-Utf8 $conf $text
     foreach ($f in "syntraf_server_pin", "syntraf_client_token") { Remove-Item -Force (Join-Path $DataDir $f) -ErrorAction SilentlyContinue }
     Write-Host "Réinscription : nouveau serveur ou jeton enregistré ; la clé du serveur sera mémorisée à la prochaine connexion."
+}
+
+# Réinstallation dans un autre préfixe sans -Purge : la configuration est gardée, et avec elle le chemin d'iperf3 de
+# l'ancien préfixe (la sonde sortait en code 79 en boucle : « DOES IPERF BINARY ... EXIST : NO »). Seul un chemin qui
+# est celui de l'iperf3 livré (<dossier>\bin\iperf3v.exe, ce que cet installateur écrit) est remplacé, et seulement si
+# ce fichier n'existe plus ou appartient visiblement à une installation SYNTRAF (son dossier bin est à côté de
+# app\syntraf.py) ; un iperf3v.exe choisi par l'utilisateur ailleurs (D:/outils/bin/iperf3v.exe), un autre nom ou
+# "DISABLE" ne sont jamais touchés.
+function Update-IperfPath([string]$ConfPath, [string]$NewPath) {
+    $text = [IO.File]::ReadAllText($ConfPath)
+    $pattern = '(?m)^(\s*IPERF3_BINARY_PATH\s*=\s*")([^"\r\n]*[\\/]bin[\\/]iperf3v\.exe)(")'
+    $new = [regex]::Replace($text, $pattern, { param($m)
+        $old = $m.Groups[2].Value
+        $ours = $true
+        try {
+            if (Test-Path -LiteralPath $old) {
+                $root = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($old))
+                $ours = [bool]$root -and (Test-Path -LiteralPath (Join-Path $root "app\syntraf.py"))
+            }
+        } catch { $ours = $false }
+        if ($ours) { $m.Groups[1].Value + $NewPath + $m.Groups[3].Value } else { $m.Value }
+    }, [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($new -cne $text) { Write-Utf8 $ConfPath $new }
 }
 
 # Mode utilisateur : la sonde annonce qu'elle ne reçoit aucune connexion (pare-feu d'un poste géré, sans admin)
@@ -514,19 +707,22 @@ LOG_LEVEL = "INFO"
     $at = $lines.IndexOf("[CLIENT]")
     if ($at -ge 0) { $lines.Insert($at + 1, $noInboundLine); Write-Utf8 $conf (($lines -join "`r`n") + "`r`n") }
 }
+if (Test-Path $conf) { Update-IperfPath $conf $iperf.Replace("\", "/") }
 
 # Lanceur : la tâche planifiée ne sait pas fixer de variable d'environnement. Il relance le superviseur s'il meurt
 # (tué, plantage de Python) : RestartCount ne couvre que l'échec du lancement, la tâche serait restée arrêtée jusqu'au
 # redémarrage de Windows (B407, VM du lab, 2026-12-16). Arrêts voulus (DELIBERATE_EXITS de lib/st_updater.py) : fin.
 # Avant la relance : orphelins de ce préfixe arrêtés (python, iperf3 : l'enfant d'un superviseur tué continuait et
-# faisait refuser le nouveau) ; attente de 10 s doublée à chaque relance jusqu'à 300 s ; pause par ping (« timeout »
+# faisait refuser le nouveau) ; attente de 10 s doublée à chaque relance jusqu'à 300 s, remise à 10 s si le superviseur
+# a tourné au moins SYNTRAF_STABLE_S (600 s) avant de mourir (sinon, après quelques morts espacées de semaines, chaque
+# relance attendait 5 min ; secondes comptées depuis 2023, set /a étant limité à 32 bits) ; pause par ping (« timeout »
 # échoue sans console), PowerShell si ping échoue. Les quatre premières lignes sont celles d'avant B407 et la boucle
 # vient après : le superviseur l'ajoute ainsi aux lanceurs déjà installés pendant que cmd.exe les exécute (il lit le
 # fichier au fil de l'eau). Même texte que st_updater.launcher_tail.
 $launcher = Join-Path $Prefix "syntraf-service.cmd"
 $cmdLine = "`"$py`" `"$Prefix\app\syntraf.py`" -c `"$conf`" -l `"$logDir`""
 $q = $Prefix -replace "'", "''"
-Set-Content -Path $launcher -Encoding ASCII -Value @"
+$launcherText = @"
 @echo off
 set SYNTRAF_BASE_DIR=$dataSub
 cd /d "$dataSub"
@@ -538,14 +734,23 @@ if %code%==0 exit /b 0
 if %code%==2 exit /b 2
 if %code%==78 exit /b 78
 if not defined SYNTRAF_WAIT set SYNTRAF_WAIT=10
+if not defined SYNTRAF_STABLE_S set SYNTRAF_STABLE_S=600
 powershell -NoProfile -NonInteractive -Command "Get-Process python, iperf3* -ErrorAction SilentlyContinue | Where-Object { `$_.Path -like '$q\*' } | Stop-Process -Force -ErrorAction SilentlyContinue"
+set SYNTRAF_NOW=
+for /f %%t in ('powershell -NoProfile -NonInteractive -Command "[DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 1700000000"') do set SYNTRAF_NOW=%%t
+set SYNTRAF_RAN=0
+if defined SYNTRAF_NOW if defined SYNTRAF_START set /a SYNTRAF_RAN=SYNTRAF_NOW-SYNTRAF_START
+if %SYNTRAF_RAN% geq %SYNTRAF_STABLE_S% set SYNTRAF_WAIT=10
 set /a SYNTRAF_PINGS=SYNTRAF_WAIT+1
 ping -n %SYNTRAF_PINGS% 127.0.0.1 >nul || powershell -NoProfile -NonInteractive -Command "Start-Sleep %SYNTRAF_WAIT%"
+set SYNTRAF_START=
+if defined SYNTRAF_NOW set /a SYNTRAF_START=SYNTRAF_NOW+SYNTRAF_WAIT
 set /a SYNTRAF_WAIT=SYNTRAF_WAIT*2
 if %SYNTRAF_WAIT% gtr 300 set SYNTRAF_WAIT=300
 $cmdLine
 goto check
 "@
+Write-CmdFile $launcher $launcherText $cmdEncoding
 
 if ($userMode) {
     # Démarrage à l'ouverture de session : raccourci du dossier Démarrage, pythonw.exe (aucune fenêtre)
@@ -611,6 +816,11 @@ if (-not $NoService -and -not $userMode) {
 }
 
 Write-Host ""
+$shortcutRemoved = $false
+if (-not $userMode) { $shortcutRemoved = Remove-ReplacedUserShortcut (@($userPrefixes) + @(if ($userShortcutHere) { $Prefix })) }
+foreach ($previous in $previousPrefixes) {
+    Write-Host (Get-PreviousInstallLine $previous ($userPrefixes -contains $previous) (($userPrefixes -contains $previous) -and $shortcutRemoved))
+}
 Write-Host "SYNTRAF $role $version installé."
 Write-Host "  code       : $Prefix"
 Write-Host "  config     : $conf"

@@ -24,6 +24,8 @@ Les changements de configuration (SYNTRAF_CONFIG_CHANGE, depuis le journal d'aud
 import json
 from pathlib import Path
 
+from lib import st_pmtu
+
 DS = {"type": "prometheus", "uid": "syntraf-vm"}
 SEL = 'MESH_GROUP=~"$mesh_group",CLIENT=~"$client",SERVER=~"$server"'
 LEG = "{{CLIENT}} → {{SERVER}}"
@@ -590,8 +592,15 @@ def quality_dashboard():
                  "les paquets du mesh group (PACKET_SIZE + 28). Sens retour d'une paire NAT : mesuré par les "
                  "réponses, il ne peut pas dépasser l'aller ; quand il l'atteint, la valeur est une borne basse (la "
                  "vraie MTU peut être plus grande ; la carte en direct l'affiche avec « ≥ », cette matrice ne le peut "
-                 "pas). Pire des mesh groups de la paire. Vide : sonde plus ancienne, ou écho désactivé.")
+                 "pas). Pire des mesh groups de la paire. Un balayage dont la sonde perd trop de ses propres paquets "
+                 "n'est pas publié : la dernière valeur reste affichée (jusqu'à 6 h) ; la matrice voisine « âge de la "
+                 "mesure » dit depuis quand. Vide : sonde plus ancienne, ou écho désactivé.")
+    pmtu_age_help = ("Âge du dernier point de MTU de chaque sens (pire des mesh groups de la paire). Un sondage a lieu "
+                     "toutes les 10 min : vert jusqu'à 15 min ; orange au-delà (la valeur de la matrice voisine n'est "
+                     "plus une mesure récente : un balayage peu fiable, parce que la sonde perd trop de ses propres "
+                     "paquets, garde l'ancienne valeur) ; rouge au-delà d'une heure.")
     pmtu_sel = 'MESH_GROUP=~"$mesh_group",SRC=~"$client",DST=~"$server"'
+    fresh = st_pmtu.freshest_series(selector=f"{{{pmtu_sel}}}")  # un sens à deux séries : la valeur et l'âge de la plus récente
     rtt_help = ("Aller-retour entre les deux sondes (TWAMP-Light, 10 échos par intervalle, avec le DSCP du mesh "
                 "group), le même dans les deux sens. Une sonde derrière un NAT mesure toujours elle-même. Sert au MOS "
                 "(latence d'un sens = RTT / 2) quand la latence aller simple n'est pas fiable. Rouge : au-delà de "
@@ -664,9 +673,16 @@ def quality_dashboard():
             matrix(10, "Dupliqués · 15 min", per_flow("DUP", "sum_over_time"), "none", 0, DUP_STEPS, 0, 0, order_help),
         ]),
         ("MTU du chemin", [
-            matrix(13, "MTU du chemin · 30 min",
-                   f"min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{{{pmtu_sel}}}[30m]))", "none", 0,
-                   steps(("red", None), ("orange", 1280), ("green", 1500)), 0, 0, pmtu_help, row="SRC", column="DST"),
+            matrix(13, f"MTU du chemin · dernière valeur ({st_pmtu.KEEP_WINDOW.replace('h', ' h')})",
+                   f"min by (SRC, DST) (last_over_time(SYNTRAF_PMTU_BYTES{{{pmtu_sel}}}[{st_pmtu.KEEP_WINDOW}]) "
+                   f"and on ({st_pmtu.SERIES_KEYS}) {fresh})",
+                   "none", 0, steps(("red", None), ("orange", 1280), ("green", 1500)), 0, 0, pmtu_help,
+                   row="SRC", column="DST"),
+            matrix(19, "MTU du chemin · âge de la mesure",
+                   f"max by (SRC, DST) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES{{{pmtu_sel}}}"
+                   f"[{st_pmtu.KEEP_WINDOW}])) and on ({st_pmtu.SERIES_KEYS}) {fresh})", "s", 0,
+                   steps(("green", None), ("orange", st_pmtu.STALE_AFTER_S), ("red", 3600)), 0, 0, pmtu_age_help,
+                   row="SRC", column="DST"),
             timeseries(14, "MTU du chemin par sens", f"min by (SRC, DST) (SYNTRAF_PMTU_BYTES{{{pmtu_sel}}})", "none",
                        0, 0, {"min": 0}),
         ]),

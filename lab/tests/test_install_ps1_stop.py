@@ -13,7 +13,7 @@ SCRIPTS = pytest.mark.parametrize("script", ["install.ps1", "uninstall.ps1"])
 @PS_ONLY
 @SCRIPTS
 def test_install_waits_for_the_probe_processes_before_replacing_python(tmp_path, script):
-    funcs = ps_functions(script, ("Test-UnderPrefix", "Stop-PrefixProcesses"))
+    funcs = ps_functions(script, ("Test-UnderPrefix", "Stop-PrefixProcesses") + (("Test-ReusedParent",) if script == "install.ps1" else ()))
     prefix = tmp_path / "Program Files" / "SYNTRAF" / "probe"
     body = f'$ErrorActionPreference = "Stop"\n$Prefix = "{prefix}"\n' + funcs + r"""
 New-Item -ItemType Directory -Force "$Prefix\python" | Out-Null
@@ -31,7 +31,7 @@ if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { throw "processus enco
 @PS_ONLY
 @SCRIPTS
 def test_stop_prefix_processes_leaves_other_programs_alone(tmp_path, script):
-    funcs = ps_functions(script, ("Test-UnderPrefix", "Stop-PrefixProcesses"))
+    funcs = ps_functions(script, ("Test-UnderPrefix", "Stop-PrefixProcesses") + (("Test-ReusedParent",) if script == "install.ps1" else ()))
     prefix = tmp_path / "probe"
     other = tmp_path / "probe-autre"
     body = f'$ErrorActionPreference = "Stop"\n$Prefix = "{prefix}"\n$other = "{other}"\n' + funcs + r"""
@@ -68,7 +68,7 @@ if ((Get-UserStartup -Known "C:\Ailleurs") -ne "C:\Ailleurs") { throw "dossier c
 def test_stop_prefix_processes_does_not_give_up_when_wmi_fails(tmp_path, script):
     # relecture finale : Get-CimInstance en échec (-ErrorAction SilentlyContinue) rendait une liste vide, et l'attente
     # était annulée en silence
-    funcs = ps_functions(script, ("Test-UnderPrefix", "Stop-PrefixProcesses"))
+    funcs = ps_functions(script, ("Test-UnderPrefix", "Stop-PrefixProcesses") + (("Test-ReusedParent",) if script == "install.ps1" else ()))
     prefix = tmp_path / "probe"
     body = f'$ErrorActionPreference = "Stop"\n$Prefix = "{prefix}"\n' + funcs + r"""
 function Get-CimInstance { throw "WMI en panne" }

@@ -492,6 +492,11 @@ const ICON = {internet: "☁️", vpn: "🔒"};  // émojis en couleur : même t
 const PATH_ICON = {internet: "☁️ ", vpn: "🔒 "};
 
 function fmt(v, f) { return v === null || v === undefined ? "–" : f(v); }
+// Âge de la mesure du MTU du chemin (un balayage peu fiable garde l'ancienne valeur : voir lib/st_pmtu.py)
+function pmtuAge(s) {
+    const min = Math.max(1, Math.round(s / 60));
+    return min < 120 ? `Measured ${min} min ago` : `Measured ${Math.round(min / 60)} h ago`;
+}
 
 function showLink(l, dir) {
     const here = d => dir && d.from === dir.from && d.to === dir.to;
@@ -506,7 +511,7 @@ function showLink(l, dir) {
                 <span><span class="text-white-50">Jitter</span> ${fmt(d.jitter_ms, v => v.toFixed(1) + " ms")}</span>
                 <span><span class="text-white-50">MOS</span> ${fmt(d.mos, v => v.toFixed(2))}</span>
                 <span><span class="text-white-50">Out of order</span> ${fmt(d.ooo_pct, v => v.toFixed(1) + " %")}</span>
-                <span><span class="text-white-50">Path MTU</span> ${fmt(d.pmtu_bytes, v => (d.pmtu_capped ? "≥ " : "") + v + " B")}</span>
+                <span${d.pmtu_stale ? ' class="text-white-50"' : ""}><span class="text-white-50">Path MTU</span> ${fmt(d.pmtu_bytes, v => (d.pmtu_capped ? "≥ " : "") + v + " B")}${d.pmtu_bytes !== null && d.pmtu_bytes !== undefined && d.pmtu_age_s !== null && d.pmtu_age_s !== undefined ? ` <span class="small ms-1${d.pmtu_stale ? " text-warning" : " text-white-50"}">${st.esc(pmtuAge(d.pmtu_age_s))}</span>` : ""}</span>
                 <span${d.owd_reliable === false ? ' class="text-white-50"' : ""}><span class="text-white-50">One-way delay</span> ${fmt(d.owd_ms, v => `${v.toFixed(1)} ms ± ${(d.owd_err_ms || 0).toFixed(1)} ms`)}${d.owd_uncertain ? ` <span class="ms-1">${st.esc("colour uncertain")}</span>` : d.owd_reliable === false && d.owd_ms !== null && d.owd_ms !== undefined && (d.grade || {}).owd === "nodata" ? ` <span class="ms-1">${st.esc("clocks not comparable")}</span>` : ""}</span>
             </div>${disabledDetail(l, d)}</div>`).join("")}`;
 }

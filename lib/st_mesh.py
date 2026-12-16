@@ -388,11 +388,37 @@ def last_failed_release():
         return None
 
 
+CONFIRM_RETRY_S = 10             # confirmation non écrite (state.json verrouillé : antivirus) : nouvel essai
+_confirm_retry_at = None         # monotonic() du prochain essai ; None = rien à retenter
+
+
 def client_confirm_release():
-    """La version démarrée a rejoint le serveur et reçu sa config : elle devient définitive (plus de retour arrière)."""
+    """La version démarrée a rejoint le serveur et reçu sa config : elle devient définitive (plus de retour arrière).
+    Une écriture refusée (Windows : state.json ouvert par un antivirus) ne fait pas tomber la session : un WARNING,
+    puis client_retry_confirmation réessaie dans la boucle de session (CONFIRM_GRACE_S laisse 600 s)."""
+    global _confirm_retry_at
     rid = os.environ.get(st_updater.ENV_RELEASE)
-    if rid and st_updater.confirm(str(DefaultValues.SYNTRAF_INSTALL_DIR), rid):
+    if not rid:
+        return
+    try:
+        confirmed = st_updater.confirm(str(DefaultValues.SYNTRAF_INSTALL_DIR), rid)
+    except Exception as exc:  # noqa: BLE001 - jamais bloquant pour la session
+        if _confirm_retry_at is None:
+            client_log.warning(f"RELEASE {rid} NOT CONFIRMED YET ({type(exc).__name__}:{exc}); RETRYING EVERY "
+                               f"{CONFIRM_RETRY_S} S")
+        _confirm_retry_at = time.monotonic() + CONFIRM_RETRY_S
+        return
+    if _confirm_retry_at is not None:
+        client_log.info(f"RELEASE {rid} CONFIRMATION WRITTEN AFTER A RETRY")
+    _confirm_retry_at = None
+    if confirmed:
         client_log.info(f"RELEASE {rid} CONFIRMED")
+
+
+def client_retry_confirmation():
+    """Boucle de session : retente la confirmation qui n'a pas pu s'écrire, au plus toutes les CONFIRM_RETRY_S."""
+    if _confirm_retry_at is not None and time.monotonic() >= _confirm_retry_at:
+        client_confirm_release()
 
 
 def client_command_update(_config, ssl_conn, received_data):
@@ -1351,6 +1377,8 @@ def client(_config, stop_thread, dict_data_to_send_to_server, threads_n_processe
             if stop_thread[0]: break
 
             client_send_heartbeat(ssl_conn)
+
+            client_retry_confirmation()
 
             client_send_thread_status(ssl_conn, threads_n_processes)
 

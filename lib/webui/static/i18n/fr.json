@@ -567,6 +567,8 @@
  "Maximum outgoing bandwidth (optional)": "Débit sortant maximal (facultatif)",
  "Mbps": "Mbps",
  "Measure the latency between probes": "Mesurer la latence entre sondes",
+ "Measured {0} h ago": "Mesurée il y a {0} h",
+ "Measured {0} min ago": "Mesurée il y a {0} min",
  "Measured {0} s ago by the probe.": "Mesuré par la sonde il y a {0} s.",
  "Measurement flows": "Flux de mesure",
  "Measurements of clients or mesh groups that are no longer declared stay until the retention removes them. They can be deleted now.": "Les mesures des clients ou mesh groups qui ne sont plus déclarés restent jusqu'à ce que la rétention les retire. Elles peuvent être supprimées maintenant.",

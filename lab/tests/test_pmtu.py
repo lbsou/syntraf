@@ -360,3 +360,246 @@ def test_a_stale_icmp_error_on_send_does_not_condemn_the_size(monkeypatch):
     monkeypatch.setattr(p, "SEND_SPACING_S", 0)
     monkeypatch.setattr(st_twamp, "too_big_applies", lambda s, n: n > 1500)  # la MTU apprise est de 1500
     assert st_twamp.measure_pmtu(dict(TARGET, bidir=False), 1)[0] == 1500
+
+
+# ------------------------------------------------ pertes de la sonde : un balayage peu fiable ne publie rien
+
+def lossy(limit, every=2, beyond="big"):
+    """Chemin de MTU `limit` où la sonde perd un essai sur `every` (suite fixée, sans hasard) ; au-delà de la MTU :
+    `beyond` (« big » : ICMP reçu ; « lost » : jeté sans rien dire)."""
+    count = [0]
+
+    def try_size(n):
+        if n > limit:
+            return beyond
+        count[0] += 1
+        return "lost" if count[0] % every == 1 else "ok"
+    return try_size
+
+
+def test_the_lost_share_threshold_is_a_named_constant():
+    assert p.MAX_LOST_SHARE == 0.20
+
+
+def test_a_clean_sweep_is_trusted_and_gives_the_same_size_as_search():
+    for limit in (576, 1400, 1500):
+        assert p.search_checked(threshold(limit)) == (limit, True)
+
+
+def test_a_sweep_that_loses_too_many_of_its_own_probes_is_not_trusted():
+    # la moitié des essais sur les tailles qui passent est perdue, et la taille suivante se tait (jetée, sans ICMP)
+    assert p.search_checked(lossy(1400, beyond="lost"))[1] is False
+    assert p.search_checked(lossy(1400, beyond="lost")) == (1400, False)
+
+
+def test_the_maximum_size_reached_is_trusted_whatever_the_losses():
+    # des réponses reçues à 1500 : une perte ne peut pas l'avoir abaissé (la règle vise les fausses baisses)
+    assert p.search_checked(lossy(1500)) == (1500, True)
+
+
+def test_an_icmp_too_big_on_the_size_above_the_result_proves_the_drop_despite_the_losses():
+    assert p.search_checked(lossy(1400, beyond="big")) == (1400, True)
+
+
+def test_an_icmp_on_another_size_does_not_prove_it():
+    # l'ICMP vient d'une taille plus grande que celle juste au-dessus du résultat : pas une preuve pour 1401
+    real = lossy(1400, beyond="lost")
+    assert p.search_checked(lambda n: "big" if n > 1450 else real(n))[1] is False
+
+
+def test_one_lost_probe_among_many_does_not_discredit_a_sweep():
+    sent = []
+
+    def try_size(n):
+        sent.append(n)
+        return "lost" if len(sent) == 2 else threshold(1400)(n)
+    assert p.search_checked(try_size) == (1400, True)
+
+
+def test_nothing_is_found_when_even_the_smallest_fails_and_that_is_not_a_distrust():
+    assert p.search_checked(lambda n: "lost") == (None, True)
+
+
+def test_seeded_losses_rarely_leave_a_false_too_big_published():
+    # le constat de production : 68 % de pertes faisaient publier 576 (le plancher) ; sans ICMP, une perte n'est pas
+    # une preuve. Avec la règle : graine fixée, aucune valeur fausse publiée sur 2000 balayages à 68 % de pertes.
+    rng = random.Random(20261216)
+    false = 0
+    for _ in range(2000):
+        size, reliable = p.search_checked(lambda n: "lost" if rng.random() < 0.68 else "ok")
+        false += reliable and size is not None and size < p.MAX_IP
+    assert false <= 20  # 1 % : mesuré 0,3 % ; sans la règle, 9 % de balayages donnent une valeur sous 1500
+    rng = random.Random(20261216)
+    unprotected = sum((p.search(lambda n: "lost" if rng.random() < 0.68 else "ok") or p.MAX_IP) < p.MAX_IP
+                      for _ in range(2000))
+    assert unprotected > 100
+
+
+class LossySocket(FakePathSocket):
+    """Chemin où la sonde perd un paquet sur deux (suite fixée) ; au-delà de la MTU, jeté sans ICMP."""
+
+    def __init__(self, mtu, every=2):
+        super().__init__(mtu, icmp=False)
+        self.every, self.count = every, 0
+
+    def send(self, pkt):
+        self.count += 1
+        if self.every and self.count % self.every == 1:
+            return len(pkt)  # jeté en route, sans ICMP
+        return super().send(pkt)
+
+
+def lossy_measure(monkeypatch, sock):
+    monkeypatch.setattr(p, "df_socket", lambda dscp: sock)
+    monkeypatch.setattr(p, "REPLY_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(p, "SEND_SPACING_S", 0)
+    st_twamp._PMTU_UNRELIABLE.clear()
+
+
+def test_measure_pmtu_publishes_nothing_for_an_untrusted_sweep(monkeypatch):
+    lossy_measure(monkeypatch, LossySocket(1400))
+    assert st_twamp.measure_pmtu(dict(TARGET, bidir=False), 1) == (None, None, False)
+
+
+def test_the_return_direction_is_distrusted_too(monkeypatch):
+    class ReturnLoss(FakePathSocket):
+        """Aller sans perte (MTU 1400) ; retour (requêtes marquées « réponse pleine taille ») : MTU 1300 jetée sans
+        ICMP, et un paquet sur deux perdu."""
+        count = 0
+
+        def send(self, pkt):
+            if p.wants_full_reply(pkt) and len(pkt) + p.HEADERS > p.MIN_IP:
+                self.count += 1
+                if self.count % 2 or len(pkt) + p.HEADERS > 1300:
+                    return len(pkt)
+            return super().send(pkt)
+    sock = ReturnLoss(1400, icmp=False)
+    lossy_measure(monkeypatch, sock)
+    out, inn, capped = st_twamp.measure_pmtu(dict(TARGET, bidir=True), 1)
+    assert out == 1400 and inn is None and capped is False
+
+
+def test_the_distrust_is_logged_once_per_episode(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="syntraf.lib.st_twamp")
+    lossy_measure(monkeypatch, None)
+    monkeypatch.setattr(p, "df_socket", lambda dscp: LossySocket(1400))
+    for _ in range(3):
+        assert st_twamp.measure_pmtu(dict(TARGET, bidir=False), 1)[0] is None
+    assert len([r for r in caplog.records if "not trusted" in r.getMessage()]) == 1
+    # le retour à la normale ferme l'épisode (une ligne), le suivant en rouvre un
+    monkeypatch.setattr(p, "df_socket", lambda dscp: LossySocket(1400, every=0))
+    assert st_twamp.measure_pmtu(dict(TARGET, bidir=False), 1)[0] == 1400
+    assert len([r for r in caplog.records if "reliable again" in r.getMessage()]) == 1
+    monkeypatch.setattr(p, "df_socket", lambda dscp: LossySocket(1400))
+    assert st_twamp.measure_pmtu(dict(TARGET, bidir=False), 1)[0] is None
+    assert len([r for r in caplog.records if "not trusted" in r.getMessage()]) == 2
+
+
+def test_confirmed_pmtu_ignores_an_untrusted_second_sweep(monkeypatch):
+    calls = sweeps(monkeypatch, [(1268, None, False), (None, None, False)])
+    # W4 : une baisse que le second balayage ne confirme pas (non fiable) n'est pas publiée
+    assert st_twamp.confirmed_pmtu(TARGET, 1, (1400, None)) == (None, None, False) and len(calls) == 2
+
+
+def test_an_untrusted_first_sweep_publishes_nothing_and_does_not_start_a_second(monkeypatch):
+    calls = sweeps(monkeypatch, [(None, None, False)])
+    assert st_twamp.confirmed_pmtu(TARGET, 1, (1500, 1500)) == (None, None, False) and len(calls) == 1
+
+
+def test_the_loop_publishes_nothing_after_an_untrusted_sweep_and_tries_again_at_the_next_probe(monkeypatch):
+    accepting_server(monkeypatch)
+    calls = sweeps(monkeypatch, [(None, None, False), (1500, None, False)])
+    queued = []
+    st_twamp.Manager._pmtu_loop(dict(TARGET, bidir=False), 1, FakeStop(after=3), {}, lambda q, pt: queued.append(pt))
+    assert [x["fields"]["BYTES"] for x in queued] == [1500] and len(calls) == 2
+
+
+def test_the_age_after_which_a_value_is_old_follows_the_probe_interval():
+    assert p.STALE_AFTER_S > p.PROBE_INTERVAL_S and p.KEEP_WINDOW == "6h"
+
+
+# ------------------------------------------------------------------------------------------ W4 : MTU, pertes massives
+
+def test_a_single_lucky_answer_at_the_floor_is_not_a_reliable_sweep():
+    # « 576 trouvé, un essai réussi, 0 perdu sur 1 » passait pour fiable : l'échantillon était trop petit
+    answered = [False]
+
+    def try_size(n):
+        if n == p.MIN_IP and not answered[0]:
+            answered[0] = True
+            return "ok"
+        return "lost"
+    assert p.search_checked(try_size) == (576, False)
+
+
+def test_a_sweep_needs_a_minimum_sample_on_the_sizes_up_to_the_result():
+    sent = []
+
+    def try_size(n):
+        sent.append(n)
+        return "ok" if n <= 1400 else "lost"
+    size, reliable = p.search_checked(try_size)
+    assert (size, reliable) == (1400, True) and sum(n <= 1400 for n in sent) >= p.MIN_SAMPLE
+
+
+def _sweep(rnd, mtu, loss, icmp=False):
+    def try_size(n):
+        if n > mtu:
+            return "big" if icmp else "lost"
+        return "lost" if rnd.random() < loss else "ok"
+    size, reliable = p.search_checked(try_size)
+    return size if reliable else None
+
+
+def _cycle(rnd, mtu, loss, published, icmp=False, stats=None):
+    """Un sondage de la boucle : confirmed_pmtu, avec les mêmes règles de fusion, sur des balayages simulés."""
+    results = iter(lambda: (_sweep(rnd, mtu, loss, icmp), None, False), 0)
+    saved = st_twamp.measure_pmtu
+    st_twamp.measure_pmtu = lambda target, port, stop=None: next(results)
+    try:
+        return st_twamp.confirmed_pmtu(TARGET, 1, (published, None))[0]
+    finally:
+        st_twamp.measure_pmtu = saved
+
+
+@pytest.mark.parametrize("loss", [0.5, 0.8, 0.9])
+def test_massive_losses_never_publish_a_false_lower_mtu_over_seeded_episodes(loss):
+    rnd = random.Random(20261217)
+    for _ in range(150):  # épisodes de 36 sondages (six heures) sur un chemin de MTU 1500
+        published = 1500
+        for _ in range(36):
+            value = _cycle(rnd, 1500, loss, published)
+            if value is not None:
+                published = value
+        assert published == 1500
+
+
+@pytest.mark.parametrize("mtu, icmp, loss, within", [(1492, True, 0.0, 1), (1492, True, 0.2, 3), (1492, False, 0.1, 5),
+                                                     (1400, False, 0.0, 1), (1400, False, 0.1, 8)])
+def test_a_real_drop_is_still_published_within_a_few_probes(mtu, icmp, loss, within):
+    rnd = random.Random(20261217)
+    for _ in range(100):
+        published, count = 1500, 0
+        while published != mtu and count < within:
+            count += 1
+            value = _cycle(rnd, mtu, loss, published, icmp)
+            if value is not None:
+                published = value
+        assert published == mtu
+
+
+def test_a_sweep_is_never_judged_unreliable_on_fewer_than_min_sample_trials():
+    """W5 : deux pertes parmi quatre essais arrêtaient l'échantillonnage (« peu fiable ») : une vraie baisse (1400, ICMP
+    filtré) attendait des sondages sous 25-30 % de pertes. Le verdict ne repose que sur MIN_SAMPLE essais au moins."""
+    sent = []
+
+    def try_size(n):
+        sent.append(n)
+        if n > 1400:
+            return "lost"
+        return "lost" if sum(s <= 1400 for s in sent) <= 2 else "ok"  # les deux premiers essais sont perdus
+    size, reliable = p.search_checked(try_size, low=1380, high=1420)
+    assert size == 1400
+    assert sum(n <= 1400 for n in sent) >= p.MIN_SAMPLE
+    assert reliable  # 2 pertes sur 8 : le taux est revérifié sur un échantillon plus grand (2 sur 10 = 20 %)

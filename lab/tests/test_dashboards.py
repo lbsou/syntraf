@@ -325,10 +325,24 @@ def test_the_out_of_order_help_says_duplicates_count_too():
     assert "dupliqu" in help_.lower() and "mesure la même chose" not in help_
 
 
-def test_the_quality_dashboard_has_the_path_mtu_matrix_by_direction():
-    p = quality_panel("MTU du chemin · 30 min")
+PMTU_TITLE = "MTU du chemin · dernière valeur (6 h)"
+
+
+def test_the_quality_dashboard_dates_the_last_path_mtu_value():
+    p = quality_panel("MTU du chemin · âge de la mesure")
     expr = p["targets"][0]["expr"]
-    assert "SYNTRAF_PMTU_BYTES" in expr and "min by (SRC, DST)" in expr and "[30m]" in expr
+    assert "time() - tlast_over_time(SYNTRAF_PMTU_BYTES" in expr and "max by (SRC, DST)" in expr and "[6h]" in expr
+    assert p["fieldConfig"]["defaults"]["unit"] == "s"
+    steps_ = {s["color"]: s["value"] for s in p["fieldConfig"]["defaults"]["thresholds"]["steps"]}
+    assert steps_["orange"] == 900 and steps_["red"] == 3600  # 10 min de sondage + 5 min de marge
+    assert "peu fiable" in p["description"] and "âge de la mesure" in quality_panel(PMTU_TITLE)["description"]
+
+
+def test_the_quality_dashboard_has_the_path_mtu_matrix_by_direction():
+    p = quality_panel(PMTU_TITLE)
+    expr = p["targets"][0]["expr"]
+    # fenêtre longue (6 h) : un balayage peu fiable garde la dernière valeur, que la matrice voisine date
+    assert "SYNTRAF_PMTU_BYTES" in expr and "min by (SRC, DST)" in expr and "[6h]" in expr
     grouping = [x for x in p["transformations"] if x["id"] == "groupingToMatrix"][0]["options"]
     assert (grouping["rowField"], grouping["columnField"]) == ("SRC", "DST")
     # la pire MTU des mesh groups de la paire ; Grafana ne lit pas le champ CAPPED : l'aide ne promet pas « ≥ »
@@ -337,7 +351,7 @@ def test_the_quality_dashboard_has_the_path_mtu_matrix_by_direction():
 
 
 def test_the_path_mtu_panels_show_the_worst_mesh_group_not_the_best():
-    for title in ("MTU du chemin · 30 min", "MTU du chemin par sens"):
+    for title in (PMTU_TITLE, "MTU du chemin par sens"):
         expr = quality_panel(title)["targets"][0]["expr"]
         assert "min by (SRC, DST) (" in expr and "max by (SRC, DST) (last_over_time(SYNTRAF_PMTU" not in expr, title
         assert "max by (SRC, DST) (SYNTRAF_PMTU" not in expr, title
@@ -393,3 +407,11 @@ def test_targets_dashboard():
             assert f"SYNTRAF_TARGET_{metric}{{" in exprs, metric
     assert "SYNTRAF_TARGET_FAILED" in exprs
     assert ("syntraf-targets.json", d) in bd.all_dashboards()
+
+
+def test_the_quality_dashboard_reads_the_path_mtu_value_and_its_age_on_the_same_series():
+    # W4 : un sens à deux séries (paire NAT devenue directe) : valeur (min) et âge (max) de la série la plus récente
+    from lib import st_pmtu
+    for title in (PMTU_TITLE, "MTU du chemin · âge de la mesure"):
+        expr = quality_panel(title)["targets"][0]["expr"]
+        assert f"and on ({st_pmtu.SERIES_KEYS})" in expr and "group_left" in expr, title

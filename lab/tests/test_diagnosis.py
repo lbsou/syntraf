@@ -95,6 +95,72 @@ def test_listeners_missing_and_a_port_held_by_another_program():
     assert r["failed"] == "listeners"
 
 
+def test_a_resolved_port_conflict_is_not_a_failure_when_all_listeners_run():
+    held = ["PORT 15774 HELD BY ANOTHER PROGRAM: PID 4242 C:\\Tools\\iperf3.exe; FREE IT OR CHANGE THE PORT RANGE"]
+    # B424 : « tournent » = iperf3 vivants depuis assez longtemps et depuis après le dernier conflit (état de la sonde)
+    r = sd.diagnose(healthy(listeners_expected=6, listeners_running=6, port_problems=held,
+                            listeners_alive_for_s=600.0, port_conflict_age_s=7200.0))
+    assert by_id(r)["ports"]["status"] == "info" and "4242" in by_id(r)["ports"]["detail"]
+    assert r["status"] == "ok" and r["failed"] is None
+
+
+def test_a_port_conflict_with_missing_listeners_or_unknown_running_stays_a_failure():
+    held = ["PORT 15774 UNAVAILABLE: bind failed"]
+    r = sd.diagnose(healthy(listeners_expected=6, listeners_running=5, port_problems=held))
+    assert by_id(r)["ports"]["status"] == "fail" and r["failed"] == "listeners"
+    r = sd.diagnose(healthy(listeners_expected=6, listeners_running=None, port_problems=held))
+    assert by_id(r)["ports"]["status"] == "fail"
+
+
+def test_a_port_conflict_stays_a_failure_unless_the_listeners_really_run_since(monkeypatch):
+    """B424 : « en marche » ne se déduit pas de la présence des entrées LISTENER (l'objet d'un iperf3 mort est recréé)."""
+    held = ["PORT 15774 HELD BY ANOTHER PROGRAM: PID 4242 C:\\Tools\\nginx.exe; THIS LISTENER CANNOT START"]
+    base = dict(listeners_expected=6, listeners_running=6, port_problems=held)
+    # sonde qui n'envoie pas l'état (0.45.4x) : prudent, comme avant B419
+    assert by_id(sd.diagnose(healthy(**base)))["ports"]["status"] == "fail"
+    # vivants depuis trop peu de temps (iperf3 relancé à l'instant)
+    assert by_id(sd.diagnose(healthy(**base, listeners_alive_for_s=2.0, port_conflict_age_s=1.0)))["ports"]["status"] == "fail"
+    # vivants, mais le dernier conflit est plus récent que leur démarrage
+    assert by_id(sd.diagnose(healthy(**base, listeners_alive_for_s=600.0, port_conflict_age_s=60.0)))["ports"]["status"] == "fail"
+
+
+def test_gather_counts_only_listeners_whose_iperf3_is_alive():
+    """B424 : un écouteur dont l'iperf3 est mort (port tenu) n'est pas en marche ; une vieille sonde garde le décompte d'avant."""
+    import datetime
+    import subprocess
+    pytest.importorskip("gevent", reason="dépendances du serveur absentes (lancer dans l'image du lab)")
+    from lib.st_obj_process_n_thread import st_obj_process_n_thread
+
+    class Obj:
+        status = "CONNECTED"
+        status_since = None
+        syntraf_version = "0.45.200"
+        thread_status = {}
+
+    dead = subprocess.Popen([sys.executable, "-c", "raise SystemExit(1)"])
+    dead.wait()
+    live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        mk = lambda name, proc, started: st_obj_process_n_thread(  # noqa: E731
+            subproc=proc, name=name, syntraf_instance_type="LISTENER", starttime=started, opposite_side="A", group="G", port=15774)
+        old = datetime.datetime.now() - datetime.timedelta(seconds=120)
+        thr_dead, thr_live = mk("L1", dead, datetime.datetime.now()), mk("L2", live, old)
+        sent = {t.name + t.syntraf_instance_type: t.asjson() for t in (thr_dead, thr_live)}
+        assert sent["L1LISTENER"]["alive"] is False and sent["L2LISTENER"]["alive"] is True
+        assert sent["L2LISTENER"]["running_s"] >= 119
+        obj = Obj()
+        obj.thread_status = sent
+        facts = sd.gather({"config": {}, "dict_of_clients": {"W1": obj}}, "W1", now=NOW)
+        assert facts["listeners_running"] == 1 and facts["listeners_alive_for_s"] is not None
+        # sonde plus ancienne : pas de champ « alive », décompte des entrées, durée inconnue
+        obj.thread_status = {k: {x: y for x, y in v.items() if x not in ("alive", "running_s")} for k, v in sent.items()}
+        facts = sd.gather({"config": {}, "dict_of_clients": {"W1": obj}}, "W1", now=NOW)
+        assert facts["listeners_running"] == 2 and facts["listeners_alive_for_s"] is None
+    finally:
+        live.kill()
+        live.wait()
+
+
 def test_peers_use_an_address_the_probe_does_not_have():
     r = sd.diagnose(healthy(peer_addresses=[{"peer": "A", "address": "203.0.113.9", "reason": "declared"}]))
     c = by_id(r)["addresses"]
@@ -206,3 +272,84 @@ def test_the_api_runs_every_check_in_order(api_env):
     assert r.status_code == 200 and r.json["failed"] == "session"
     assert c.get("/api/v1/clients/NOPE/diagnosis").status_code == 404
     assert c.get("/diagnosis.html").status_code == 200
+
+
+# ------------------------------------------------------------------------------------------ W4 : écouteurs one-off relancés
+
+HELD_15774 = ["PORT 15774 HELD BY ANOTHER PROGRAM: PID 4242 C:\\Tools\\nginx.exe; THIS LISTENER CANNOT START"]
+
+
+def test_a_relaunched_one_off_listener_elsewhere_does_not_fail_ports(monkeypatch):
+    # W4 : l'écouteur d'un pair éteint sort toutes les 300 s (--one-off --idle-timeout) et est relancé au passage suivant
+    # de la surveillance : son running_s repart de zéro, et le minimum sur tous les écouteurs faisait échouer « ports »
+    # 30 s sur 300 alors que le conflit (port 15774) est réglé depuis des heures
+    r = sd.diagnose(healthy(listeners_expected=6, listeners_running=6, port_problems=HELD_15774,
+                            listeners_alive_for_s=3.0, listeners_by_port={"15774": 4 * 3600.0, "15780": 3.0},
+                            port_conflict_age_s=5 * 3600.0))
+    assert by_id(r)["ports"]["status"] == "info" and by_id(r)["listeners"]["status"] == "ok"
+
+
+def test_the_listener_of_the_conflicting_port_must_run_since_the_conflict():
+    base = dict(listeners_expected=6, listeners_running=6, port_problems=HELD_15774, port_conflict_age_s=3600.0)
+    # écouteur du port tenu : vivant depuis 10 s seulement
+    assert by_id(sd.diagnose(healthy(**base, listeners_by_port={"15774": 10.0, "15780": 9000.0})))["ports"]["status"] == "fail"
+    # vivant depuis avant le conflit
+    assert by_id(sd.diagnose(healthy(**base, listeners_by_port={"15774": 7200.0})))["ports"]["status"] == "fail"
+    # absent de l'état
+    assert by_id(sd.diagnose(healthy(**base, listeners_by_port={"15780": 600.0})))["ports"]["status"] == "fail"
+    # tourne depuis le conflit
+    assert by_id(sd.diagnose(healthy(**base, listeners_by_port={"15774": 600.0})))["ports"]["status"] == "info"
+
+
+def _listener_state(port, **over):
+    return dict({"alive": True, "running_s": 3.0, "slot_s": 5000.0, "down_s": 0.0, "listener_port": port,
+                 "syntraf_instance_type": "LISTENER"}, **over)
+
+
+def test_gather_counts_a_listener_just_exited_after_a_long_run_but_not_one_that_never_started():
+    pytest.importorskip("gevent", reason="dépendances du serveur absentes (lancer dans l'image du lab)")
+    class Obj:
+        status, status_since, syntraf_version = "CONNECTED", None, "0.45.500"
+    obj = Obj()
+    obj.thread_status = {"A": _listener_state(15774), "B": _listener_state(15780, alive=False, running_s=0.0, down_s=4.0),
+                         "C": _listener_state(15781, alive=False, running_s=0.0, down_s=4.0, slot_s=2.0)}
+    facts = sd.gather({"config": {}, "dict_of_clients": {"W1": obj}}, "W1", now=NOW)
+    assert facts["listeners_running"] == 2   # B : sorti il y a 4 s après 5000 s de marche ; C : port jamais pris
+    assert facts["listeners_by_port"] == {"15774": 5000.0, "15780": 5000.0}
+    obj.thread_status["B"]["down_s"] = 120.0  # sorti depuis longtemps : une vraie panne
+    assert sd.gather({"config": {}, "dict_of_clients": {"W1": obj}}, "W1", now=NOW)["listeners_running"] == 1
+    # sonde plus ancienne (alive sans slot_s ni down_s) : décompte d'avant, aucune tolérance
+    old = {k: {x: y for x, y in v.items() if x not in ("slot_s", "down_s")} for k, v in obj.thread_status.items()}
+    obj.thread_status = old
+    facts = sd.gather({"config": {}, "dict_of_clients": {"W1": obj}}, "W1", now=NOW)
+    assert facts["listeners_running"] == 1 and facts["listeners_by_port"] is None and facts["listeners_alive_for_s"] == 3.0
+
+
+def test_listener_durations_use_the_monotonic_clock_and_survive_a_normal_relaunch():
+    import datetime
+    import subprocess
+    from lib import st_obj_process_n_thread as m
+    mk = lambda proc, started: m.st_obj_process_n_thread(  # noqa: E731
+        subproc=proc, name="L", syntraf_instance_type="LISTENER", starttime=started, opposite_side="A", group="G", port=15774)
+    dead = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+    dead.wait()
+    # heure locale naïve reculée (passage à l'heure d'hiver) : running_s ne devient pas négatif
+    future = datetime.datetime.now() + datetime.timedelta(hours=1)
+    live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert mk(live, future).asjson()["running_s"] >= 0
+        old = mk(dead, datetime.datetime.now() - datetime.timedelta(seconds=120))
+        assert old.getstatus() is False
+        gone = old.asjson()
+        assert gone["alive"] is False and gone["down_s"] < 5 and gone["slot_s"] >= 119
+        fresh = mk(live, datetime.datetime.now())
+        fresh.inherit_slot(old)   # avait tourné 120 s : la période continue se poursuit
+        assert fresh.asjson()["slot_s"] >= 119 and fresh.asjson()["running_s"] < 5
+        quick = mk(dead, datetime.datetime.now())
+        assert quick.getstatus() is False
+        other = mk(live, datetime.datetime.now())
+        other.inherit_slot(quick)   # sorti aussitôt (port tenu) : repart de zéro
+        assert other.asjson()["slot_s"] < 5
+    finally:
+        live.kill()
+        live.wait()

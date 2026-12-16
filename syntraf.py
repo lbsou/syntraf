@@ -320,7 +320,8 @@ def run():
             st_lifecycle.flush_async(lambda pts: _write_points(pts, conn_db, "LIFECYCLE"))
             from lib.st_baseline import PUBLISHER as BASELINE, HEALTH, persist_alerts
             persist_alerts()  # alertes gardées sur disque, reprises au démarrage (sans effet aux tours suivants)
-            BASELINE.maybe(config, conn_db, config_path=cli_parameters.config_file)
+            BASELINE.maybe(config, conn_db, config_path=cli_parameters.config_file,
+                           live=lambda: (_dict_by_node_generated_config, dict_of_clients))
             # Santé de SYNTRAF lui-même (sondes, bases, fils) : alertes dans l'interface et repères dans Grafana
             HEALTH.maybe({"config": config, "dict_of_clients": dict_of_clients, "conn_db": conn_db,
                           "_dict_by_node_generated_config": _dict_by_node_generated_config,

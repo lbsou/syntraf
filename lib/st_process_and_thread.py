@@ -405,14 +405,15 @@ def _manage_listener(config, listener_key, listener_value, threads_n_processes, 
 
             # starting the new iperf3 server
             start_iperf3_server(config, listener_key, listener_value, threads_n_processes,
-                                dict_data_to_send_to_server)
+                                dict_data_to_send_to_server, previous=thr_temp)
         else:
             ensure_read_log(config, listener_key, listener_value, "LISTENER", threads_n_processes, thr_temp,
                             dict_data_to_send_to_server)
 
 
 # Launch the iperf3_client and add the subproc to threads_n_processes dict of st_obj_process_n_thread
-def start_iperf3_server(config, listener_key, listener_value, threads_n_processes, dict_data_to_send_to_server):
+def start_iperf3_server(config, listener_key, listener_value, threads_n_processes, dict_data_to_send_to_server,
+                        previous=None):
     from lib.st_iperf import iperf3_server
     try:
         iperf3_server_obj_process_n_thread = st_obj_process_n_thread(subproc=None, name=listener_key,
@@ -420,6 +421,8 @@ def start_iperf3_server(config, listener_key, listener_value, threads_n_processe
                                                     starttime=datetime.now(),
                                                     opposite_side=listener_value['UID_CLIENT'],
                                                     group=listener_value['MESH_GROUP'], port=listener_value['PORT'])
+        if previous is not None:  # relance après une sortie : la période continue de l'écouteur se poursuit
+            iperf3_server_obj_process_n_thread.inherit_slot(previous)
         threads_n_processes.append(iperf3_server_obj_process_n_thread)
         iperf3_server(config, listener_key, listener_value, threads_n_processes)
         if _removed(threads_n_processes, iperf3_server_obj_process_n_thread):

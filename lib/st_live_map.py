@@ -11,8 +11,10 @@ Relecture d'un incident : les mêmes requêtes à un instant passé (paramètre 
 sondes (syntraf_client_connected, collecté sur /metrics) et les alertes ouvertes à ce moment (SYNTRAF_BASELINE_ALERT) ;
 la frise (timeline) donne le pire état de chaque pas pour trouver l'incident.
 """
+from lib import st_pmtu
 
 WINDOW = "1m"
+PMTU_WINDOW = st_pmtu.KEEP_WINDOW
 QUERIES = {
     "loss": f"avg by (CLIENT, SERVER, MESH_GROUP) (avg_over_time(SYNTRAF_RX_PCT_LOSS[{WINDOW}]))",
     "jitter": f"avg by (CLIENT, SERVER, MESH_GROUP) (avg_over_time(SYNTRAF_RX_JITTER[{WINDOW}]))",
@@ -20,14 +22,24 @@ QUERIES = {
     "rtt": f"avg by (CLIENT, SERVER) (avg_over_time(SYNTRAF_LATENCY_RTT_MS[{WINDOW}]))",
     # iperf3v >= 3.22.1-v4 seulement : sans valeur (binaire plus ancien), le sens reste « no data », jamais 0 %
     "ooo": f"avg by (CLIENT, SERVER, MESH_GROUP) (avg_over_time(SYNTRAF_RX_PCT_OUT_OF_ORDER[{WINDOW}]))",
-    # MTU du chemin (lib/st_pmtu.py) : un sondage toutes les 10 min ; étiquettes du sens SRC → DST remises en
-    # CLIENT → SERVER comme les autres mesures de la carte
-    "pmtu": 'label_replace(label_replace(max by (SRC, DST, MESH_GROUP) (last_over_time(SYNTRAF_PMTU_BYTES[30m])), '
+    # MTU du chemin (lib/st_pmtu.py) : un sondage toutes les 10 min, mais un balayage jugé peu fiable ne publie rien
+    # (la dernière valeur reste) : la fenêtre est longue (st_pmtu.KEEP_WINDOW) et l'âge de la mesure est lu à part ;
+    # étiquettes du sens SRC → DST remises en CLIENT → SERVER comme les autres mesures de la carte
+    # un sens peut avoir deux séries (paire NAT devenue directe) : la valeur est celle de la plus récente, comme l'âge
+    "pmtu": f'label_replace(label_replace(max by (SRC, DST, MESH_GROUP) (last_over_time(SYNTRAF_PMTU_BYTES[{PMTU_WINDOW}]) '
+            f'and on ({st_pmtu.SERIES_KEYS}) {st_pmtu.freshest_series(PMTU_WINDOW)}), '
             '"CLIENT", "$1", "SRC", "(.*)"), "SERVER", "$1", "DST", "(.*)")',
-    # CAPPED est un champ (une série par sens) : borne basse si toutes les séries du sens le sont
-    "pmtu_capped": 'label_replace(label_replace(min by (SRC, DST, MESH_GROUP) '
-                   '(last_over_time(SYNTRAF_PMTU_CAPPED[30m])) == 1, '
+    # CAPPED est un champ (une série par sens) : le drapeau est celui de la série la plus récente du sens, celle d'où vient
+    # la valeur affichée (une ancienne série CAPPED = 0, gardée 6 h, ne doit pas faire passer une borne basse pour exacte)
+    "pmtu_capped": f'label_replace(label_replace(min by (SRC, DST, MESH_GROUP) '
+                   f'(last_over_time(SYNTRAF_PMTU_CAPPED[{PMTU_WINDOW}]) '
+                   f'and on ({st_pmtu.SERIES_KEYS}) {st_pmtu.freshest_series(PMTU_WINDOW)}) == 1, '
                    '"CLIENT", "$1", "SRC", "(.*)"), "SERVER", "$1", "DST", "(.*)")',
+    # âge (secondes) du dernier point du sens : celui de la plus récente des séries du sens, dont vient la valeur
+    # (VictoriaMetrics : tlast_over_time)
+    "pmtu_age": f'label_replace(label_replace(min by (SRC, DST, MESH_GROUP) '
+                f'(time() - tlast_over_time(SYNTRAF_PMTU_BYTES[{PMTU_WINDOW}])), '
+                '"CLIENT", "$1", "SRC", "(.*)"), "SERVER", "$1", "DST", "(.*)")',
 }
 # (seuils croissants vert → jaune → orange → rouge) ; MOS : plus haut est meilleur
 GRADES = {
@@ -270,6 +282,7 @@ def build(flows, clients, metrics, mesh_group=None, alerts=None, paths=None, dis
             # MTU du chemin : mesurée par l'écho, masquée quand l'écho du sens est coupé
             e = {} if off and "echo" in off["tests"] and "echo" not in off["pending"] else metrics
             pmtu = e.get("pmtu", {}).get((a, b, g))
+            pmtu_age = e.get("pmtu_age", {}).get((a, b, g))
             d = {"from": a, "to": b, "disabled": off,
                  "loss_pct": m.get("loss", {}).get((a, b, g)),
                  "jitter_ms": m.get("jitter", {}).get((a, b, g)),
@@ -277,6 +290,9 @@ def build(flows, clients, metrics, mesh_group=None, alerts=None, paths=None, dis
                  "ooo_pct": m.get("ooo", {}).get((a, b, g)),
                  "pmtu_bytes": int(pmtu) if pmtu is not None else None,
                  "pmtu_capped": pmtu is not None and (a, b, g) in e.get("pmtu_capped", {}),
+                 # âge de la mesure : au-delà de st_pmtu.STALE_AFTER_S, la valeur gardée n'est plus récente
+                 "pmtu_age_s": int(pmtu_age) if pmtu is not None and pmtu_age is not None else None,
+                 "pmtu_stale": pmtu is not None and pmtu_age is not None and pmtu_age > st_pmtu.STALE_AFTER_S,
                  # latence de ce sens (écho, horloge SYNTRAF) : avec sa marge (voir owd_grade)
                  "owd_ms": e.get("owd", {}).get((a, b)), "owd_err_ms": e.get("owd_err", {}).get((a, b)),
                  "owd_reliable": e.get("owd_reliable", {}).get((a, b))}

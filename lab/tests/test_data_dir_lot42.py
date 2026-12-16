@@ -1155,7 +1155,8 @@ $ok = $true; try { Assert-PreservedDirectory $prefix } catch { $ok = $false }
         assert got["dir_ok"] == "True", name
     install, uninstall = template("install.ps1"), template("uninstall.ps1")
     assert ps_functions("install.ps1", ("Assert-PreservedDirectory",)) == ps_functions("uninstall.ps1", ("Assert-PreservedDirectory",))
-    assert 0 < install.index("Assert-PreservedDirectory $Prefix\n") < install.index("Stop-ScheduledTask")
+    # W3 : l'arrêt (Stop-ScheduledTask…) est dans Stop-BeforeReplacement, appelée après la vérification
+    assert 0 < install.index("Assert-PreservedDirectory $Prefix\n") < install.index("Stop-BeforeReplacement -TaskNames")
     assert uninstall.index("Assert-PreservedDirectory $Prefix") < uninstall.index("Stop-ScheduledTask")
 
 

@@ -53,6 +53,7 @@ ENV_CHILD = "SYNTRAF_SUPERVISED"
 ENV_RELEASE = "SYNTRAF_RELEASE_ID"
 ENV_BASE = "SYNTRAF_BASE_DIR"
 ENV_STOP = "SYNTRAF_STOP_FILE"   # fichier dont l'apparition demande l'arrêt propre de l'enfant (sans console)
+INSTALLING = ".installing"       # marque d'une release à wheelhouse dont le venv n'est pas fini (retirée à la fin)
 ORPHAN_MIN_AGE_S = 3600          # un reste d'installation ou de téléchargement plus jeune peut être en cours
 CACHE_DIRS = {"dist"}            # sous releases/ : cache d'archives du serveur (st_release.builtin), pas une release
 STATE_TRIES = 5                  # lecture / remplacement de state.json : accès concurrent passager (Windows)
@@ -372,6 +373,7 @@ def stage(base, archive, expected_sha256, release_id, python, force=False):
     """Vérifie et installe une release ; elle devient la version courante, « en attente » de confirmation.
     Renvoie son dossier. La version en place n'est pas modifiée. Une release déjà présente sous le même id est
     reconstruite (jamais réutilisée), sauf si son dossier porte un interpréteur en usage (_refuse_if_in_use)."""
+    _restore_aside(base)
     state = read_state(base)
     if not force and any(f["id"] == release_id for f in state["failed"]):
         raise UpdateError(f"release {release_id} already failed on this client; force it to try again")
@@ -424,6 +426,8 @@ def _install_release(base, archive, release_id, python, target):
     l'installation, dont les paquets sont comparés à ses exigences (_check_installation_packages)."""
     tmp = target + ".tmp"
     shutil.rmtree(tmp, ignore_errors=True)
+    if os.path.lexists(tmp):         # reste d'un essai précédent, verrouillé : ne pas extraire par-dessus
+        tmp = _unique_tmp(target, "new")
     try:
         st_release.safe_extract(archive, tmp)
         manifest = st_release.read_manifest(tmp)
@@ -437,19 +441,48 @@ def _install_release(base, archive, release_id, python, target):
     # Windows : un dossier fraîchement extrait (ou un ancien dossier cible) peut rester ouvert quelques secondes par un
     # autre processus (antivirus qui analyse les fichiers neufs, indexeur) : suppression et renommage refusés
     # (WinError 5). Réessais pendant DIR_RETRY_BUDGET_S au plus avant d'abandonner (W34650, production).
-    def remove_target():
-        shutil.rmtree(target, ignore_errors=True)
-        if os.path.exists(target):
-            raise PermissionError(5, "still present", target)
-    try:
-        _retry_dir(remove_target)
-    except PermissionError:      # un fichier toujours ouvert : ne pas écraser à moitié
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise UpdateError(f"the previous installation of {release_id} cannot be removed")
+    # Une release déjà présente n'est jamais supprimée avant que la nouvelle ait pris sa place : elle est d'abord mise
+    # de côté d'un bloc (un renommage refusé ne change rien ; un rmtree laisserait un dossier à moitié vide), puis
+    # remise en place si la suite échoue. Le reste a un nom en « .tmp » : _clean le retire, un superviseur ancien
+    # l'ignore.
+    old = None
+    if os.path.lexists(target):
+        old = _unique_tmp(target, "old")
+        try:
+            _retry_dir(lambda: os.replace(target, old))
+        except OSError as exc:       # un fichier ouvert : rien n'a changé, la release en place est intacte
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise UpdateError(f"the previous installation of {release_id} cannot be set aside (a file stays open: "
+                              f"antivirus?): {exc}")
+        try:    # datée de maintenant : un ancien superviseur (qui retire les « .tmp » de plus d'une heure) la laisse
+            os.utime(old)
+        except OSError:
+            pass
+
+    def put_back():
+        """La suite a échoué : l'ancienne release reprend sa place (la cible est absente ou retirée avant)."""
+        if old is None:
+            return
+        try:
+            _retry_dir(lambda: os.replace(old, target))
+        except OSError as exc:
+            log.error(f"release {release_id}: the previous installation could not be put back from {old}: {exc}")
+
+    if manifest.get("has_wheelhouse") and old is not None:
+        # Marque « installation en cours » : si le processus est tué avant la fin du venv, _restore_aside sait que la
+        # copie en place est incomplète et remet l'ancienne (sans marque, une copie sans venv passerait pour complète).
+        try:
+            with open(os.path.join(tmp, INSTALLING), "w", encoding="utf-8") as f:
+                f.write("installing\n")
+        except OSError as exc:
+            shutil.rmtree(tmp, ignore_errors=True)
+            put_back()
+            raise UpdateError(f"the release {release_id} cannot be prepared: {exc}")
     try:
         _retry_dir(lambda: os.replace(tmp, target))
-    except PermissionError as exc:
+    except OSError as exc:
         shutil.rmtree(tmp, ignore_errors=True)
+        put_back()
         raise UpdateError(f"the release {release_id} cannot be moved into place (a file stays open: antivirus?): "
                           f"{exc}")
     if manifest.get("has_wheelhouse"):
@@ -459,9 +492,82 @@ def _install_release(base, archive, release_id, python, target):
             _run([release_python(target), "-m", "pip", "install", "--no-index", "--find-links",
                   os.path.join(target, st_release.WHEELHOUSE), "-r",
                   os.path.join(target, st_release.CLIENT_REQUIREMENTS)])
+            if old is not None:
+                os.remove(os.path.join(target, INSTALLING))
         except Exception as exc:
-            shutil.rmtree(target, ignore_errors=True)
+            _discard_failed_copy(target, release_id)
+            put_back()
             raise UpdateError(f"installing the release's Python packages failed: {exc}")
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)   # un reste verrouillé sera retiré par _clean
+
+
+def _discard_failed_copy(target, release_id):
+    """Copie dont le venv ou pip a échoué : écartée d'un bloc (réessais DIR_RETRY_BUDGET_S, comme la mise de côté d'une
+    release), puis supprimée ; un reste verrouillé porte un nom en « .tmp », _clean le retire. Si même le renommage est
+    refusé, la copie est vidée de son syntraf.py : elle n'est plus une release, et _restore_aside la remplacera."""
+    gone = _unique_tmp(target, "del")
+    try:
+        _retry_dir(lambda: os.replace(target, gone))
+    except OSError as exc:
+        log.error(f"release {release_id}: the failed copy cannot be set aside: {exc}")
+        try:
+            os.remove(os.path.join(target, "syntraf.py"))
+        except OSError:
+            pass
+        shutil.rmtree(target, ignore_errors=True)
+        return
+    shutil.rmtree(gone, ignore_errors=True)
+
+
+_ASIDE = re.compile(r"^(?P<id>.+)\.old-(?P<ns>\d+)\.tmp$")
+
+
+def _is_release(path):
+    return os.path.isfile(os.path.join(path, "syntraf.py"))
+
+
+def _complete(path):
+    """Release utilisable : syntraf.py présent et installation terminée (pas de marque INSTALLING)."""
+    return _is_release(path) and not os.path.lexists(os.path.join(path, INSTALLING))
+
+
+def _restore_aside(base):
+    """Une release mise de côté par _install_release (« <id>.old-….tmp ») puis abandonnée par un arrêt brutal (la
+    fenêtre est longue : venv et pip) reprend sa place si <id> n'est plus une release complète (absente, sans
+    syntraf.py, ou marquée INSTALLING). Appelée avant tout choix
+    (choose), toute installation (stage) et tout nettoyage (_clean) : le superviseur garde le code de l'installation,
+    l'enfant celui de la release, les deux la font. Un échec est journalisé, jamais levé ; le dossier reste alors en
+    place et _clean ne le supprime pas."""
+    directory = _releases(base)
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    newest = {}
+    for d in names:
+        m = _ASIDE.match(d)
+        if m and _complete(os.path.join(directory, d)):  # B424 : une copie marquée INSTALLING n'est jamais remise
+            if m["id"] not in newest or int(m["ns"]) > int(_ASIDE.match(newest[m["id"]])["ns"]):
+                newest[m["id"]] = d
+    for release_id, d in newest.items():
+        target, aside = os.path.join(directory, release_id), os.path.join(directory, d)
+        try:
+            if os.path.lexists(target):
+                if _complete(target):
+                    continue
+                # copie incomplète (arrêt pendant venv ou pip) ou coquille sans syntraf.py : écartée, l'ancienne revient
+                _retry_dir(lambda: os.replace(target, _unique_tmp(target, "del")))
+            _retry_dir(lambda: os.replace(aside, target))
+            log.warning(f"release {release_id}: put back from {d} (an installation was interrupted)")
+        except OSError as exc:
+            log.error(f"release {release_id}: cannot be put back from {d}: {exc}")
+
+
+def _unique_tmp(target, tag):
+    """Nom de dossier jetable à côté de TARGET : se termine par « .tmp » (_clean le retire ; un superviseur ancien ne le
+    prend pas pour une release)."""
+    return f"{target}.{tag}-{time.time_ns()}.tmp"
 
 
 _REQUIREMENT = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[[^\]]*\])?\s*(?:===?\s*([^\s;,]+))?")
@@ -838,30 +944,56 @@ def _check_installation_packages(directory, base):
 def _clean(base, state):
     """Garde les KEEP_RELEASES releases les plus récentes, et toujours la courante et la précédente ; retire les
     restes d'opérations interrompues (le cache releases/dist du serveur reste)."""
+    _restore_aside(base)
     directory = _releases(base)
     now = time.time()
-    entries = []
+    entries, folders = [], []
     for d in os.listdir(directory):
         path = os.path.join(directory, d)
         if d in CACHE_DIRS:
             continue
+        m = _ASIDE.match(d)
+        if m and os.path.isdir(path) and _is_release(path) and not _complete(os.path.join(directory, m["id"])):
+            continue    # release mise de côté dont la cible manque encore (remise en place impossible) : à garder
         if os.path.isdir(path) and not d.endswith(".tmp"):
-            entries.append(d)
+            folders.append(d)
+            if os.path.isfile(os.path.join(path, "syntraf.py")):
+                entries.append(d)    # sans syntraf.py : reste d'une suppression interrompue, pas une release
         elif d.endswith(".tmp") or (d.startswith("download-") and d.endswith(".tar.gz")):
             # Restes d'une installation, d'un téléchargement ou d'une écriture d'état interrompus (arrêt brutal) ;
-            # un reste récent peut appartenir à une opération en cours
+            # un reste récent peut appartenir à une opération en cours. Un dossier retiré par _remove_release
+            # (« .del-….tmp ») n'appartient plus à personne : repris tout de suite.
             try:
-                if now - os.path.getmtime(path) < ORPHAN_MIN_AGE_S:
+                if ".del-" in d and os.path.isdir(path):
+                    shutil.rmtree(path, ignore_errors=True)
+                elif now - os.path.getmtime(path) < ORPHAN_MIN_AGE_S:
                     continue
-                shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+                else:
+                    shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
             except OSError:
                 pass
     entries.sort(key=lambda d: os.path.getmtime(os.path.join(directory, d)), reverse=True)
-    keep = set(entries[:KEEP_RELEASES]) | {state["current"], state["previous"]}
-    _protect_pythons(base, entries, keep)
-    for d in entries:
+    pending = (state.get("pending") or {}).get("id")
+    # La release en cours d'exécution (désignée par le superviseur) n'est jamais retirée : on y lit encore (bundle iperf3)
+    protected = {state["current"], state["previous"], pending, os.environ.get(ENV_RELEASE)} - {None, ""}
+    keep = set(entries[:KEEP_RELEASES]) | protected
+    _protect_pythons(base, folders, keep)
+    for d in folders:
         if d not in keep:
-            shutil.rmtree(os.path.join(directory, d), ignore_errors=True)
+            _remove_release(os.path.join(directory, d))
+
+
+def _remove_release(path):
+    """Retire un dossier de release : d'abord renommé d'un bloc en « .del-….tmp » (Windows : refusé en entier si un
+    fichier y est ouvert, la release reste alors intacte et sera retentée au nettoyage suivant), puis supprimé. Ce qu'un
+    verrou empêche encore de supprimer porte un nom en « .tmp » : jamais compté comme release, retiré plus tard."""
+    gone = _unique_tmp(path, "del")
+    try:
+        os.replace(path, gone)
+    except OSError as exc:
+        log.warning(f"release folder {path} cannot be removed now (a file stays open?): {exc}")
+        return
+    shutil.rmtree(gone, ignore_errors=True)
 
 
 def _protect_pythons(base, entries, keep):
@@ -892,6 +1024,7 @@ def _protect_pythons(base, entries, keep):
 def choose(base, now=None):
     """Version à démarrer. Une version en attente a MAX_ATTEMPTS démarrages pour confirmer, sinon retour arrière."""
     now = time.time() if now is None else now
+    _restore_aside(base)
     state = read_state(base)
     pending = state["pending"]
     if pending and pending["id"] == state["current"]:
@@ -1475,25 +1608,88 @@ def _restore_backups(base):
 
 
 LAUNCHER_MARKER = "rem SYNTRAF B407: relance du superviseur sauf arret voulu (0, 2, 78)"
+LAUNCHER_RESET_MARKER = "rem SYNTRAF B414: remise de l'attente a 10 s (boucle ajoutee a un lanceur B407)"
 
 
-def launcher_tail(prefix, command_line):
+# PowerShell (une seule ligne, sans guillemets doubles) : heure de démarrage, en secondes d'epoch moins 1700000000, du
+# cmd.exe qui exécute le lanceur = le deuxième cmd.exe parmi les ancêtres (le premier est le « cmd /c » de la boucle for /f).
+# CreationDate est une heure locale : à l'heure répétée d'un changement d'heure, une heure ambiguë se lit comme normale
+# (jusqu'à une heure trop tard, ToUniversalTime n'y change rien) ; l'heure semée est alors écartée (la comparaison
+# « geq » du lanceur échoue), c'est-à-dire le comportement d'avant : jamais une heure fausse prise pour bonne.
+CMD_START_PS = ("powershell -NoProfile -NonInteractive -Command \"$p=$PID; $n=0; for($i=0;$i -lt 8;$i++){ "
+                "$r=Get-CimInstance Win32_Process -Filter ('ProcessId='+$p); if(-not $r){break}; "
+                "if($i -gt 0 -and $r.Name -eq 'cmd.exe'){ $n++; if($n -eq 2){ "
+                "[DateTimeOffset]::new($r.CreationDate).ToUnixTimeSeconds() - 1700000000; break } }; "
+                "$p=$r.ParentProcessId }\"")
+
+
+def launcher_tail(prefix, command_line, retrofit=False, started=None):
     """Boucle de syntraf-service.cmd après la ligne qui lance SYNTRAF (B407) : même texte qu'install.ps1. Relance le
     superviseur qui meurt, sauf arrêt voulu (DELIBERATE_EXITS) ; avant, arrête les orphelins du préfixe (python, iperf3) ;
-    attente de 10 s doublée jusqu'à 300 s."""
+    attente de 10 s doublée jusqu'à 300 s, remise à 10 s si le superviseur a tourné au moins SYNTRAF_STABLE_S (600 s)
+    avant de mourir. RETROFIT : version ajoutée en fin de fichier à un lanceur B407 (0.45.453 à 0.45.461) qui tourne : le
+    « goto check » de son ancienne boucle cherche l'étiquette vers l'avant d'abord et tombe sur celle-ci (même nom) ; la
+    nouvelle boucle se rebouclera sur :check2 (seule du fichier), l'ancienne ne servant plus.
+    STARTED (epoch, RETROFIT seulement) : heure de démarrage du superviseur qui tourne ; l'ancienne boucle n'ayant jamais
+    défini SYNTRAF_START, la première mort après l'ajout comptait SYNTRAF_RAN=0 et attendait encore (jusqu'à 300 s) un
+    superviseur pourtant stable : SYNTRAF_START reçoit cette heure, une seule fois (SYNTRAF_SEEDED). Sans heure connue :
+    comportement d'avant."""
     q = prefix.replace("'", "''")
-    lines = [":check", "set code=%ERRORLEVEL%", LAUNCHER_MARKER]
+    lines = [":check"] + ([":check2"] if retrofit else [])
+    lines += ["set code=%ERRORLEVEL%", LAUNCHER_MARKER] + ([LAUNCHER_RESET_MARKER] if retrofit else [])
     lines += [f"if %code%=={c} exit /b {c}" for c in DELIBERATE_EXITS]
     lines += ["if not defined SYNTRAF_WAIT set SYNTRAF_WAIT=10",
+              "if not defined SYNTRAF_STABLE_S set SYNTRAF_STABLE_S=600",
               'powershell -NoProfile -NonInteractive -Command "Get-Process python, iperf3* -ErrorAction SilentlyContinue'
               f" | Where-Object {{ $_.Path -like '{q}\\*' }} | Stop-Process -Force -ErrorAction SilentlyContinue\"",
+              "set SYNTRAF_NOW=",
+              "for /f %%t in ('powershell -NoProfile -NonInteractive -Command "
+              '"[DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 1700000000"\') do set SYNTRAF_NOW=%%t',
+              "set SYNTRAF_RAN=0"]
+    if retrofit and started is not None:
+        # l'heure semée ne vaut que si le superviseur est postérieur au cmd.exe qui exécute ce lanceur : après un
+        # redémarrage de Windows, un nouveau cmd.exe (SYNTRAF_SEEDED non défini) ne doit pas reprendre l'heure d'avant
+        seed = int(started) - 1700000000
+        lines += ["if not defined SYNTRAF_SEEDED if not defined SYNTRAF_START for /f \"usebackq\" %%t in (`" + CMD_START_PS + "`) "
+                  "do set SYNTRAF_CMDSTART=%%t",
+                  f"if not defined SYNTRAF_SEEDED if not defined SYNTRAF_START if defined SYNTRAF_CMDSTART "
+                  f"if {seed} geq %SYNTRAF_CMDSTART% set SYNTRAF_START={seed}",
+                  "set SYNTRAF_CMDSTART=",
+                  "set SYNTRAF_SEEDED=1"]
+    lines += [
+              "if defined SYNTRAF_NOW if defined SYNTRAF_START set /a SYNTRAF_RAN=SYNTRAF_NOW-SYNTRAF_START",
+              "if %SYNTRAF_RAN% geq %SYNTRAF_STABLE_S% set SYNTRAF_WAIT=10",
               "set /a SYNTRAF_PINGS=SYNTRAF_WAIT+1",
               'ping -n %SYNTRAF_PINGS% 127.0.0.1 >nul || powershell -NoProfile -NonInteractive -Command '
               '"Start-Sleep %SYNTRAF_WAIT%"',
+              "set SYNTRAF_START=",
+              "if defined SYNTRAF_NOW set /a SYNTRAF_START=SYNTRAF_NOW+SYNTRAF_WAIT",
               "set /a SYNTRAF_WAIT=SYNTRAF_WAIT*2",
               "if %SYNTRAF_WAIT% gtr 300 set SYNTRAF_WAIT=300",
-              command_line, "goto check"]
+              command_line, "goto check2" if retrofit else "goto check"]
     return "\r\n".join(lines) + "\r\n"
+
+
+def _supervisor_started():
+    """Heure de démarrage (epoch) du superviseur que le lanceur a démarré : ce processus, ou son parent si c'est un autre
+    python (l'enfant du superviseur fait aussi la mise à niveau). None si inconnue : le lanceur garde alors son
+    comportement d'avant (SYNTRAF_RAN=0 à la première mort).
+    Seul un superviseur lancé par la boucle B407 (relance) peut être celui dont la mort ira à la nouvelle boucle ; celui
+    de la première ligne du lanceur meurt dans l'ancienne boucle, qui relance un autre superviseur dont l'heure est
+    inconnue. L'ancienne boucle définit SYNTRAF_WAIT avant de relancer, la première ligne non : sans SYNTRAF_WAIT dans
+    l'environnement, l'heure est inconnue (comportement d'avant)."""
+    if not os.environ.get("SYNTRAF_WAIT"):
+        return None
+    try:
+        import psutil
+        me = psutil.Process()
+        born = me.create_time()
+        parent = me.parent()
+        if parent is not None and parent.name().lower().startswith("python") and parent.create_time() < born:
+            born = parent.create_time()
+        return born if 0 < born <= time.time() else None
+    except Exception:  # noqa: BLE001 - heure inconnue : comportement d'avant, jamais une raison de ne pas mettre à niveau
+        return None
 
 
 def upgrade_service_launcher(base, windows=None):
@@ -1501,6 +1697,8 @@ def upgrade_service_launcher(base, windows=None):
     install.ps1 écrit (une mise à jour à distance ne le touchait pas : un superviseur tué y laissait la sonde arrêtée
     jusqu'au redémarrage de Windows). Ajout en fin de fichier seulement : cmd.exe, qui exécute ce fichier en ce moment
     et le lit au fil de l'eau, reprend après la ligne qui lance SYNTRAF et trouve la boucle quand le superviseur sort.
+    Un lanceur B407 (boucle sans SYNTRAF_STABLE_S : 0.45.453 à 0.45.461) reçoit de même, une seule fois (marqueur), la
+    boucle qui remet l'attente à 10 s (B414) : un lanceur neuf, qui l'a déjà, n'est pas modifié.
     Ne touche qu'un lanceur reconnu (dernière ligne : la commande qui lance syntraf.py). True si modifié."""
     windows = os.name == "nt" if windows is None else windows
     if not windows or not base:
@@ -1513,12 +1711,24 @@ def upgrade_service_launcher(base, windows=None):
     except (OSError, UnicodeDecodeError):
         return False
     lines = [line for line in text.splitlines() if line.strip()]
-    if LAUNCHER_MARKER in text or not lines or not lines[-1].startswith('"') or "syntraf.py" not in lines[-1].lower():
+    retrofit = LAUNCHER_MARKER in text   # B407 : la boucle existe, sans la remise de l'attente
+    if retrofit and len(lines) >= 2 and lines[-1].strip().lower() == "goto check":
+        lines = lines[:-1]               # la dernière ligne est alors celle de la boucle ; la commande est la précédente
+    elif retrofit:
         return False
-    tail = ("" if text.endswith("\n") else "\r\n") + launcher_tail(prefix, lines[-1])
+    if (LAUNCHER_RESET_MARKER in text or "SYNTRAF_STABLE_S" in text or not lines or not lines[-1].startswith('"')
+            or "syntraf.py" not in lines[-1].lower()):
+        return False
+    tail = ("" if text.endswith("\n") else "\r\n") + launcher_tail(prefix, lines[-1], retrofit,
+                                                                       _supervisor_started() if retrofit else None)
+    try:
+        data = tail.encode("ascii")
+    except UnicodeEncodeError:   # préfixe accentué, lanceur d'avant W1b où « é » est devenu « ? » : illisible, on n'y touche pas
+        log.warning(f"{path}: not ASCII-only, restart loop not added (reinstall the probe)")
+        return False
     with open(path, "ab") as f:
-        f.write(tail.encode("ascii"))
-    log.info(f"{path}: restart loop added (a killed supervisor is now restarted)")
+        f.write(data)
+    log.info(f"{path}: {'wait reset' if retrofit else 'restart'} loop added (a killed supervisor is now restarted)")
     return True
 
 

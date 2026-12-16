@@ -28,6 +28,8 @@ import threading
 import time
 import unicodedata
 
+from lib import st_pmtu
+
 log = logging.getLogger("syntraf." + __name__)
 
 LEARN_S = 24 * 3600
@@ -51,11 +53,13 @@ METRICS = {
     # un point par test planifié : la norme est celle des tests précédents, la valeur jugée le dernier test
     "tcp": Spec("tcp", "TCP bitrate", " Mbit/s", "SYNTRAF_TCP_BITRATE_MBPS", "down", 0.0, 0.3,
                 "MESH_GROUP,CLIENT,SERVER,DIRECTION,TEST", "2h"),
-    # MTU du chemin (lib/st_pmtu.py) : un sondage toutes les 10 min, d'où la fenêtre de 30 min (un sondage manqué ne
-    # ferme rien) ; une borne basse (champ CAPPED) n'est jamais jugée, mais reste dans l'historique (le retour d'une
+    # MTU du chemin (lib/st_pmtu.py) : un sondage toutes les 10 min ; un balayage faussé par les pertes n'est pas
+    # publié (B423) et la dernière valeur reste jugée, comme sur la carte, pendant st_pmtu.KEEP_WINDOW (6 h) : une
+    # alerte ouverte ne se ferme pas faute de mesure pendant un épisode de pertes (décision du 2026-12-16) ; une borne basse (champ CAPPED) n'est jamais jugée, mais reste dans l'historique (le retour d'une
     # paire NAT est plafonné tant qu'il vaut l'aller : sa baisse doit pouvoir alerter) ; le sens est SRC → DST ;
     # marge de 4 octets : 1500 → 1492 (PPPoE) alerte
-    "mtu": Spec("mtu", "Path MTU", " B", "SYNTRAF_PMTU_BYTES", "down", 4.0, 0.0, "MESH_GROUP,SRC,DST", "30m"),
+    "mtu": Spec("mtu", "Path MTU", " B", "SYNTRAF_PMTU_BYTES", "down", 4.0, 0.0, "MESH_GROUP,SRC,DST",
+                st_pmtu.KEEP_WINDOW),
     # Latence aller simple (lib/st_twamp.py, horloge SYNTRAF) : jugée contre le passé du même sens, un biais constant
     # d'horloge s'annule (pas besoin de OWD_RELIABLE) ; mêmes marges que le RTT. Aller : SERVER → CLIENT.
     "owd_fwd": Spec("owd_fwd", "One-way delay", " ms", "SYNTRAF_LATENCY_OWD_FWD_MS", "up", 10.0, 0.25,
@@ -538,7 +542,37 @@ BOOK = AlertBook()
 OPEN_LISTENERS = []  # fn(info, now) appelée à l'ouverture d'une alerte de flux (ex. : trace du chemin, lib/st_paths.py)
 
 
-def evaluate(vm, now=None, det=None, book=BOOK, k=None, specs=None, write=None, settings=None, maintenance=None):
+def mtu_live_filter(config, generated, clients, now, grace_s=RECENT_S):
+    """Prédicat (groupe, SRC, DST) → bool pour les alertes de MTU : la dernière valeur gardée six heures (st_pmtu.KEEP_WINDOW)
+    ne sert que tant que ce sens est mesuré et que ses deux sondes sont là. Un sens que la config ne mesure plus, ou une
+    sonde déconnectée depuis plus de grace_s (la fenêtre des autres métriques : 5 min), ferme l'alerte comme les autres
+    métriques, qui n'ont plus de mesure. La maintenance garde son comportement (alerte en attente, evaluate)."""
+    # le MTU se mesure par sens, comme st_twamp.targets : l'aller de chaque connecteur dont l'echo n'est pas coupé et qui a
+    # une adresse ; le retour seulement par une paire NAT (BIDIR). iperf3 ne mesure pas le MTU : ses flux ne comptent pas
+    directions = set()
+    for node in (generated or {}).values():
+        for e in ((node or {}).get("CONNECTORS") or {}).values():
+            address = str(e.get("DESTINATION_ADDRESS") or "")
+            if e.get("ECHO") is False or not address or address == "0.0.0.0":
+                continue
+            directions.add((e.get("MESH_GROUP"), e.get("UID_CLIENT"), e.get("UID_SERVER")))
+            if e.get("BIDIR"):
+                directions.add((e.get("MESH_GROUP"), e.get("UID_SERVER"), e.get("UID_CLIENT")))
+    down = set()
+    for uid, obj in (clients or {}).items():
+        if getattr(obj, "status", None) == "CONNECTED":
+            continue
+        since = getattr(obj, "status_since", None)
+        if not hasattr(since, "timestamp") or now - since.timestamp() >= grace_s:
+            down.add(uid)
+
+    def live(group, src, dst):
+        return (group, src, dst) in directions and src not in down and dst not in down
+    return live
+
+
+def evaluate(vm, now=None, det=None, book=BOOK, k=None, specs=None, write=None, settings=None, maintenance=None,
+             mtu_live=None):
     now = now if now is not None else time.time()
     det = det or RobustDetector()
     if settings is not None:  # délais réglés ; sinon ceux du carnet
@@ -573,8 +607,11 @@ def evaluate(vm, now=None, det=None, book=BOOK, k=None, specs=None, write=None, 
     for spec in evaluated:
         hist, cur = history(vm, spec, now), current(vm, spec)
         for key, value in cur.items():
-            alive.add(key)
             info_keys = flow_keys(spec.name, dict(zip(spec.keys.split(","), key)))
+            if spec.name == "mtu" and mtu_live is not None and not mtu_live(
+                    info_keys.get("MESH_GROUP"), info_keys.get("CLIENT"), info_keys.get("SERVER")):
+                continue  # paire retirée ou sonde absente : plus de mesure, l'alerte se ferme (forget)
+            alive.add(key)
             if maintenance is not None and maintenance.covers_flow(info_keys.get("MESH_GROUP"), info_keys.get("CLIENT"),
                                                                    info_keys.get("SERVER")):
                 paused += 1  # fenêtre de maintenance : pas d'alerte (l'état reste, sans nouveau jugement)
@@ -596,7 +633,7 @@ def evaluate(vm, now=None, det=None, book=BOOK, k=None, specs=None, write=None, 
                                       "SCORE": round(verdict.score, 3),
                                       "ALERT": 1 if key in book.open_keys() else 0}})
     if any(spec.name == "mtu" for spec in evaluated):
-        for key, verdict, info in fragmentation(vm):
+        for key, verdict, info in fragmentation(vm, mtu_live):
             alive.add(key)
             if maintenance is not None and maintenance.covers_flow(info.get("MESH_GROUP"), info.get("CLIENT"),
                                                                    info.get("SERVER")):
@@ -632,7 +669,7 @@ def group_packet_sizes(vm):
     return out
 
 
-def fragmentation(vm):
+def fragmentation(vm, live=None):
     """Règle absolue (pas de baseline) : la MTU d'un sens (dernière valeur des 30 dernières minutes, borne basse
     exclue) est plus petite que les paquets IP des flux de son mesh group (PACKET_SIZE + 28) : ils sont fragmentés.
     [(clé, verdict, info)] pour chaque sens mesuré d'un groupe dont la taille de paquet est connue et ≤ 1500."""
@@ -647,6 +684,8 @@ def fragmentation(vm):
     for key, value in cur.items():
         info = dict(zip(spec.keys.split(","), key))
         size = sizes.get(info.get("MESH_GROUP"))
+        if live is not None and not live(info.get("MESH_GROUP"), info.get("SRC"), info.get("DST")):
+            continue
         if size is None or size + FRAGMENTATION_HEADERS > FRAGMENTATION_MAX:
             continue
         threshold = size + FRAGMENTATION_HEADERS
@@ -956,10 +995,13 @@ class Publisher:
         self.period_s, self.last, self.lock, self.running = period_s, None, threading.Lock(), False
 
     config_path = None
+    live = None
 
-    def maybe(self, config, conn_db, now=None, config_path=None):
+    def maybe(self, config, conn_db, now=None, config_path=None, live=None):
+        """live : fonction sans argument rendant (configuration générée, sondes) pour les alertes de MTU (mtu_live_filter)."""
         now = now if now is not None else time.time()
         self.config_path = config_path or self.config_path
+        self.live = live
         g = config.get("GLOBAL", {})
         if str(g.get("BASELINE", True)).lower() in ("false", "0", "no", "off"):
             return False
@@ -978,9 +1020,17 @@ class Publisher:
             from lib.st_vm_admin import VmAdmin
             from lib.st_flow_catalog import _write
             from lib import st_maintenance
+            mtu_live = None
+            if getattr(self, "live", None) is not None:
+                try:
+                    generated, clients = self.live()
+                    mtu_live = mtu_live_filter(config, generated, clients, time.time())
+                except Exception as exc:  # noqa: BLE001 - sans cette information, la valeur gardée sert comme avant
+                    log.debug(f"BASELINE: MTU PAIRS NOT READ: {exc}")
             evaluate(VmAdmin(dbs[0]), settings=Settings.from_config(config),
                      write=lambda pts: _write(pts, conn_db, "BASELINE"),
-                     maintenance=st_maintenance.Maintenance(st_maintenance.load(self.config_path), time.time()))
+                     maintenance=st_maintenance.Maintenance(st_maintenance.load(self.config_path), time.time()),
+                     mtu_live=mtu_live)
         except Exception as exc:  # noqa: BLE001 - jamais bloquant
             log.warning(f"BASELINE NOT EVALUATED: {type(exc).__name__}:{exc}")
         finally:

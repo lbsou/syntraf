@@ -330,10 +330,15 @@ def test_a_capped_value_never_alerts():
     assert book.open() == []
 
 
-def test_the_path_mtu_is_judged_on_the_last_value_of_30_minutes():
+def test_the_path_mtu_is_judged_on_the_last_value_kept_by_the_map():
+    """Un balayage faussé par les pertes n'est pas publié (B423) : l'alerte juge la dernière valeur gardée, comme la
+    carte (6 h), au lieu de se fermer après 30 min sans mesure puis de se rouvrir (décision du 2026-12-16)."""
+    from lib import st_pmtu
     vm = PmtuVm(1420)
     run(vm, bl.AlertBook(), n=1)
-    assert any("last_over_time(SYNTRAF_PMTU_BYTES" in q and "[30m]" in q for q in vm.queries)
+    assert st_pmtu.KEEP_WINDOW == "6h"
+    assert any("last_over_time(SYNTRAF_PMTU_BYTES" in q and f"[{st_pmtu.KEEP_WINDOW}]" in q for q in vm.queries)
+    assert not any("[30m]" in q for q in vm.queries if "PMTU" in q)
 
 
 def test_fragmentation_opens_while_the_mtu_is_below_the_packets():
@@ -415,7 +420,7 @@ def test_a_drop_of_a_reverse_direction_that_was_capped_opens_the_alert():
 def test_the_judged_value_still_excludes_the_lower_bounds():
     vm = CappedHistoryVm(1000, capped=True)
     run(vm, bl.AlertBook())
-    assert any("SYNTRAF_PMTU_CAPPED" in q for q in vm.queries if "[30m]" in q)  # la valeur actuelle les écarte
+    assert any("SYNTRAF_PMTU_CAPPED" in q for q in vm.queries if "[6h]" in q)  # la valeur actuelle les écarte
     assert not any("CAPPED" in q for q in vm.queries if "max_over_time" in q)  # l'historique les garde
 
 
@@ -472,3 +477,114 @@ def test_one_way_alerts_ignore_the_points_whose_margin_exceeds_the_alert_margin(
     bl.history(vm, bl.METRICS["rtt"], 1_800_000_000)
     bl.current(vm, bl.METRICS["rtt"])
     assert not any("OWD_ERR" in q for q in vm.queries)   # le RTT ne change pas
+
+
+def test_a_path_mtu_alert_closes_when_its_pair_is_removed_or_a_probe_is_gone_not_six_hours_later():
+    """W4 : la valeur gardée 6 h ne sert que tant que la paire existe et que ses sondes sont là ; sinon l'alerte se
+    ferme comme celles des autres métriques (qui n'ont plus de mesure au bout de 5 min)."""
+    book = bl.AlertBook()
+    vm = PmtuVm(1420)
+    run(vm, book, mtu_live=lambda group, src, dst: True)
+    assert len(book.open()) == 1
+    run(vm, book, n=1, mtu_live=lambda group, src, dst: (group, src, dst) != ("G", "A", "B"))
+    assert book.open() == []
+    # la valeur gardée sert toujours quand la paire existe (épisode de pertes) : l'alerte reste ouverte
+    book = bl.AlertBook()
+    run(vm, book, n=5, mtu_live=lambda group, src, dst: True)
+    assert len(book.open()) == 1
+
+
+def test_the_fragmentation_alert_follows_the_same_pairs():
+    book = bl.AlertBook()
+    run(PmtuVm(1000, packet_size=1400), book, mtu_live=lambda group, src, dst: False)
+    assert book.open() == []
+
+
+def test_the_pairs_and_probes_that_keep_a_path_mtu_alive():
+    import datetime
+
+    class Probe:
+        def __init__(self, status, since):
+            self.status, self.status_since = status, since
+    conn = lambda c, s: {"UID_CLIENT": c, "UID_SERVER": s, "MESH_GROUP": "G", "DESTINATION_ADDRESS": "10.0.0.9"}  # noqa: E731
+    generated = {"A": {"CONNECTORS": {"1": conn("A", "B")}}, "B": {"CONNECTORS": {"1": conn("B", "A"), "2": conn("B", "C")}},
+                 "C": {"CONNECTORS": {"1": conn("C", "B")}}}
+    at = lambda s: datetime.datetime.fromtimestamp(NOW - s)  # noqa: E731
+    clients = {"A": Probe("CONNECTED", at(9999)), "B": Probe("CONNECTED", at(9999)),
+               "C": Probe("DISCONNECTED", at(60)), "D": Probe("DISCONNECTED", at(3600))}
+    live = bl.mtu_live_filter({}, generated, clients, NOW)
+    assert live("G", "A", "B") and live("G", "B", "A")
+    assert live("G", "B", "C")                                  # sonde déconnectée depuis 1 min : encore la marge des autres métriques
+    clients["C"] = Probe("DISCONNECTED", at(3600))
+    live = bl.mtu_live_filter({}, generated, clients, NOW)
+    assert not live("G", "B", "C") and not live("G", "C", "B")  # déconnectée depuis plus de 5 min
+    assert not live("G", "A", "D") and not live("H", "A", "B")  # paire non déclarée, autre groupe
+
+
+def test_the_mtu_alert_is_alive_per_measured_direction():
+    """Audit 5 : le MTU se mesure par sens (connecteur d'echo actif ; le retour, seulement par une paire NAT BIDIR). Un sens
+    qui n'est plus mesuré (echo coupé, retour d'un connecteur NAT non BIDIR) ferme son alerte, même si l'autre sens l'est."""
+    from lib import st_disabled_flows  # noqa: F401
+    config, generated = _echo_cfg()
+    generated["A"]["CONNECTORS"]["c1"]["ECHO"] = False      # A → B n'est plus mesuré, B → A l'est encore
+    live = bl.mtu_live_filter(config, generated, {"A": _Up(), "B": _Up()}, NOW)
+    assert live("G", "B", "A") and not live("G", "A", "B")
+    nat = {"A": {"CONNECTORS": {"c1": dict(generated["B"]["CONNECTORS"]["c2"], UID_CLIENT="A", UID_SERVER="B", BIDIR=False)}}}
+    live = bl.mtu_live_filter(config, nat, {"A": _Up(), "B": _Up()}, NOW)
+    assert live("G", "A", "B") and not live("G", "B", "A")  # connecteur NAT sans BIDIR : pas de retour mesuré
+    nat["A"]["CONNECTORS"]["c1"]["BIDIR"] = True
+    live = bl.mtu_live_filter(config, nat, {"A": _Up(), "B": _Up()}, NOW)
+    assert live("G", "A", "B") and live("G", "B", "A")
+    nat["A"]["CONNECTORS"]["c1"]["DESTINATION_ADDRESS"] = "0.0.0.0"  # sans adresse, st_twamp.targets ne l'interroge pas
+    live = bl.mtu_live_filter(config, nat, {"A": _Up(), "B": _Up()}, NOW)
+    assert not live("G", "A", "B")
+
+
+def _echo_cfg(nat_udp_out_cut=False):
+    from lib import st_disabled_flows
+    a = {"UID": "A", "IP_ADDRESS": "10.0.0.1"}
+    b = {"UID": "B", "IP_ADDRESS": "10.0.0.2"}
+    g = {"UID": "G", "DISABLED_FLOWS": [{"SRC": "A", "DST": "B", "TESTS": ["iperf3-udp"]},
+                                         {"SRC": "B", "DST": "A", "TESTS": ["iperf3-udp"]}]}
+    conn = lambda c, s: {"UID_CLIENT": c, "UID_SERVER": s, "MESH_GROUP": "G", "IPERF3": False, "ECHO": True,  # noqa: E731
+                         "BIDIR": False, "DESTINATION_ADDRESS": "10.0.0.9", "DSCP": 0, "INTERVAL": 1}
+    generated = {"A": {"LISTENERS": {}, "CONNECTORS": {"c1": conn("A", "B")}},
+                 "B": {"LISTENERS": {}, "CONNECTORS": {"c2": conn("B", "A")}}}
+    return {"MESH_GROUP": [g], "SERVER_CLIENT": [a, b]}, generated
+
+
+class _Up:
+    status = "CONNECTED"
+
+
+def test_a_pair_with_only_echo_connectors_stays_alive_for_the_mtu_alerts():
+    """W5 : iperf3-udp coupé dans les deux sens, echo actif : la sonde mesure toujours la MTU (st_twamp.targets) ; la paire
+    n'est pas « retirée »."""
+    config, generated = _echo_cfg()
+    live = bl.mtu_live_filter(config, generated, {"A": _Up(), "B": _Up()}, NOW)
+    assert live("G", "A", "B") and live("G", "B", "A")
+    assert not live("G", "A", "Z") and not live("H", "A", "B")           # B433 : paire non déclarée, autre groupe
+
+
+def test_a_pair_whose_echo_is_cut_in_both_directions_is_not_alive():
+    config, generated = _echo_cfg()
+    for node in generated.values():
+        for e in node["CONNECTORS"].values():
+            e["ECHO"] = False
+    live = bl.mtu_live_filter(config, generated, {"A": _Up(), "B": _Up()}, NOW)
+    assert not live("G", "A", "B")
+
+
+def test_a_nat_pair_with_udp_out_cut_stays_alive_for_the_mtu_alerts():
+    """Paire NAT, udp_out coupé : plan_pair ne laisse qu'un connecteur d'echo seul (IPERF3 = false, sans BIDIR) de la
+    sonde NAT ; elle interroge toujours son pair."""
+    from lib import st_disabled_flows
+    config, generated = _echo_cfg()
+    config["SERVER_CLIENT"][0]["BEHIND_NAT"] = True
+    config["MESH_GROUP"][0]["DISABLED_FLOWS"] = [{"SRC": "A", "DST": "B", "TESTS": ["iperf3-udp"]}]
+    plan = st_disabled_flows.plan_pair(config["MESH_GROUP"][0], *config["SERVER_CLIENT"], capable={"A", "B"})
+    assert plan["connectors"][("A", "B")] == {"IPERF3": False, "ECHO": True, "BIDIR": False}
+    assert not any(plan["listeners"].values())
+    generated = {"A": {"LISTENERS": {}, "CONNECTORS": {"c1": dict(generated["A"]["CONNECTORS"]["c1"])}}}
+    live = bl.mtu_live_filter(config, generated, {"A": _Up(), "B": _Up()}, NOW)
+    assert live("G", "A", "B") and not live("G", "B", "A")  # audit 5 : sans BIDIR, le retour n'est pas mesuré

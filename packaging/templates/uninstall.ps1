@@ -35,11 +35,11 @@ if (-not $Purge) { Assert-PreservedDirectory $Prefix }
 # lu chaque seconde : l'icône se retire, sans icône fantôme), arrêtées si elles traînent ; même avec -NoService (elles
 # tiennent pythonw.exe du préfixe, que l'installation remplace)
 # Chemin sous $Prefix : comparaison littérale (un -like prendrait les crochets d'un préfixe pour un motif)
-function Test-UnderPrefix([string]$Path) {
+function Test-UnderPrefix([string]$Path, [string]$Dir = $Prefix) {
     if (-not $Path) { return $false }
     try {
         # « / » ou chemin relatif : les deux côtés normalisés (relatif = dossier courant de PowerShell)
-        $root = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)).TrimEnd('\') + '\'
+        $root = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)).TrimEnd('\') + '\'
         $full = [IO.Path]::GetFullPath($Path)
     } catch { return $false }
     return $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
@@ -125,6 +125,14 @@ function Stop-PrefixProcesses([int]$TimeoutMs = 30000, [string]$Hint = "Les arr�
     }
 }
 
+# Lanceur (tâche planifiée) ou raccourci qui appartient à CE préfixe, ou à une installation disparue : seul celui-là est
+# retiré. Une installation plus récente dans un autre dossier a repris le même nom de tâche et de raccourci (B416) :
+# `uninstall.ps1 -Prefix <ancien dossier>` ne doit pas la défaire.
+function Test-OwnedLauncher([string]$Path) {
+    $path = "$Path".Trim().Trim('"')
+    if (-not $path) { return $true }
+    return (Test-UnderPrefix $path) -or -not (Test-Path -LiteralPath $path)
+}
 Stop-TrayIcons
 # icône de la zone de notification : raccourci de l'utilisateur (mode utilisateur) ou de tous les utilisateurs
 foreach ($folder in (Get-UserStartup), [Environment]::GetFolderPath("CommonStartup")) {
@@ -133,7 +141,13 @@ foreach ($folder in (Get-UserStartup), [Environment]::GetFolderPath("CommonStart
 if (-not $userMode) {
     foreach ($task in "SYNTRAF $role", "SYNTRAF grafana", "SYNTRAF victoriametrics") {
         if ($role -ne "server" -and $task -ne "SYNTRAF $role") { continue }
-        if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
+        $existing = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+        if ($existing) {
+            $execute = @($existing.Actions | ForEach-Object { $_.Execute }) | Select-Object -First 1
+            if (-not (Test-OwnedLauncher $execute)) {
+                Write-Host "La tâche « $task » lance une autre installation ($execute) : laissée en place."
+                continue
+            }
             Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName $task -Confirm:$false
         }
@@ -141,7 +155,15 @@ if (-not $userMode) {
 } else {
     # mode utilisateur : le raccourci du dossier Démarrage d'abord (plus de relance à l'ouverture de session)
     $lnk = Join-Path (Get-UserStartup) "SYNTRAF probe.lnk"
-    if (Test-Path -LiteralPath $lnk) { Remove-Item -LiteralPath $lnk -Force }
+    if (Test-Path -LiteralPath $lnk) {
+        $target = ""
+        try {
+            $arguments = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).Arguments
+            if ($arguments -match '^\s*"([^"]+)"') { $target = $Matches[1] }
+        } catch { }
+        if (Test-OwnedLauncher $target) { Remove-Item -LiteralPath $lnk -Force }
+        else { Write-Host "Le raccourci « $lnk » lance une autre installation ($target) : laissé en place." }
+    }
 }
 Stop-PrefixProcesses -Hint "Les arrêter, puis relancer uninstall.ps1 (le service est déjà retiré)."
 # S016 : sous le superviseur, SYNTRAF range ses données persistantes dans <préfixe>\app (crypto\ : clés X509 épinglées,

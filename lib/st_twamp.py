@@ -330,6 +330,28 @@ class _Stopped(Exception):
     """Arrêt demandé pendant un sondage de MTU."""
 
 
+# Sens dont le dernier balayage a été jugé peu fiable (pertes de la sonde) : le journal le dit une fois par épisode
+_PMTU_UNRELIABLE = set()
+
+
+def _pmtu_checked(target, direction, outcome):
+    """Résultat d'un balayage (taille, fiable) → taille publiable ou None (non fiable : la dernière valeur publiée reste,
+    nouvel essai au sondage suivant). Une ligne INFO à l'entrée de l'épisode, une autre à sa fin."""
+    from lib import st_pmtu
+    size, reliable = outcome
+    key = (target.get("me"), target.get("peer"), target.get("mesh_group"), direction)
+    if reliable:
+        if key in _PMTU_UNRELIABLE:
+            _PMTU_UNRELIABLE.discard(key)
+            log.info(f"PATH MTU {direction} {target['peer']}: measure reliable again")
+        return size
+    if key not in _PMTU_UNRELIABLE:
+        _PMTU_UNRELIABLE.add(key)
+        log.info(f"PATH MTU {direction} {target['peer']}: sweep not trusted (over {st_pmtu.MAX_LOST_SHARE:.0%} of the probe's own "
+                 f"packets lost, no ICMP too-big): previous value kept, retry at the next probe")
+    return None
+
+
 def measure_pmtu(target, port, stop=None):
     """MTU du chemin vers ce pair : (aller, retour, retour plafonné). Aller : requêtes non marquées (réponse petite).
     Retour, paires NAT seulement : d'abord une petite requête marquée (le réflecteur sait-il répondre pleine taille ?),
@@ -397,7 +419,7 @@ def measure_pmtu(target, port, stop=None):
         return "lost" if outcome == "old" else outcome
 
     try:
-        out = st_pmtu.search(lambda n: spaced(n))
+        out = _pmtu_checked(target, "forward", st_pmtu.search_checked(lambda n: spaced(n)))
         inn, capped = None, False
         if target.get("bidir") and out is not None:
             capable = None
@@ -407,7 +429,7 @@ def measure_pmtu(target, port, stop=None):
                     capable = outcome == "ok"
                     break
             if capable:
-                inn = st_pmtu.search(lambda n: spaced(n, full=True), high=out)
+                inn = _pmtu_checked(target, "return", st_pmtu.search_checked(lambda n: spaced(n, full=True), high=out))
                 capped = inn is not None and inn >= out
         return out, inn, capped
     except _Stopped:
@@ -439,17 +461,22 @@ def _larger(a, b):
 
 def confirmed_pmtu(target, port, previous, stop=None):
     """Un sondage, et un second tout de suite si un sens est plus bas que ce qui était publié (previous = (aller,
-    retour) publiés) : une rafale de pertes fait sous-estimer la MTU. Le plus grand des deux résultats l'emporte."""
+    retour) publiés) : une rafale de pertes fait sous-estimer la MTU. Une baisse n'est publiée que confirmée par un
+    second balayage FIABLE (None = non fiable, ou rien de mesuré : la valeur publiée reste) ; le plus grand des deux
+    résultats l'emporte. Un sens qui ne baisse pas garde son résultat tel quel."""
     out, inn, capped = measure_pmtu(target, port, stop)
 
     def lower(new, old):
         return new is not None and old is not None and new < old
     if (lower(out, previous[0]) or lower(inn, previous[1])) and not (stop is not None and stop.is_set()):
+        out_down, inn_down = lower(out, previous[0]), lower(inn, previous[1])
         out2, inn2, capped2 = measure_pmtu(target, port, stop)
-        out = _larger(out, out2)
+        out = _larger(out, out2) if not out_down or out2 is not None else None
+        if inn_down and inn2 is None:
+            inn, capped = None, False  # baisse non confirmée : rien de publié pour ce sens
         # le retour garde l'indicateur du balayage qui l'a donné : une borne basse reste une borne basse, même si
         # l'aller retenu vient de l'autre balayage (audit n° 2)
-        if inn2 is not None and (inn is None or inn2 > inn or (inn2 == inn and not capped2)):
+        elif inn2 is not None and (inn is None or inn2 > inn or (inn2 == inn and not capped2)):
             inn, capped = inn2, capped2
     return out, inn, capped
 

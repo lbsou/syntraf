@@ -64,6 +64,36 @@ def ps(script: str, **kw) -> str:
     return r.stdout
 
 
+def wait_responsive(timeout_s: float, probe_timeout: float = 30, interval_s: float = 5, *,
+                    sleep=time.sleep, clock=time.monotonic) -> None:
+    """Attend qu'une commande PowerShell aboutisse dans la VM (au démarrage de Windows, SSH répond bien avant que
+    PowerShell soit utilisable : plusieurs minutes de lenteur). WinVMError au bout de timeout_s, avec la dernière erreur."""
+    deadline = clock() + timeout_s
+    last = None
+    while True:
+        try:
+            if ps("'ok'", timeout=probe_timeout).strip() == "ok":
+                return
+            last = "réponse inattendue"
+        except WinVMError as exc:
+            last = str(exc)
+        if clock() + interval_s > deadline:
+            raise WinVMError(f"VM : PowerShell ne répond pas après {timeout_s:.0f} s ({last})")
+        sleep(interval_s)
+
+
+def retry(action, attempts: int = 4, delay_s: float = 15, *, sleep=time.sleep):
+    """ACTION() réessayée sur WinVMError (VM encore lente) ; la dernière erreur est remontée telle quelle, donc une VM
+    réellement injoignable échoue après attempts essais, jamais silencieusement."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return action()
+        except WinVMError:
+            if attempt == attempts:
+                raise
+            sleep(delay_s)
+
+
 def _scp(src: str, dst: str, timeout: float, key: Path) -> None:
     argv = ["scp", "-i", str(key), *SSH_OPTS, "-q", src, dst]
     try:

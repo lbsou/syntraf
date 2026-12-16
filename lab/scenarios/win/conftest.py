@@ -5,6 +5,7 @@ import pytest
 from lablib import docker, labapi, topology, winvm
 
 MAX_SKEW_S = 60
+WARMUP_S = 300   # attente maximale d'une VM qui répond à SSH mais pas encore à PowerShell
 
 
 @pytest.fixture(scope="session")
@@ -14,8 +15,11 @@ def win_ready():
         pytest.skip(f"VM Windows éteinte ou injoignable ({topology.WIN_VM_IP}:22)")
     if docker.published_control_address() != topology.LAN_HOST_IP:
         pytest.skip("canal de contrôle non publié sur le LAN : lancer « labctl up --lan »")
-    winvm.sync_clock()   # la VM dérive : synchronisée à chaque session de scénarios
-    skew = winvm.clock_skew_s()
+    # Une VM qui vient de démarrer (ou sort d'un redémarrage du scénario précédent) répond lentement à PowerShell :
+    # attente bornée, puis réessais bornés ; une VM réellement injoignable échoue (WinVMError), elle n'est pas sautée.
+    winvm.wait_responsive(WARMUP_S)
+    winvm.retry(winvm.sync_clock)   # la VM dérive : synchronisée à chaque session de scénarios
+    skew = winvm.retry(winvm.clock_skew_s)
     if abs(skew) >= MAX_SKEW_S:
         pytest.skip(f"horloge de la VM décalée de {skew:+.0f} s (w32tm /resync /force dans la VM)")
     return True

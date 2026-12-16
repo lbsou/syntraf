@@ -48,6 +48,72 @@ def test_ps_turns_a_timeout_into_winvm_error(monkeypatch):
         winvm.ps("Start-Sleep 999", timeout=1)
 
 
+class Clock:
+    """Horloge et sommeil simulés : sleep fait avancer le temps."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+
+def test_wait_responsive_waits_until_powershell_answers(monkeypatch):
+    c, answers = Clock(), [winvm.WinVMError("délai de 30 s dépassé"), winvm.WinVMError("délai"), "ok\n"]
+
+    def ps(script, **kw):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(winvm, "ps", ps)
+    winvm.wait_responsive(600, interval_s=5, sleep=c.sleep, clock=c.clock)
+    assert answers == [] and c.now == 10
+
+
+def test_wait_responsive_gives_up_at_the_limit_with_the_last_error(monkeypatch):
+    c = Clock()
+
+    def ps(script, **kw):
+        raise winvm.WinVMError("délai de 30 s dépassé")
+    monkeypatch.setattr(winvm, "ps", ps)
+    with pytest.raises(winvm.WinVMError, match="ne répond pas.*délai de 30 s"):
+        winvm.wait_responsive(60, interval_s=5, sleep=c.sleep, clock=c.clock)
+    assert 55 <= c.now <= 60
+
+
+def test_retry_retries_a_slow_vm_but_raises_when_it_never_answers():
+    waits, calls = [], []
+
+    def slow_then_ok():
+        calls.append(1)
+        if len(calls) < 3:
+            raise winvm.WinVMError("lent")
+        return 7
+    assert winvm.retry(slow_then_ok, attempts=4, delay_s=2, sleep=waits.append) == 7 and waits == [2, 2]
+
+    def never():
+        raise winvm.WinVMError("injoignable")
+    waits.clear()
+    with pytest.raises(winvm.WinVMError, match="injoignable"):
+        winvm.retry(never, attempts=3, delay_s=2, sleep=waits.append)
+    assert waits == [2, 2]
+
+
+def test_retry_does_not_hide_other_errors():
+    with pytest.raises(ValueError):
+        winvm.retry(lambda: (_ for _ in ()).throw(ValueError("x")), attempts=3, delay_s=0, sleep=lambda s: None)
+
+
+def test_wait_responsive_probes_through_ssh(monkeypatch):
+    calls = fake_run(monkeypatch, stdout="ok\r\n")
+    winvm.wait_responsive(10, sleep=lambda s: None)
+    assert len(calls) == 1 and "-EncodedCommand" in calls[0]
+
+
 def test_reachable_false_on_refused_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))

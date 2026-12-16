@@ -479,7 +479,7 @@ def test_install_closes_the_icons_cleanly_and_only_launches_one_in_a_desktop_ses
     calls = [m.start() for m in re.finditer(r"^Stop-TrayIcons\r?$", s, re.M)]
     assert len(calls) == 1
     # avant l'arrêt des processus du préfixe (Stop-PrefixProcesses, B405)
-    assert calls[0] < re.search(r"^\s*Stop-PrefixProcesses\b", s, re.M).start()
+    assert calls[0] < s.index("Stop-BeforeReplacement -TaskNames")   # W3 : l'appel qui arrête, Stop-PrefixProcesses compris
     assert '-like "$Prefix' not in s
     assert 'WriteAllText($stop, "$PID $([guid]::NewGuid())")' in s
     for script in ("install.ps1", "uninstall.ps1"):

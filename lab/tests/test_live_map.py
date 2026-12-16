@@ -399,7 +399,8 @@ def test_the_path_mtu_is_read_by_direction():
 def test_capped_is_a_field_so_a_change_of_state_leaves_no_stale_series():
     # une série par sens : le « plafonné » se lit dans son propre champ, jamais dans une étiquette du point
     assert 'CAPPED="' not in lm.QUERIES["pmtu"] + lm.QUERIES["pmtu_capped"]
-    assert "SYNTRAF_PMTU_BYTES" not in lm.QUERIES["pmtu_capped"]
+    # BYTES n'y sert qu'à désigner la série la plus récente (freshest_series), jamais à porter ou filtrer le drapeau
+    assert "SYNTRAF_PMTU_BYTES{" not in lm.QUERIES["pmtu_capped"]
     assert lm.QUERIES["pmtu_capped"].count("== 1") == 1
 
 
@@ -478,3 +479,61 @@ def test_the_one_way_delay_is_hidden_when_the_echo_is_disabled():
 
 def test_the_timeline_has_the_worst_one_way_delay():
     assert "OWD_FWD_MS" in lm.TIMELINE["owd"] and "OWD_REV_MS" in lm.TIMELINE["owd"]
+
+
+# ---------------------------------------- âge de la mesure du MTU (un balayage peu fiable garde l'ancienne valeur)
+
+def test_the_path_mtu_age_is_read_from_the_last_point_with_a_long_window():
+    q = lm.QUERIES
+    assert "tlast_over_time(SYNTRAF_PMTU_BYTES[6h])" in q["pmtu_age"] and "time() -" in q["pmtu_age"]
+    assert "[6h]" in q["pmtu"] and "[6h]" in q["pmtu_capped"] and "[30m]" not in q["pmtu"] + q["pmtu_capped"]
+
+
+def test_a_recent_path_mtu_is_not_marked_old_but_an_old_one_is():
+    from lib import st_pmtu
+    recent = dict(PMTU, pmtu_age={("A", "B", "G"): 120.0, ("B", "A", "G"): float(st_pmtu.STALE_AFTER_S)})
+    dirs = {(d["from"], d["to"]): d for d in ab_link(recent)["directions"]}
+    assert dirs[("A", "B")]["pmtu_age_s"] == 120 and dirs[("A", "B")]["pmtu_stale"] is False
+    assert dirs[("B", "A")]["pmtu_stale"] is False  # pile à la limite : encore récente
+    old = dict(PMTU, pmtu_age={("A", "B", "G"): st_pmtu.STALE_AFTER_S + 1.0, ("B", "A", "G"): 4 * 3600.0})
+    dirs = {(d["from"], d["to"]): d for d in ab_link(old)["directions"]}
+    assert dirs[("A", "B")]["pmtu_stale"] is True and dirs[("B", "A")]["pmtu_age_s"] == 14400
+    assert dirs[("B", "A")]["pmtu_stale"] is True and dirs[("B", "A")]["pmtu_bytes"] == 1400  # la valeur reste visible
+
+
+def test_without_an_age_the_path_mtu_is_shown_unmarked():
+    d = {(d["from"], d["to"]): d for d in ab_link(PMTU)["directions"]}[("A", "B")]
+    assert d["pmtu_age_s"] is None and d["pmtu_stale"] is False
+
+
+def test_an_age_without_a_value_is_ignored():
+    d = {(d["from"], d["to"]): d for d in ab_link(dict(METRICS, pmtu_age={("A", "B", "G"): 99999.0}))["directions"]}[("A", "B")]
+    assert d["pmtu_bytes"] is None and d["pmtu_age_s"] is None and d["pmtu_stale"] is False
+
+
+def test_the_map_shows_the_age_of_the_path_mtu_and_greys_an_old_value():
+    html = (Path(__file__).resolve().parents[2] / "lib/webui/templates/live_map.html").read_text(encoding="utf-8")
+    assert "d.pmtu_stale" in html and "Measured ${min} min ago" in html and "pmtu_age_s" in html
+    import json
+    fr = json.loads((Path(__file__).resolve().parents[2] / "lib/webui/static/i18n/fr.json").read_text(encoding="utf-8"))
+    assert fr["Measured {0} min ago"].startswith("Mesurée") and "Measured {0} h ago" in fr
+
+
+def test_a_sense_with_two_series_shows_the_value_and_the_age_of_the_same_one():
+    # W4 : paire NAT devenue directe = deux séries pour un même sens (mesurées par chacune des deux sondes). Valeur en
+    # `max` et âge en `min` pouvaient venir de séries différentes : une valeur ancienne datée de la mesure récente.
+    # Les deux se lisent maintenant sur la série la plus récente du sens.
+    from lib import st_pmtu
+    fresh = st_pmtu.freshest_series(lm.PMTU_WINDOW)
+    assert f"and on ({st_pmtu.SERIES_KEYS}) {fresh}" in lm.QUERIES["pmtu"]
+    assert "min by (SRC, DST, MESH_GROUP) ((time() - tlast_over_time(SYNTRAF_PMTU_BYTES[6h])))" in fresh
+    assert "(time() - tlast_over_time(SYNTRAF_PMTU_BYTES[6h]))" in lm.QUERIES["pmtu_age"]
+
+
+def test_the_capped_flag_comes_from_the_same_series_as_the_displayed_value():
+    # W5 : `min by` sur toutes les séries du sens affichait « 1400 » (exact) pour une borne basse « ≥ 1400 » quand la série
+    # fraîche était CAPPED = 1 et une ancienne (gardée 6 h) CAPPED = 0 ; le drapeau se lit sur la série la plus récente
+    from lib import st_pmtu
+    fresh = st_pmtu.freshest_series(lm.PMTU_WINDOW)
+    assert f"and on ({st_pmtu.SERIES_KEYS}) {fresh}" in lm.QUERIES["pmtu_capped"]
+    assert "last_over_time(SYNTRAF_PMTU_CAPPED[6h])" in lm.QUERIES["pmtu_capped"]

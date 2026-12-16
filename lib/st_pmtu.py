@@ -27,6 +27,20 @@ MIN_IP, MAX_IP, HEADERS = 576, 1500, 28
 PROBE_INTERVAL_S = 600
 TRIES = 3
 RECHECKS = 3
+# Un balayage où la sonde perd plus de cette part de ses propres essais, sur les tailles qui ont fini par passer, n'est
+# pas fiable : à ce taux de pertes, une taille jugée « trop grosse » faute de réponse (trois essais perdus de suite)
+# arrive trop souvent pour être crue. Seul un ICMP « trop gros » est une preuve (voir search_checked).
+MAX_LOST_SHARE = 0.20
+# Échantillon minimal d'essais sur les tailles ≤ au résultat pour juger ce taux : sur un ou deux essais, « 0 perdu sur 1 »
+# passait pour fiable. Complété au besoin par des envois à la taille du résultat (au plus 2 × MIN_SAMPLE − n paquets, deux fois
+# plus seulement si le taux dépasse le seuil à MIN_SAMPLE ; sans perte : quelques dizaines de ms d'espacement).
+MIN_SAMPLE = 8
+# Âge au-delà duquel une valeur n'est plus une mesure récente : un sondage + une marge (durée du balayage, second
+# balayage de confirmation, décalage d'horloge) ; l'interface la montre alors comme ancienne
+STALE_AFTER_S = PROBE_INTERVAL_S + 300
+# Durée pendant laquelle la dernière valeur reste lisible (carte, tableau Grafana), marquée par son âge : six heures,
+# soit trente-six sondages ; un balayage jugé peu fiable garde la valeur précédente, un épisode de pertes dure des heures
+KEEP_WINDOW = "6h"
 REPLY_TIMEOUT_S = 1.0
 SEND_SPACING_S = 0.05
 # Options « ne pas fragmenter », absentes du module socket : (niveau IPPROTO_IP, option, valeur)
@@ -101,6 +115,48 @@ def _passes(try_size, n, tries):
 
 def search(try_size, low=MIN_IP, high=MAX_IP, tries=TRIES):
     """Plus grande taille IP de [low, high] qui passe (try_size(n) -> "ok" | "big" | "lost"), ou None."""
+    return _search(try_size, low, high, tries)
+
+
+def search_checked(try_size, low=MIN_IP, high=MAX_IP, tries=TRIES):
+    """(taille, fiable). Comme search, mais le balayage est jugé peu fiable (fiable = False : ne rien publier) quand
+    la sonde perd plus de MAX_LOST_SHARE de ses essais sur les tailles ≤ au résultat : une perte n'est pas une preuve,
+    et avec des pertes fréquentes une taille peut être jugée trop grosse à tort (p³ pour trois essais perdus de
+    suite). Exceptions : un ICMP « trop gros » reçu sur la taille juste au-dessus du résultat prouve la baisse ; un résultat
+    égal à `high` (réponses reçues à la taille maximale) n'est pas une sous-estimation."""
+    tried = {}  # taille → [essais, perdus, « trop gros » vu]
+
+    def watched(n):
+        outcome = try_size(n)
+        t = tried.setdefault(n, [0, 0, False])
+        t[0] += 1
+        t[1] += outcome == "lost"
+        t[2] = t[2] or outcome == "big"
+        return outcome
+    found = _search(watched, low, high, tries)
+    if found is None:
+        return None, True
+    proved = found < high and tried.get(found + 1, (0, 0, False))[2]
+    # un résultat égal au plafond, ou prouvé par un ICMP, n'a pas besoin d'échantillon : sinon on en réunit un
+    while found < high and not proved:
+        total = sum(t[0] for n, t in tried.items() if n <= found)
+        lost = sum(t[1] for n, t in tried.items() if n <= found)
+        # jamais « peu fiable » sur deux pertes parmi quelques essais : MIN_SAMPLE essais au moins, et un taux encore trop
+        # haut à ce stade est revérifié jusqu'à 2 × MIN_SAMPLE (huit essais ne distinguent pas 20 % de 25 %)
+        # Le premier passage sous le seuil entre les deux arrête l'échantillonnage : le jugement est un peu moins strict sous
+        # des pertes en rafales, mais attendre 2 × MIN_SAMPLE retardait les vraies baisses (simulation, audit n° 5 :
+        # 30 % de pertes, médiane 4 → 6 sondages, p95 15 → 26 ; écart de fausses baisses non significatif).
+        if total >= MIN_SAMPLE and (lost <= MAX_LOST_SHARE * total or total >= 2 * MIN_SAMPLE):
+            break
+        if watched(found) == "big":  # la taille trouvée est refusée à l'envoi : le résultat est faux, rien à publier
+            return found, False
+    total = sum(t[0] for n, t in tried.items() if n <= found)
+    lost = sum(t[1] for n, t in tried.items() if n <= found)
+    # le plafond atteint ne peut pas être une sous-estimation : des pertes ne le faussent pas
+    return found, found >= high or proved or (total >= MIN_SAMPLE and lost <= MAX_LOST_SHARE * total)
+
+
+def _search(try_size, low, high, tries):
     if not _passes(try_size, low, tries):
         return None
     lo, top = low, high
@@ -118,6 +174,17 @@ def search(try_size, low=MIN_IP, high=MAX_IP, tries=TRIES):
             return lo
         lo = hi  # une rafale de pertes avait jugé hi trop gros : la recherche reprend au-dessus
     return lo
+
+
+def freshest_series(window=KEEP_WINDOW, selector=""):
+    """Expression MetricsQL : parmi les séries d'un même sens (SRC, DST, groupe) (un sens peut avoir deux séries : une paire
+    NAT devenue directe, mesurée par chacune de ses sondes), seule la plus récente reste ; la valeur et l'âge affichés
+    viennent alors de la même série. Sert à `and on (SRC, DST, MESH_GROUP, SERVER, CLIENT)`."""
+    age = f"(time() - tlast_over_time(SYNTRAF_PMTU_BYTES{selector}[{window}]))"
+    return f"({age} == on (SRC, DST, MESH_GROUP) group_left () min by (SRC, DST, MESH_GROUP) ({age}))"
+
+
+SERIES_KEYS = "SRC, DST, MESH_GROUP, SERVER, CLIENT"
 
 
 def points(target, out_bytes, in_bytes, in_capped, utime):
