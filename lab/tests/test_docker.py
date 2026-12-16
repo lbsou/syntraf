@@ -37,3 +37,16 @@ def test_inspect_state_parses_networks_and_pause(monkeypatch):
     capture(monkeypatch, stdout=json.dumps(payload))
     assert docker.inspect_state("c3") == {"running": True, "paused": False, "started_at": "2026-11-21T15:32:27Z",
                                           "networks": {"syntraf_lab": "172.30.0.33"}}
+
+
+def test_published_control_address_reads_docker_port(monkeypatch):
+    calls = capture(monkeypatch, stdout="192.168.3.41:16531\n")
+    assert docker.published_control_address() == "192.168.3.41"
+    assert calls[0][1:] == ["port", "syntraf-lab-server", "6531"]
+
+
+def test_published_control_address_absent_when_server_is_down(monkeypatch):
+    def fake_run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="No such container")
+    monkeypatch.setattr(docker.subprocess, "run", fake_run)
+    assert docker.published_control_address() is None

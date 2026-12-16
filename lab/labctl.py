@@ -8,6 +8,8 @@ Exemples :
 """
 import argparse
 import json
+import os
+import socket
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -29,9 +31,63 @@ def _service_of_uid(uid: str) -> str:
     return {v: k for k, v in topology.CLIENT_UID.items()}[uid]
 
 
+def host_has_address(ip: str) -> bool:
+    """Vrai si le PC porte cette adresse (un socket peut s'y lier) : Docker refuse de publier sur une adresse absente."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.bind((ip, 0))
+        except OSError:
+            return False
+    return True
+
+
+def control_bind(lan: bool, has_address=host_has_address, current: str | None = None) -> tuple[str, str | None]:
+    """Adresse où publier le canal de contrôle (CONTROL_BIND), et le message à afficher s'il y en a un.
+
+    Sans --lan, une publication sur le LAN déjà en place (current, lue sur le serveur) est conservée : un up ordinaire,
+    set-version ou le raccourci du Bureau ne doivent pas couper la VM Windows en plein essai sans le dire."""
+    if not lan:
+        if current == topology.LAN_HOST_IP:
+            return current, (f"Canal de contrôle conservé sur {current}:{topology.CONTROL_HOST_PORT} (publié par un "
+                             f"up --lan) ; « labctl down » puis « labctl up » pour le remettre sur 127.0.0.1")
+        return "127.0.0.1", None
+    if has_address(topology.LAN_HOST_IP):
+        return topology.LAN_HOST_IP, None
+    return "127.0.0.1", (f"AVERTISSEMENT : le PC n'a pas l'adresse {topology.LAN_HOST_IP} ; canal de contrôle publié "
+                         f"sur 127.0.0.1 seulement (la VM Windows ne pourra pas se connecter)")
+
+
+def vm_reachable(timeout_s: float = 1.0) -> bool:
+    """La VM Windows répond-elle (SSH, port 22) ? Distingue « éteinte » de « allumée mais muette »."""
+    try:
+        with socket.create_connection((topology.WIN_VM_IP, 22), timeout=timeout_s):
+            return True
+    except OSError:
+        return False
+
+
+def win_summary(ages: dict[str, float | None], vm_up: bool = False) -> str:
+    """Résumé du groupe LAB_WIN : la VM n'est allumée que pendant les essais, son silence n'est une panne que si elle
+    répond (canal de contrôle perdu, par exemple après un up sans --lan)."""
+    fresh = sum(1 for age in ages.values() if age is not None and age <= topology.FRESH_S)
+    if not fresh and vm_up:
+        return (f"{topology.WIN_VM_UID} allumée mais 0/{len(ages)} flux vivants : canal de contrôle publié sur le "
+                f"LAN ? (labctl up --lan)")
+    if not fresh:
+        return f"{topology.WIN_VM_UID} hors ligne (normal entre deux essais)"
+    return f"{topology.WIN_VM_UID} : {fresh}/{len(ages)} flux vivants"
+
+
 def cmd_up(args) -> int:
     for svc in topology.SYNTRAF_NODES:
         (LAB_DIR / "reports" / "logs" / svc).mkdir(parents=True, exist_ok=True)
+    lan = getattr(args, "lan", False)
+    address, warning = control_bind(lan, current=docker.published_control_address())
+    os.environ["CONTROL_BIND"] = address
+    if warning:
+        print(warning)
+    elif lan:
+        print(f"Canal de contrôle publié sur {address}:{topology.CONTROL_HOST_PORT} (VM Windows, groupe LAB_WIN)")
     up = ["up", "-d"] + (["--build"] if args.build else [])
     r = docker.compose(up, check=False)
     if r.returncode != 0:
@@ -100,18 +156,19 @@ def collect_status() -> dict:
             except ImportError:
                 pass
         nodes[svc] = entry
-    flows = {}
+    flows, win = {}, {}
     try:
         client = health.metrics_client()
         now = datetime.now(timezone.utc)
-        for f in topology.expected_flows():
-            t = client.last_point_time(f, lookback_s=600)
-            flows[f] = None if t is None else round((now - t).total_seconds(), 1)
+        for target, names in ((flows, topology.expected_flows()), (win, topology.win_flows())):
+            for f in names:
+                t = client.last_point_time(f, lookback_s=600)
+                target[f] = None if t is None else round((now - t).total_seconds(), 1)
     except Exception as exc:
-        flows = {"erreur": str(exc)}
+        flows, win = {"erreur": str(exc)}, {}
     infra = {svc: {"state": containers.get(svc, "absent"), "mem": mem.get(svc, "-")}
              for svc in ("victoriametrics", "grafana")}
-    return {"infra": infra, "nodes": nodes, "flow_age_s": flows}
+    return {"infra": infra, "nodes": nodes, "flow_age_s": flows, "win_flow_age_s": win}
 
 
 def cmd_status(args) -> int:
@@ -124,12 +181,18 @@ def cmd_status(args) -> int:
     for svc, n in st["nodes"].items():
         extra = ""
         if "iperf3_count" in n:
-            extra = f"  iperf3={n['iperf3_count']} zombies={n['zombies']} threads={n['threads']}"
+            win = f" (+{n['iperf3_win']} vers la VM)" if n.get("iperf3_win") else ""
+            extra = f"  iperf3={n['iperf3_count']}{win} zombies={n['zombies']} threads={n['threads']}"
         faults_txt = f"  PANNES: {'; '.join(n['faults'])}" if n.get("faults") else ""
         print(f"{svc:8} : {n['state']:8} RAM {n['mem']}{extra}{faults_txt}")
     print("Âge du dernier point par flux (s) :")
     for f, age in st["flow_age_s"].items():
         print(f"  {f:40} {age if age is not None else 'aucun point'}")
+    if st["win_flow_age_s"]:
+        print(f"{topology.WIN_GROUP} (VM Windows du TrueNAS, {topology.WIN_VM_IP}) : "
+              f"{win_summary(st['win_flow_age_s'], vm_up=vm_reachable())}")
+        for f, age in st["win_flow_age_s"].items():
+            print(f"  {f:40} {age if age is not None else 'aucun point'}")
     return 0
 
 
@@ -311,6 +374,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("up", help="démarre le lab et attend l'état sain")
     s.add_argument("--build", action="store_true")
     s.add_argument("--timeout", type=float, default=180)
+    s.add_argument("--lan", action="store_true",
+                   help=f"publie le canal de contrôle sur {topology.LAN_HOST_IP}:{topology.CONTROL_HOST_PORT} "
+                        f"(VM Windows, groupe {topology.WIN_GROUP})")
     s.set_defaults(func=cmd_up)
     s = sub.add_parser("down", help="arrête le lab (rétablit les pannes d'abord)")
     s.add_argument("--volumes", action="store_true", help="efface aussi les données InfluxDB")

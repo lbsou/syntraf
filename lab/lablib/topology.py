@@ -15,6 +15,7 @@ SERVICES: dict[str, str] = {
     "starlink-gw": "10.99.0.2",   # côté LAN du routeur (10.99.0.1 : le pont Docker) (sa patte WAN : 172.30.0.35)
     "c5": "10.98.0.35",           # LTE_5G, derrière le routeur mobile-gw (CGNAT d'un opérateur mobile)
     "mobile-gw": "10.98.0.2",     # côté LAN du routeur (sa patte WAN : 172.30.0.36)
+    "c6": "172.30.0.37",          # LAB_C6, sonde propre de référence du groupe LAB_WIN (VM Windows)
     "grafana": "172.30.0.40",
 }
 # Réseau Docker de chaque service hors du réseau principal du lab, et préfixe de chaque réseau
@@ -35,9 +36,10 @@ def subnet_prefix(service: str) -> str:
     return PREFIX_OF[network_of(service)]
 
 
-CLIENTS = ("c1", "c2", "c3", "c4", "c5")
-SYNTRAF_NODES = ("server",) + CLIENTS
-CLIENT_UID: dict[str, str] = {c: f"LAB_C{c[1]}" for c in CLIENTS}
+CLIENTS = ("c1", "c2", "c3", "c4", "c5")  # membres du groupe LAB_MESH
+CONTAINER_CLIENTS = CLIENTS + ("c6",)      # toutes les sondes conteneurs (c6 n'est que dans LAB_WIN)
+SYNTRAF_NODES = ("server",) + CONTAINER_CLIENTS
+CLIENT_UID: dict[str, str] = {c: f"LAB_C{c[1]}" for c in CONTAINER_CLIENTS}
 CLIENT_UID["c4"] = "STARLINK"  # nœud satellite derrière un NAT : latence, gigue et pertes (labctl.py degrade)
 CLIENT_UID["c5"] = "LTE_5G"    # nœud mobile 5G/LTE derrière un CGNAT (labctl.py degrade, profil dans le README)
 BEHIND_NAT = tuple(GATEWAY_OF)
@@ -53,6 +55,15 @@ LINK_PROFILES = {
 }
 FIXED = ("c1", "c2")
 DYNAMIC = ("c3", "c4", "c5")
+
+# Groupe LAB_WIN : la VM Windows du TrueNAS (sur le LAN, allumée seulement pendant les essais) et trois sondes
+# BEHIND_NAT qui ouvrent elles-mêmes les deux sens vers elle (la VM ne peut pas joindre les réseaux Docker).
+WIN_GROUP = "LAB_WIN"
+WIN_VM_UID = "W11_LAB"
+WIN_VM_IP = "192.168.3.142"
+WIN_PEERS = ("c6", "c4", "c5")
+LAN_HOST_IP = "192.168.3.41"   # adresse LAN du PC : canal de contrôle publié pour la VM (labctl up --lan)
+CONTROL_HOST_PORT = 16531
 
 DSCP = "0"
 INTERVAL = 1
@@ -76,6 +87,20 @@ def expected_flows() -> list[str]:
     nat = {CLIENT_UID[c] for c in BEHIND_NAT}
     uids = [CLIENT_UID[c] for c in CLIENTS]
     return [flow_uid(a, b) for a in uids for b in uids if a != b and not (a in nat and b in nat)]
+
+
+def cold_start_groups() -> list[tuple[str, ...]]:
+    """Ordre de relance de S10 : serveur et IP fixes, puis IP dynamiques, puis le reste (c6) — tout nœud arrêté."""
+    first, second = ("server",) + FIXED, DYNAMIC
+    return [first, second, tuple(s for s in SYNTRAF_NODES if s not in first + second)]
+
+
+def win_flows() -> list[str]:
+    """Flux du groupe LAB_WIN : la VM avec chaque pair, dans les deux sens."""
+    out = []
+    for peer in WIN_PEERS:
+        out += [flow_uid(CLIENT_UID[peer], WIN_VM_UID), flow_uid(WIN_VM_UID, CLIENT_UID[peer])]
+    return out
 
 
 def flows_involving(uid: str, direction: Literal["from", "to", "both"]) -> list[str]:

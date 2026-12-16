@@ -24,6 +24,13 @@ def exec_(service: str, cmd: list[str], check: bool = True, timeout: float = 60)
     return run(["exec", topology.container(service), *cmd], check=check, timeout=timeout)
 
 
+def published_control_address() -> str | None:
+    """Adresse hôte où le port 6531 du serveur est publié (127.0.0.1 ou l'adresse LAN), None si le serveur est absent."""
+    r = run(["port", topology.container("server"), "6531"], check=False)
+    first = r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else ""
+    return first.rsplit(":", 1)[0] or None
+
+
 def inspect_state(service: str) -> dict:
     data = json.loads(run(["inspect", topology.container(service)]).stdout)[0]
     nets = data.get("NetworkSettings", {}).get("Networks") or {}

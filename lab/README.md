@@ -18,6 +18,7 @@ dégradations et aux coupures réseau. Conception : `docs/superpowers/specs/2026
 | Grafana | http://127.0.0.1:18300 | Tableaux de bord « SYNTRAF — mesures du maillage » (séries temporelles) et « SYNTRAF — matrice source × destination » (lecture anonyme ; admin : mot de passe de `config/lab.env`) |
 | Webui SYNTRAF | http://127.0.0.1:18080 | Interface du serveur |
 | VictoriaMetrics | http://127.0.0.1:18428 | Base des mesures (`SYNTRAF_RX_PCT_LOSS{UID=…}`, etc.) |
+| Canal de contrôle | 127.0.0.1:16531 (192.168.3.41:16531 avec `up --lan`) | Port 6531 du serveur, pour une sonde hors de Docker (VM Windows, section LAB_WIN) |
 
 ## Tableaux de bord Grafana
 
@@ -42,6 +43,7 @@ Réseau `syntraf_lab` (172.30.0.0/24) :
 | c3 | .33 | client `LAB_C3`, déclaré en IP dynamique (`0.0.0.0`) |
 | c4 | 10.99.0.34 | client `STARLINK`, IP dynamique, derrière le routeur NAT `starlink-gw` (.35) |
 | c5 | 10.98.0.35 | client `LTE_5G`, IP dynamique, derrière le routeur CGNAT `mobile-gw` (.36) |
+| c6 | .37 | client `LAB_C6`, `BEHIND_NAT`, groupe `LAB_WIN` seulement : sonde propre de référence face à la VM Windows |
 | grafana | .40 | visualisation |
 
 Les clients forment un maillage dans le groupe `LAB_MESH` (18 flux UDP iperf3 : STARLINK et LTE_5G, tous deux derrière un NAT, ne se mesurent pas entre eux à 100 kbit/s,
@@ -59,6 +61,28 @@ $env:SYNTRAF_SRC = "C:\Users\L\Documents\Projets_PYTHON\syntraf-membres"; python
 
 Changer d'arbre recrée les conteneurs (les réglages faits dans l'interface du serveur sont perdus, les clés restent
 dans leurs volumes) ; sans `SYNTRAF_SRC`, rien ne change. Le lab est partagé : une seule session l'utilise à la fois.
+
+## VM Windows du TrueNAS (groupe LAB_WIN)
+
+Une vraie machine Windows mesurée par le lab : la VM `W11_LTSC_LAB` du TrueNAS (VM id 20, Windows 11 Entreprise LTSC
+2024 en évaluation, compte administrateur `lb`), sonde `W11_LAB` installée en service Windows, en 192.168.3.142.
+Conception : `docs/superpowers/specs/2026-12-15-vm-windows-lab-design.md`.
+
+- La VM ne peut joindre aucun réseau Docker ; les conteneurs, eux, la joignent. Le groupe `LAB_WIN` ne réunit donc que
+  des sondes `BEHIND_NAT` qui ouvrent elles-mêmes les deux sens vers elle : `LAB_C6` (c6, lien propre, la référence),
+  `STARLINK` et `LTE_5G` (liens dégradés). Six flux ; `LAB_MESH` ne change pas.
+- Canal de contrôle : `python lab/labctl.py up --lan` publie le port 6531 du serveur sur `192.168.3.41:16531` (le
+  PC) ; si le PC n'a pas cette adresse, `labctl` prévient et publie sur 127.0.0.1. Une fois publié sur le LAN, le
+  canal y reste : un `up` sans `--lan`, `labctl set-version`, le raccourci du Bureau ou un redémarrage par les
+  scénarios le conservent (et `labctl` le dit) ; `labctl down` puis `labctl up` le remettent sur 127.0.0.1.
+  Les réglages faits dans l'interface sont perdus à chaque recréation du serveur, comme toujours.
+- La VM n'est allumée que pendant les essais (démarrage et arrêt par l'API du TrueNAS). Éteinte, ses six flux sont
+  muets et le serveur peut y ouvrir des alertes : `labctl status` l'affiche « hors ligne (normal entre deux essais) »,
+  `labctl up`, les scénarios et `bench_alerts.py` ne regardent que `LAB_MESH`.
+- Accès : `ssh -i ~/.ssh/w11_ltsc_lab_ed25519 lb@192.168.3.142` (PowerShell, administrateur). Fichiers de la VM :
+  `\\192.168.3.2\Vm\SYNTRAF\W11_LTSC_LAB`.
+- Les clés survivent à `labctl down` / `up`. Après `labctl down --volumes`, réinstaller la sonde dans la VM (même
+  commande : `install.ps1 -Server 192.168.3.41 -ServerPort 16531 -Token <LAB_TOKEN> -Uid W11_LAB`).
 
 ## Commandes `labctl`
 
@@ -154,8 +178,8 @@ Variables : `SYNTRAF_URL`, `SYNTRAF_TOKEN` ou `SYNTRAF_TOKEN_FILE`.
 
 ## Budget RAM
 
-Plafonds : victoriametrics 256 Mio, server 192 Mio, c1–c5 192 Mio chacun, grafana 768 Mio,
-soit environ 2,2 Go. Consommation mesurée : environ 135 Mio par client, 75 à 90 Mio pour le
+Plafonds : victoriametrics 256 Mio, server 192 Mio, c1–c6 192 Mio chacun, grafana 768 Mio,
+soit environ 2,4 Go. Consommation mesurée : environ 135 Mio par client, 75 à 90 Mio pour le
 serveur, 110 à 165 Mio pour VictoriaMetrics (croît avec les données), et pour Grafana 130 Mio au repos mais plus de 200 Mio dès
 qu'un navigateur affiche le tableau de bord.
 

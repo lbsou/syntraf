@@ -15,13 +15,14 @@ HEALTHY_S = 60
 def test_s10_cold_start(lab_up, metrics):
     problems = {}
     nodes = [topology.container(s) for s in topology.SYNTRAF_NODES]
-    fixed = [topology.container(s) for s in ("server",) + topology.FIXED]
-    dynamic = [topology.container(s) for s in topology.DYNAMIC]
+    fixed, dynamic, others = ([topology.container(s) for s in g] for g in topology.cold_start_groups())
     for i in range(1, ROUNDS + 1):
         docker.run(["stop", "-t", "5", *nodes], timeout=120)
         docker.run(["start", *fixed], timeout=120)
         time.sleep(FIXED_CONNECT_S)
         docker.run(["start", *dynamic], timeout=120)
+        if others:  # c6 (LAB_WIN) : hors de la course étudiée, mais il doit repartir
+            docker.run(["start", *others], timeout=120)
         try:
             health.wait_healthy(metrics, timeout_s=HEALTHY_S)
         except TimeoutError:

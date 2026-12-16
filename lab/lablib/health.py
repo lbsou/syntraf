@@ -13,6 +13,7 @@ class NodeSnapshot:
     zombies: int
     threads: int
     rss_kb: int
+    iperf3_win: int = 0  # iperf3 vers la VM Windows (LAB_WIN), hors de iperf3_count
 
 
 def read_env(path: Path = docker.ENV_FILE) -> dict[str, str]:
@@ -31,23 +32,38 @@ def metrics_client() -> vm.Client:
     return vm.Client(f"http://127.0.0.1:{env.get('VM_HOST_PORT', '18428')}")
 
 
+ZOMBIE_RECHECK_S = 2.0
+
+
+def _zombie_pids(out: str) -> set[str]:
+    return {p[0] for p in (line.split(None, 4) for line in out.splitlines()) if len(p) == 5 and p[1].startswith("Z")}
+
+
 def snapshot(service: str) -> NodeSnapshot:
-    out = docker.exec_(service, ["ps", "-eo", "pid=,stat=,nlwp=,rss=,args="]).stdout
-    iperf3 = zombies = threads = rss = 0
+    """État d'une sonde pour les scénarios, limité à LAB_MESH : les iperf3 vers la VM Windows (LAB_WIN, éteinte entre
+    deux essais) sont comptés à part, et sur les pairs de la VM (c4, c5, c6) un zombie ne compte que s'il est encore là
+    après ZOMBIE_RECHECK_S (leurs relances de connecteur en laissent un, aussitôt récupéré ; une fuite reste)."""
+    cmd = ["ps", "-eo", "pid=,stat=,nlwp=,rss=,args="]
+    out = docker.exec_(service, cmd).stdout
+    zombies = _zombie_pids(out)
+    if zombies and service in topology.WIN_PEERS:
+        time.sleep(ZOMBIE_RECHECK_S)
+        zombies &= _zombie_pids(docker.exec_(service, cmd).stdout)
+    iperf3 = iperf3_win = threads = rss = 0
     for line in out.splitlines():
         parts = line.split(None, 4)
-        if len(parts) < 5:
+        if len(parts) < 5 or parts[1].startswith("Z"):
             continue
-        _pid, stat, nlwp, rss_kb, args = parts
-        if stat.startswith("Z"):
-            zombies += 1
-            continue
+        _pid, _stat, nlwp, rss_kb, args = parts
         prog = args.split()[0].rsplit("/", 1)[-1]
         if prog == "iperf3":
-            iperf3 += 1
+            if f" -c {topology.WIN_VM_IP} " in f" {args} ":
+                iperf3_win += 1
+            else:
+                iperf3 += 1
         elif "syntraf.py" in args:
             threads, rss = int(nlwp), int(rss_kb)
-    return NodeSnapshot(iperf3, zombies, threads, rss)
+    return NodeSnapshot(iperf3, len(zombies), threads, rss, iperf3_win)
 
 
 def stale_flows(client, flows: list[str], max_age_s: float) -> list[str]:

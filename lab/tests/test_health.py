@@ -12,14 +12,17 @@ PS_SAMPLE = """\
 """
 
 
-def fake_exec(monkeypatch, stdout):
-    calls = []
+def fake_exec(monkeypatch, stdout, *later):
+    """Chaque appel rend la sortie suivante (la dernière ensuite) ; l'attente entre deux lectures est supprimée."""
+    calls, outputs = [], [stdout, *later]
 
     def _exec(service, cmd, check=True, timeout=60):
         calls.append((service, cmd))
-        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        out = outputs[min(len(calls), len(outputs)) - 1]
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
     monkeypatch.setattr(health.docker, "exec_", _exec)
+    monkeypatch.setattr(health.time, "sleep", lambda s: None)
     return calls
 
 
@@ -28,6 +31,31 @@ def test_snapshot_parses_ps_output(monkeypatch):
     s = health.snapshot("c1")
     assert (s.iperf3_count, s.zombies, s.threads, s.rss_kb) == (2, 1, 37, 51200)
     assert calls[0][0] == "c1"
+
+
+def test_snapshot_ignores_iperf3_aimed_at_the_windows_vm(monkeypatch):
+    """La VM (LAB_WIN) est éteinte entre deux essais : ses connecteurs se relancent sans cesse, hors LAB_MESH."""
+    fake_exec(monkeypatch, PS_SAMPLE.replace("42 Z       1      0 [iperf3] <defunct>",
+                                             "43 S       1   3100 /usr/local/bin/iperf3 -u -c 192.168.3.142 -t 0"))
+    assert health.snapshot("c5").iperf3_count == 2
+
+
+def test_snapshot_ignores_a_zombie_reaped_within_seconds(monkeypatch):
+    """Un zombie récupéré aussitôt (relance d'un connecteur) n'est pas une fuite ; un zombie qui reste en est une."""
+    calls = fake_exec(monkeypatch, PS_SAMPLE, PS_SAMPLE.replace("   42 Z       1      0 [iperf3] <defunct>\n", ""))
+    assert health.snapshot("c5").zombies == 0 and len(calls) == 2
+
+
+def test_snapshot_rechecks_zombies_only_on_the_vm_peers(monkeypatch):
+    """Hors des pairs de la VM (c4, c5, c6), un zombie compte dès la première lecture, comme avant LAB_WIN."""
+    calls = fake_exec(monkeypatch, PS_SAMPLE, PS_SAMPLE.replace("   42 Z       1      0 [iperf3] <defunct>\n", ""))
+    assert health.snapshot("c1").zombies == 1 and len(calls) == 1
+
+
+def test_snapshot_counts_the_vm_iperf3_apart(monkeypatch):
+    fake_exec(monkeypatch, PS_SAMPLE + "   43 S       1   3100 /usr/local/bin/iperf3 -u -c 192.168.3.142 -t 0\n")
+    s = health.snapshot("c5")
+    assert (s.iperf3_count, s.iperf3_win) == (2, 1)
 
 
 def test_snapshot_without_syntraf_process(monkeypatch):

@@ -12,6 +12,12 @@ INTERVAL = "1"
 UID = "LAB_MESH"
 IPERF3_PROFILE = "LAB_PROFILE"
 
+# VM Windows du TrueNAS (W11_LAB) : la VM ne joint pas les réseaux Docker, les sondes du lab de ce groupe sont donc
+# toutes BEHIND_NAT et ouvrent elles-mêmes les deux sens vers elle (lab/README.md, section LAB_WIN)
+[[MESH_GROUP]]
+UID = "LAB_WIN"
+IPERF3_PROFILE = "LAB_PROFILE"
+
 [[SERVER_CLIENT]]
 UID = "LAB_C1"
 IP_ADDRESS = "172.30.0.31"
@@ -33,14 +39,27 @@ IP_ADDRESS = "0.0.0.0"
 BEHIND_NAT = true
 # CGNAT qui n'entretient la correspondance qu'avec le trafic sortant : maintien NAT allumé (éteint par défaut)
 NAT_KEEPALIVE = true
-MESH_GROUP_UID_LIST = ["LAB_MESH"]
+MESH_GROUP_UID_LIST = ["LAB_MESH", "LAB_WIN"]
 
 # Sonde mobile 5G/LTE derrière le CGNAT de l'opérateur (c5, routeur mobile-gw)
 [[SERVER_CLIENT]]
 UID = "LTE_5G"
 IP_ADDRESS = "0.0.0.0"
 BEHIND_NAT = true
-MESH_GROUP_UID_LIST = ["LAB_MESH"]
+MESH_GROUP_UID_LIST = ["LAB_MESH", "LAB_WIN"]
+
+# Sonde propre de référence du groupe LAB_WIN (c6, réseau du lab sans profil de lien)
+[[SERVER_CLIENT]]
+UID = "LAB_C6"
+IP_ADDRESS = "0.0.0.0"
+BEHIND_NAT = true
+MESH_GROUP_UID_LIST = ["LAB_WIN"]
+
+# VM Windows 11 LTSC du TrueNAS, sur le LAN, allumée seulement pendant les essais (canal : labctl up --lan)
+[[SERVER_CLIENT]]
+UID = "W11_LAB"
+IP_ADDRESS = "192.168.3.142"
+MESH_GROUP_UID_LIST = ["LAB_WIN"]
 
 [[DATABASE]]
 DB_UID = "VM_LAB"

@@ -34,3 +34,27 @@ def test_addressing_modes_and_ips():
     assert topology.GATEWAY_OF == {"c4": "starlink-gw", "c5": "mobile-gw"}
     assert {"starlink-gw", "mobile-gw"} <= set(topology.FAULT_TARGETS)
     assert topology.RECOVERY_S == 2 * topology.INTERVAL + topology.WATCHDOG + 10 == 14
+
+
+def test_c6_is_a_lab_node_but_not_a_lab_mesh_member():
+    assert topology.SERVICES["c6"] == "172.30.0.37" and topology.network_of("c6") == "syntraf_lab"
+    assert "c6" in topology.SYNTRAF_NODES and "c6" not in topology.CLIENTS
+    assert topology.CLIENT_UID["c6"] == "LAB_C6"
+    assert len(topology.expected_flows()) == 18 and not any("LAB_C6" in f for f in topology.expected_flows())
+
+
+def test_win_flows_pair_the_vm_with_each_peer_both_ways():
+    flows = topology.win_flows()
+    assert len(flows) == 6 and len(set(flows)) == 6
+    assert "LAB_C6__TO__W11_LAB__ON__DSCP0" in flows and "W11_LAB__TO__STARLINK__ON__DSCP0" in flows
+    assert "LTE_5G__TO__W11_LAB__ON__DSCP0" in flows
+    assert not set(flows) & set(topology.expected_flows())
+    assert topology.WIN_VM_IP == "192.168.3.142" and topology.LAN_HOST_IP == "192.168.3.41"
+
+
+def test_cold_start_restarts_every_node_it_stops():
+    """S10 arrête tous les nœuds SYNTRAF : chacun doit être relancé (c6 restait arrêté)."""
+    groups = topology.cold_start_groups()
+    started = [s for g in groups for s in g]
+    assert sorted(started) == sorted(topology.SYNTRAF_NODES) and len(started) == len(set(started))
+    assert groups[0] == ("server",) + topology.FIXED and groups[1] == topology.DYNAMIC

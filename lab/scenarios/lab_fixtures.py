@@ -1,4 +1,5 @@
 """Fixtures des scénarios du lab (plugin pytest chargé par conftest.py)."""
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -33,6 +34,9 @@ def lab_up(metrics):
 def restart_syntraf() -> None:
     """Recrée serveur et clients (VictoriaMetrics et Grafana restent en place)."""
     faults.heal_all()
+    current = docker.published_control_address()
+    if current:  # garder le canal de la VM Windows publié sur le LAN pendant un essai (labctl up --lan)
+        os.environ["CONTROL_BIND"] = current
     docker.compose(["up", "-d", "--force-recreate", "--no-deps", *topology.SYNTRAF_NODES], timeout=600)
 
 

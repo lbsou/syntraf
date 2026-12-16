@@ -40,6 +40,16 @@ def api(url, token, path):
         return json.load(r)
 
 
+WIN_NODES = {topology.WIN_VM_UID, topology.CLIENT_UID["c6"]}
+
+
+def without_lab_win(alerts):
+    """Écarte la VM Windows, éteinte entre deux essais : alertes du groupe LAB_WIN et alertes de santé (groupe
+    SYNTRAF) de W11_LAB ou de LAB_C6. Toute autre alerte, santé comprise, reste une fausse alerte du banc."""
+    return [a for a in alerts if a.get("MESH_GROUP") != topology.WIN_GROUP
+            and not WIN_NODES & {a.get("CLIENT"), a.get("SUBJECT"), a.get("SERVER")}]
+
+
 def matches(alert, node_uid, metrics, direction):
     if alert.get("METRIC") not in metrics:
         return False
@@ -60,7 +70,7 @@ def run(url, token, hold, rest, only=None):
         detected_at = None
         try:
             while time.time() - t0 < hold:
-                for a in api(url, token, "/api/v1/alerts")["open"]:
+                for a in without_lab_win(api(url, token, "/api/v1/alerts")["open"]):
                     seen.setdefault((tuple(a["key"]), a["opened_at"]), a)
                     if detected_at is None and a["opened_at"] >= t0 and matches(a, uid, metrics, direction):
                         detected_at = a["opened_at"]
@@ -71,10 +81,11 @@ def run(url, token, hold, rest, only=None):
             faults.heal(node)
         t1 = time.time()
         while time.time() - t1 < rest:
-            for a in api(url, token, "/api/v1/alerts")["open"]:
+            for a in without_lab_win(api(url, token, "/api/v1/alerts")["open"]):
                 seen.setdefault((tuple(a["key"]), a["opened_at"]), a)
             time.sleep(20)
-        still_open = [a for a in api(url, token, "/api/v1/alerts")["open"] if matches(a, uid, metrics, direction)]
+        still_open = [a for a in without_lab_win(api(url, token, "/api/v1/alerts")["open"])
+                      if matches(a, uid, metrics, direction)]
         results.append({"scenario": name, "node": uid, "fault": fault, "detected": detected_at is not None,
                         "delay_s": None if detected_at is None else round(detected_at - t0),
                         "window": [t0, time.time()], "metrics": sorted(metrics), "direction": direction,
