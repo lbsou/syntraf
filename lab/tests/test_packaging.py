@@ -256,6 +256,24 @@ def test_python_licenses_come_from_the_full_archive_of_the_same_build(tmp_path, 
     assert bp.python_licenses("linux-x86_64") == lic and fetched == []  # en cache : plus rien à télécharger
 
 
+def test_python_licenses_survive_a_rename_briefly_refused_by_windows(tmp_path, monkeypatch):
+    """Sous Windows, un antivirus qui lit les licences tout juste écrites fait refuser le renommage du dossier .part
+    (WinError 5, vu deux fois dans la suite le 2026-12-16) : la construction réessaie au lieu d'échouer."""
+    import pathlib
+    fake_python_full(tmp_path, monkeypatch, "x86_64-unknown-linux-gnu")
+    monkeypatch.setattr(bp.time, "sleep", lambda s: None)
+    real, refused = pathlib.Path.rename, []
+
+    def rename(self, target):
+        if self.name.endswith(".part") and len(refused) < 2:
+            refused.append(self.name)
+            raise PermissionError(5, "Accès refusé", str(self))
+        return real(self, target)
+    monkeypatch.setattr(pathlib.Path, "rename", rename)
+    assert bp.python_licenses("linux-x86_64") == {"LICENSE.cpython.txt": b"PSF", "LICENSE.openssl-3.txt": b"APACHE"}
+    assert len(refused) == 2
+
+
 def test_python_licenses_refuse_an_archive_with_the_wrong_digest(tmp_path, monkeypatch):
     import pytest
     fake_python_full(tmp_path, monkeypatch, "x86_64-unknown-linux-gnu")

@@ -56,6 +56,7 @@ function kpi(id, value, note, level) {
     el.classList.add("st-" + level);
 }
 
+let lastClientsHtml = null;
 function render(snap) {
     const cs = snap.clients_summary;
     kpi("kpi-clients", `${cs.connected} / ${cs.total}`, cs.disconnected ? `${cs.disconnected} disconnected` : "all connected",
@@ -73,10 +74,11 @@ function render(snap) {
 
     const body = document.getElementById("clients-body");
     if (!snap.clients.length) {
+        lastClientsHtml = null;
         body.innerHTML = `<tr><td colspan="8" class="st-empty"><i class="fas fa-plug"></i>No client is declared yet. Add one in the server configuration file (SERVER_CLIENT).</td></tr>`;
     } else {
-        body.innerHTML = snap.clients.map(c => `<tr>
-            <th scope="row">${st.esc(c.uid)}${c.declared ? "" : ` <span class="badge bg-secondary" title="Removed from the configuration">not declared</span>
+        const html = snap.clients.map(c => `<tr>
+            <th scope="row">${st.esc(c.uid)}${st.wifiIcon(c.wifi)}${c.declared ? "" : ` <span class="badge bg-secondary" title="Removed from the configuration">not declared</span>
                 <button type="button" class="btn btn-sm btn-link p-0 ms-1" data-forget="${st.esc(c.uid)}">Forget</button>`}</th>
             <td>${st.badge(c.status)}</td>
             <td class="small text-white-50">${st.esc(c.status_since ? st.time(c.status_since) : "")}</td>
@@ -85,6 +87,8 @@ function render(snap) {
             <td class="text-end">${c.listeners} / ${c.connectors}</td>
             <td class="text-end${c.metrics_buffer > 100 ? " text-warning" : ""}">${c.metrics_buffer === null ? '<span class="text-white-50" title="Not reported by this client version">–</span>' : c.metrics_buffer}</td>
             <td class="small">${st.esc(c.syntraf_version || "")}</td></tr>`).join("");
+        // Réécrit seulement s'il a changé : sinon la bulle survolée (icône Wi-Fi…) disparaît à chaque rafraîchissement
+        if (html !== lastClientsHtml) body.innerHTML = lastClientsHtml = html;
     }
 
     const db = document.getElementById("db-body");

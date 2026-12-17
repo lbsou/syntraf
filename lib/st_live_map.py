@@ -184,6 +184,43 @@ def read_host(vm, at):
     return out
 
 
+def _finite(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value == value and value not in (float("inf"), float("-inf")) else None
+
+
+def read_wifi(vm, at):
+    """{sonde: résumé Wi-Fi (lib/st_link.wifi_summary)} à cet instant, d'après les interfaces et le signal publiés
+    sur /metrics (2 minutes qui précèdent) ; {} sans collecte ou si la base ne répond pas. Ne lève jamais."""
+    from lib import st_link
+    links = {}
+    try:
+        rows = _query(vm, 'max by (client, interface) (last_over_time(syntraf_client_interface_info{type="wifi"}[2m]))', at)
+    except Exception:  # noqa: BLE001 - une base indisponible : pas d'icône
+        return {}
+    for r in rows or []:
+        m = r.get("metric") if isinstance(r, dict) else None
+        if isinstance(m, dict) and m.get("client") and m.get("interface") and m.get("type", "wifi") == "wifi":
+            links.setdefault(m["client"], {"interfaces": {}})["interfaces"][m["interface"]] = {"type": "wifi"}
+    try:
+        rows = _query(vm, "max by (client, interface, ssid, bssid) (last_over_time(syntraf_client_wifi_signal_dbm[2m]))", at)
+    except Exception:  # noqa: BLE001 - le Wi-Fi reste connu, sans son signal
+        rows = []
+    for r in rows or []:
+        m = r.get("metric") if isinstance(r, dict) else None
+        value = r.get("value") if isinstance(r, dict) else None
+        dbm = _finite(value[1]) if isinstance(value, list) and len(value) > 1 else None
+        if not isinstance(m, dict) or dbm is None:
+            continue
+        i = links.get(m.get("client"), {}).get("interfaces", {}).get(m.get("interface"))
+        if i is not None and dbm < (i.get("wifi") or {}).get("signal_dbm", float("inf")):  # changement de borne : le pire
+            i["wifi"] = {"ssid": m.get("ssid") or None, "bssid": m.get("bssid") or None, "signal_dbm": dbm}
+    return {uid: s for uid, link in links.items() if (s := st_link.wifi_summary(link))}
+
+
 def read_alerts(vm, at):
     """Alertes hors baseline ouvertes à cet instant : [{CLIENT, SERVER, MESH_GROUP, METRIC}]."""
     try:
@@ -321,10 +358,11 @@ def build(flows, clients, metrics, mesh_group=None, alerts=None, paths=None, dis
     used = {x for l in links for x in (l["a"], l["b"])}
     nodes = [{"id": c["uid"], "status": c.get("status", "UNKNOWN"), "behind_nat": bool(c.get("behind_nat")),
               "nat_declared": bool(c.get("nat_declared")),
-              "mesh_groups": c.get("mesh_groups", []), "host": c.get("host")}
+              "mesh_groups": c.get("mesh_groups", []), "host": c.get("host"), "wifi": c.get("wifi")}
              for c in clients if mesh_group in (None, "") or c["uid"] in used]
     known = {n["id"] for n in nodes}
-    nodes += [{"id": u, "status": "UNKNOWN", "behind_nat": False, "nat_declared": False, "mesh_groups": [], "host": None}
+    nodes += [{"id": u, "status": "UNKNOWN", "behind_nat": False, "nat_declared": False, "mesh_groups": [], "host": None,
+               "wifi": None}
               for u in sorted(used - known)]
     return {"nodes": nodes, "links": sorted(links, key=lambda l: (l["mesh_group"] or "", l["a"], l["b"])),
             "grades": {k: list(v) for k, v in GRADES.items()}}

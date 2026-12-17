@@ -2006,5 +2006,9 @@
  "The alert stays open and still closes on its own. The menu no longer counts it.": "L'alerte reste ouverte et se referme toujours toute seule. Le menu ne la compte plus.",
  "This alert is not open any more": "Cette alerte n'est plus ouverte",
  "Withdraw": "Retirer",
- "Already acknowledged by {0}": "Déjà acquittée par {0}"
+ "Already acknowledged by {0}": "Déjà acquittée par {0}",
+ "Weak Wi-Fi signal on {0}, SSID {1}, signal {2}, access point {3}": "Signal Wi-Fi faible sur {0}, SSID {1}, signal {2}, point d'accès {3}",
+ "Wi-Fi on {0}, SSID {1}, signal {2}, access point {3}": "Wi-Fi sur {0}, SSID {1}, signal {2}, point d'accès {3}",
+ "{0} dBm": "{0} dBm",
+ "📶 Wi-Fi: the probe measures over Wi-Fi (📶⚠ weak signal, below −70 dBm). Click the probe for its network and signal.": "📶 Wi-Fi : la sonde mesure par le Wi-Fi (📶⚠ signal faible, sous −70 dBm). Cliquez sur la sonde pour voir son réseau et son signal."
 }

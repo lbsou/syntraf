@@ -246,3 +246,41 @@ def test_a_preview_keeps_the_history(state, history):
     ops.rename_client(state, "DISTANT", {"NEW_UID": "LOIN"}, "test", dry_run=True)
     ops.delete_client(state, "DISTANT", "test", dry_run=True)
     assert history.last("DISTANT")["address"] == "198.51.100.40"
+
+
+# ------------------------------------------------------------- icône Wi-Fi (liste des clients, état)
+
+WIFI_LINK = {"server": "Wi-Fi", "peers": {}, "interfaces": {"Wi-Fi": {"type": "wifi", "speed_mbps": 866,
+             "wifi": {"ssid": "CORP", "bssid": "3c:37:86:aa:bb:cc", "signal_dbm": -75}}}}
+
+
+def _hosts(monkeypatch, by_uid):
+    from lib import st_host_stats
+    monkeypatch.setattr(st_host_stats, "latest", lambda obj, *a, **k: by_uid.get(id(obj)))
+
+
+def test_the_client_list_and_the_status_say_which_probe_measures_over_wifi(state, history, monkeypatch):
+    x = state["dict_of_clients"]["X"]
+    _hosts(monkeypatch, {id(x): {"cpu_pct": 1.0, "link": WIFI_LINK}})
+    rows = {c["UID"]: c for c in ops.list_clients(state)}
+    assert rows["X"]["WIFI"] == {"interfaces": ["Wi-Fi"], "ssid": "CORP", "bssid": "3c:37:86:aa:bb:cc",
+                                 "signal_dbm": -75, "weak": True}
+    assert rows["INTERNE"]["WIFI"] is None
+    try:
+        from lib.webui import st_status
+    except ImportError:
+        pytest.skip("interface web absente (paquets du serveur)")
+    status = {r["uid"]: r for r in st_status.clients(state)}
+    assert status["X"]["wifi"]["ssid"] == "CORP" and status["INTERNE"]["wifi"] is None
+
+
+def test_a_probe_whose_host_is_unknown_has_no_wifi_icon(state, history, monkeypatch):
+    _hosts(monkeypatch, {})
+    assert all(c["WIFI"] is None for c in ops.list_clients(state))
+
+
+def test_the_live_map_shows_the_wifi_of_a_connected_probe(state, history, monkeypatch):
+    x = state["dict_of_clients"]["X"]
+    _hosts(monkeypatch, {id(x): {"cpu_pct": 1.0, "link": WIFI_LINK}})
+    nodes = {n["id"]: n for n in ops.live_topology(state)["nodes"]}
+    assert nodes["X"]["wifi"]["weak"] is True and nodes["INTERNE"]["wifi"] is None

@@ -73,6 +73,18 @@ ROLES = {"server": {"profile": "full", "requirements": "requirements_server.txt"
          "probe": {"profile": "client", "requirements": "requirements_client.txt"}}
 
 
+def _move(src, dst, tries=40, delay=0.25):
+    """Renommage d'un .part terminé, réessayé ~10 s : sous Windows, un antivirus qui lit les fichiers tout juste écrits
+    fait refuser le renommage (WinError 5, PermissionError) quelques instants."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return src.replace(dst) if src.is_file() else src.rename(dst)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(delay)
+
+
 def fetch(url, name):
     CACHE.mkdir(exist_ok=True)
     path = CACHE / name
@@ -81,7 +93,7 @@ def fetch(url, name):
         tmp = path.with_suffix(".part")
         with urllib.request.urlopen(url, timeout=300) as r, open(tmp, "wb") as f:
             shutil.copyfileobj(r, f)
-        tmp.replace(path)
+        _move(tmp, path)
     return path
 
 
@@ -344,7 +356,7 @@ def python_licenses(target):
                 (tmp / rel).write_bytes(data)
         if not any(tmp.iterdir()):
             sys.exit(f"{name} : aucune licence sous python/licenses/")
-        tmp.rename(out)
+        _move(tmp, out)
         path.unlink(missing_ok=True)
     return {f.name: f.read_bytes() for f in sorted(out.iterdir())}
 

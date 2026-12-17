@@ -340,7 +340,7 @@ const crud = st.crud({
     deleteTitle: uid => `Remove client “${uid}”?`,
     deleteWarning: "A connected client is disconnected and refused from then on.",
     columns: [
-        {field: "UID", title: "Name", sortable: true},
+        {field: "UID", title: "Name", sortable: true, formatter: (v, row) => st.esc(v) + st.wifiIcon(row.WIFI)},
         {field: "PINNED", title: "Security", formatter: (v, row) => v && row.OWN_TOKEN
             ? '<span class="badge bg-success" title="Key pinned, token of its own">secured</span>'
             : '<span class="badge bg-warning text-dark" title="Shared token, key not pinned: use Secure">shared token</span>'},

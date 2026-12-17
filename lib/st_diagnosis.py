@@ -28,7 +28,7 @@ TITLES = {"declared": "Declared", "paused": "Pause", "maintenance": "Maintenance
           "listeners": "iperf3 listeners", "ports": "Ports", "addresses": "Address used by each peer",
           "reach": "Reachability", "data": "Measurements received", "link": "Network interface",
           "local": "Local drops"}
-WEAK_SIGNAL_DBM = -70
+from lib.st_link import WEAK_SIGNAL_DBM  # noqa: E402 - un seul seuil (diagnostic, icône Wi-Fi)
 NEEDS_SESSION = ("version", "clock", "listeners", "data", "link", "local")
 
 

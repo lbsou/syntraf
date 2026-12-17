@@ -537,3 +537,65 @@ def test_the_capped_flag_comes_from_the_same_series_as_the_displayed_value():
     fresh = st_pmtu.freshest_series(lm.PMTU_WINDOW)
     assert f"and on ({st_pmtu.SERIES_KEYS}) {fresh}" in lm.QUERIES["pmtu_capped"]
     assert "last_over_time(SYNTRAF_PMTU_CAPPED[6h])" in lm.QUERIES["pmtu_capped"]
+
+
+# ------------------------------------------------------------------ icône Wi-Fi des sondes
+
+def test_a_probe_on_the_map_carries_its_wifi_summary():
+    wifi = {"interfaces": ["Wi-Fi"], "ssid": "CORP", "bssid": None, "signal_dbm": -60, "weak": False}
+    clients = [dict(c, wifi=wifi if c["uid"] == "A" else None) for c in CLIENTS]
+    nodes = {n["id"]: n for n in lm.build(FLOWS, clients, METRICS)["nodes"]}
+    assert nodes["A"]["wifi"] == wifi and nodes["B"]["wifi"] is None
+    assert all("wifi" in n for n in lm.build(FLOWS, [], METRICS)["nodes"])  # sondes inconnues aussi
+
+
+class WifiVm:
+    """VictoriaMetrics simulé : interfaces et Wi-Fi publiés sur /metrics (lib/webui/st_status.py)."""
+    def __init__(self):
+        self.calls = []
+
+    def query(self, expr, time=None):
+        self.calls.append((expr, time))
+        if "syntraf_client_interface_info" in expr:
+            return [{"metric": {"client": "A", "interface": "Wi-Fi", "type": "wifi"}, "value": [time, "1"]},
+                    {"metric": {"client": "B", "interface": "eth0", "type": "ethernet"}, "value": [time, "1"]}]
+        if "syntraf_client_wifi_signal_dbm" in expr:
+            return [{"metric": {"client": "A", "interface": "Wi-Fi", "ssid": "CORP", "bssid": "3c:37:86:aa:bb:cc",
+                                "channel": "36", "band": "5 GHz"}, "value": [time, "-72"]}]
+        return []
+
+
+def test_the_wifi_of_each_probe_is_read_at_a_past_instant():
+    vm = WifiVm()
+    assert lm.read_wifi(vm, 1000) == {"A": {"interfaces": ["Wi-Fi"], "ssid": "CORP", "bssid": "3c:37:86:aa:bb:cc",
+                                            "signal_dbm": -72.0, "weak": True}}
+    assert {t for _, t in vm.calls} == {1000}
+
+
+def test_reading_the_past_wifi_never_raises():
+    class Broken:
+        def query(self, expr, time=None):
+            raise OSError("base indisponible")
+    assert lm.read_wifi(Broken(), 1000) == {}
+
+    class Junk:
+        def query(self, expr, time=None):
+            return [{"metric": {}}, {"value": "x"}, {"metric": {"client": "A", "interface": "W", "type": "wifi"},
+                                                      "value": [time, "NaN"]}]
+    assert lm.read_wifi(Junk(), 1000) == {"A": {"interfaces": ["W"], "ssid": None, "bssid": None,
+                                                "signal_dbm": None, "weak": False}}
+
+
+def test_a_probe_that_roamed_within_two_minutes_shows_its_worst_signal_whatever_the_order():
+    """Changement de borne dans la fenêtre : deux séries (BSSID différents) pour la même interface."""
+    def vm(order):
+        class Vm:
+            def query(self, expr, time=None):
+                if "interface_info" in expr:
+                    return [{"metric": {"client": "A", "interface": "Wi-Fi", "type": "wifi"}, "value": [time, "1"]}]
+                rows = [{"metric": {"client": "A", "interface": "Wi-Fi", "ssid": "CORP", "bssid": b}, "value": [time, v]}
+                        for b, v in (("aa:aa:aa:aa:aa:aa", "-80"), ("bb:bb:bb:bb:bb:bb", "-50"))]
+                return rows[::order]
+        return Vm()
+    for order in (1, -1):
+        assert lm.read_wifi(vm(order), 1000)["A"]["signal_dbm"] == -80.0

@@ -3,7 +3,7 @@ import datetime as dt
 import ipaddress
 import json
 
-from lib import st_host_stats, st_local_loss
+from lib import st_host_stats, st_link, st_local_loss
 from lib.st_global import DefaultValues
 
 # Threads du serveur dont la mort rend le service inutilisable (les flux iperf3 vivent chez les clients).
@@ -67,6 +67,7 @@ def clients(state):
             "connectors": len(gen.get("CONNECTORS") or {}),
             "declared": uid in declared,
             "host": host,  # charge du poste : CPU, mémoire, carte réseau (None si inconnue)
+            "wifi": st_link.wifi_summary((host or {}).get("link")),  # icône Wi-Fi (lib/st_link.wifi_summary)
             "listener_peers": st_local_loss.peers_by_port(gen),  # port d'écoute -> pair (pertes par socket)
             "local_loss_alerts": local_alerts,
             "local_loss_hold": _local_loss_hold(uid, obj, local_alerts, generated, index, host),

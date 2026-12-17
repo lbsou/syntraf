@@ -1179,7 +1179,19 @@ def list_clients(state):
         log.info(f"REACHABILITY NOT LISTED: {type(exc).__name__}:{exc}")
     for c in rows:
         c["LAST_SEEN"] = _last_seen(state, c["UID"])
+        c["WIFI"] = _wifi(state, c["UID"])
     return rows
+
+
+def _wifi(state, uid):
+    """Résumé Wi-Fi de la sonde connectée (icône de la liste, lib/st_link.wifi_summary) ; None sinon."""
+    from lib import st_host_stats, st_link
+    try:
+        host = st_host_stats.latest((state.get("dict_of_clients") or {}).get(uid))
+    except Exception as exc:  # noqa: BLE001 - une indication : la liste s'affiche sans elle
+        log.info(f"WI-FI NOT LISTED: {type(exc).__name__}:{exc}")
+        return None
+    return st_link.wifi_summary((host or {}).get("link"))
 
 
 def _connected(state, uid):
@@ -2352,7 +2364,7 @@ def _replay_instant(at):
 def live_topology(state, mesh_group=None, at=None):
     """Sondes (état, NAT) et liens attendus, colorés selon la qualité de la dernière minute (lib/st_live_map.py) ;
     at (secondes Unix) : l'état du réseau à cet instant passé, pour rejouer un incident."""
-    from lib import st_flow_catalog, st_host_stats, st_live_map
+    from lib import st_flow_catalog, st_host_stats, st_link, st_live_map
     cfg = state["config"]
     mesh_group = _map_group(cfg, mesh_group)
     flows = st_flow_catalog.expected_flows(cfg, state.get("_dict_by_node_generated_config") or {})
@@ -2366,6 +2378,7 @@ def live_topology(state, mesh_group=None, at=None):
                         "nat_declared": st_nat.outbound_only(c),
                         "mesh_groups": c.get("MESH_GROUP_UID_LIST", []),
                         "host": st_host_stats.latest(obj)})  # charge du poste : CPU, mémoire, carte réseau
+        clients[-1]["wifi"] = st_link.wifi_summary((clients[-1]["host"] or {}).get("link"))  # icône Wi-Fi
     vm = next((d for d in cfg.get("DATABASE", []) if str(d.get("DB_ENGINE", "")).lower() == "victoriametrics"), None)
     metrics = {k: {} for k in st_live_map.QUERIES}
     alerts = []
@@ -2378,9 +2391,11 @@ def live_topology(state, mesh_group=None, at=None):
         metrics = st_live_map.read_metrics(admin, at=at)
         past = st_live_map.read_status(admin, at)  # sans collecte de /metrics : état inconnu
         hosts = st_live_map.read_host(admin, at)  # charge des postes à cet instant (historisée par /metrics)
+        wifi = st_live_map.read_wifi(admin, at)  # icône Wi-Fi à cet instant
         for c in clients:
             c["status"] = past.get(c["uid"], "UNKNOWN")
             c["host"] = hosts.get(c["uid"])
+            c["wifi"] = wifi.get(c["uid"])
         alerts = st_live_map.read_alerts(admin, at)
     else:
         if vm is not None:

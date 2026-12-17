@@ -30,6 +30,7 @@ VPN_WORDS = ("vpn", "pangp", "globalprotect", "anyconnect", "fortinet", "forticl
              "netskope", "wintun")
 VPN_NAMES = ("tun", "tap", "wg", "ppp", "ipsec", "vti", "tailscale", "zt", "nordlynx", "utun", "gpd", "cscotun")
 MAX_INTERFACES, MAX_PEERS, MAX_NAME = 16, 1024, 64
+WEAK_SIGNAL_DBM = -70  # signal faible : diagnostic, icône Wi-Fi
 # Norme Wi-Fi d'après DOT11_PHY_TYPE (Windows)
 PHY = {4: "802.11a", 5: "802.11b", 6: "802.11g", 7: "802.11n", 8: "802.11ac", 9: "802.11ad", 10: "802.11ax",
        11: "802.11be"}
@@ -218,6 +219,31 @@ def clean(link):
     server = link.get("server")
     return {"server": server if isinstance(server, str) and server in interfaces else None, "peers": peers,
             "interfaces": interfaces}
+
+
+def wifi_summary(link):
+    """Résumé pour l'icône Wi-Fi des pages web : None si aucune interface utilisée (vers le serveur ou un pair)
+    n'est en Wi-Fi ; sinon {interfaces, ssid, bssid, signal_dbm, weak}. Plusieurs cartes Wi-Fi : celle au pire
+    signal (ce qui explique le mieux une perte). Ne lève jamais."""
+    try:
+        interfaces = link.get("interfaces") if isinstance(link, dict) else None
+        wifi = sorted(name for name, i in (interfaces or {}).items() if isinstance(i, dict) and i.get("type") == "wifi")
+    except (AttributeError, TypeError):
+        return None
+    if not wifi:
+        return None
+
+    def details(name):
+        w = interfaces[name].get("wifi")
+        return w if isinstance(w, dict) else {}
+
+    def signal(name):
+        value = _number(details(name).get("signal_dbm"))
+        return float("inf") if value is None else value
+    worst = details(min(wifi, key=signal))
+    dbm = _number(worst.get("signal_dbm"))
+    return {"interfaces": wifi, "ssid": _text(worst.get("ssid"), 32), "bssid": _text(worst.get("bssid"), 17),
+            "signal_dbm": dbm, "weak": dbm is not None and dbm < WEAK_SIGNAL_DBM}
 
 
 # --------------------------------------------------------------------------------------- côté sonde (système)

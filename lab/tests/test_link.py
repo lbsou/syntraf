@@ -172,3 +172,50 @@ def test_the_server_keeps_the_link_with_the_load_and_publishes_it():
     assert f"syntraf_client_wifi_signal_percent{{{wifi}}} 84" in text
     assert f"syntraf_client_wifi_rx_rate_mbps{{{wifi}}} 866.7" in text
     assert f"syntraf_client_wifi_tx_rate_mbps{{{wifi}}} 585.1" in text
+
+
+# ------------------------------------------------------------------ icône Wi-Fi (résumé pour l'interface web)
+
+def _link(**interfaces):
+    return {"server": None, "peers": {}, "interfaces": interfaces}
+
+
+WIFI = {"ssid": "CORP", "bssid": "3c:37:86:aa:bb:cc", "signal_dbm": -58}
+
+
+def test_wifi_summary_is_none_without_a_link_or_without_wifi():
+    assert sl.wifi_summary(None) is None
+    assert sl.wifi_summary({}) is None
+    assert sl.wifi_summary(_link(**{"Ethernet": {"type": "ethernet", "speed_mbps": 1000}})) is None
+
+
+def test_wifi_summary_names_the_wifi_interface_its_network_and_signal():
+    link = _link(**{"Ethernet": {"type": "ethernet", "speed_mbps": 1000},
+                    "Wi-Fi": {"type": "wifi", "speed_mbps": 866, "wifi": WIFI}})
+    assert sl.wifi_summary(link) == {"interfaces": ["Wi-Fi"], "ssid": "CORP", "bssid": "3c:37:86:aa:bb:cc",
+                                     "signal_dbm": -58, "weak": False}
+
+
+def test_wifi_summary_flags_a_weak_signal_below_minus_70_dbm():
+    link = _link(**{"Wi-Fi": {"type": "wifi", "wifi": dict(WIFI, signal_dbm=-75)}})
+    assert sl.wifi_summary(link)["weak"] is True
+    link = _link(**{"Wi-Fi": {"type": "wifi", "wifi": dict(WIFI, signal_dbm=-70)}})
+    assert sl.wifi_summary(link)["weak"] is False
+
+
+def test_wifi_summary_without_association_details_still_says_wifi():
+    """Windows 11 masque le SSID à un service sans accès à la localisation ; le bloc peut manquer."""
+    assert sl.wifi_summary(_link(**{"WLAN": {"type": "wifi"}})) == {
+        "interfaces": ["WLAN"], "ssid": None, "bssid": None, "signal_dbm": None, "weak": False}
+
+
+def test_wifi_summary_with_two_wifi_cards_reports_the_worst_signal():
+    link = _link(**{"W1": {"type": "wifi", "wifi": dict(WIFI, ssid="A", signal_dbm=-60)},
+                    "W2": {"type": "wifi", "wifi": dict(WIFI, ssid="B", signal_dbm=-80)}})
+    s = sl.wifi_summary(link)
+    assert s["interfaces"] == ["W1", "W2"] and s["ssid"] == "B" and s["signal_dbm"] == -80 and s["weak"] is True
+
+
+def test_wifi_summary_never_raises_on_garbage():
+    for junk in ("x", 3, {"interfaces": "x"}, {"interfaces": {"W": None}}, {"interfaces": {"W": {"type": "wifi", "wifi": "x"}}}):
+        sl.wifi_summary(junk)
