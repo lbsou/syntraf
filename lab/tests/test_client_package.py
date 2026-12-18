@@ -45,7 +45,8 @@ def run(directory, code):
 
 def test_the_client_package_is_small(package):
     _, info = package
-    assert info["size"] < 400_000, info["size"]
+    # 397 980 octets avant la copie privée de MNAT (durée réglable, 2026-12-17 : +4 Ko) ; plafond relevé de 400 000
+    assert info["size"] < 410_000, info["size"]
 
 
 def test_the_client_code_imports_without_server_or_removed_packages(package):

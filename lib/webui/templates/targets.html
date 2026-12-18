@@ -341,7 +341,7 @@ function spark(data, client, metric) {
 function fieldsTable(fields, detail) {
     const rows = Object.entries(fields || {}).filter(([k]) => k !== "DETAIL")
         .map(([k, v]) => `<tr><td><code>${st.esc(k)}</code></td><td>${st.esc(String(v))}</td></tr>`);
-    const extra = [["error", "Error"], ["public_ip", "Public IP"], ["relay", "Relay"], ["resolved", "Resolved address"],
+    const extra = [["error", "Error"], ["public_ip", "Public IP"], ["relay", "Relay"], ["media_s", "Media flow (s)"], ["resolved", "Resolved address"],
                    ["status", "Status"], ["answers", "Answers"]]
         .filter(([k]) => detail && detail[k] !== undefined)
         .map(([k, label]) => `<tr><td>${st.esc(label)}</td><td>${st.esc(Array.isArray(detail[k]) ? detail[k].join(", ") : String(detail[k]))}</td></tr>`);

@@ -491,7 +491,10 @@ name. A probe that cannot run the type is skipped, with the reason shown in the 
     (<code>worldaz.tr.teams.microsoft.com</code>). A fixed <code>SOURCE_PORT</code> and <code>DSCP</code> 46 follow the
     firewall and QoS rules of the real media</td><td>30 s</td></tr>
   <tr><td>MNAT</td><td>the Microsoft Teams Network Assessment Tool, <strong>Windows only</strong>, installed separately on
-    the probe (the probe announces it): loss, round trip, jitter, reordering, packets</td><td>15 min</td></tr>
+    the probe (Microsoft's installer, or the copy shipped with AMPR-NG in <code>C:\ampr-ng</code>; the newest is used and
+    the probe announces it): loss, round trip, jitter. The probe runs a private copy of the tool, refreshed when the tool
+    is updated, so <code>DURATION_S</code> (10 to 600 s, empty: the tool's own setting) never alters the installed
+    tool</td><td>15 min</td></tr>
   <tr><td>IPERF3</td><td>throughput to an iperf3 server outside the mesh (TCP or UDP, upload, download or both):
     bitrate, retransmits, loss, jitter per direction</td><td>5 min</td></tr>
 </table>

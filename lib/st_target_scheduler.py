@@ -53,7 +53,8 @@ def hard_timeout(item):
     """Durée maximale d'une passe, en secondes."""
     type_name = item.get("TYPE")
     if type_name == "MNAT":
-        return 600.0
+        from lib import st_target_mnat
+        return st_target_mnat.pass_timeout(item.get("PARAMS"))
     if type_name == "IPERF3":
         return st_targets.pass_seconds(item) + 45.0
     p = st_target_runners._with_defaults(type_name, item.get("PARAMS"))

@@ -1621,6 +1621,8 @@
  "STUN binding requests in a voice-like train, as End2End-UDP3478.": "Requêtes STUN Binding en rafale de type voix, comme End2End-UDP3478.",
  "STUN or TURN server": "Serveur STUN ou TURN",
  "Seconds per direction": "Secondes par sens",
+ "Media flow seconds, probes 0.45.479+ (empty: the tool's own, 300 s by Microsoft)": "Secondes de flux média, sondes 0.45.479 ou plus récentes (vide : réglage de l'outil, 300 s chez Microsoft)",
+ "Media flow (s)": "Flux média (s)",
  "TCP connect": "Connexion TCP",
  "TCP or UDP test against an iperf3 server outside SYNTRAF.": "Test TCP ou UDP vers un serveur iperf3 hors de SYNTRAF.",
  "TCP port": "Port TCP",

@@ -97,7 +97,9 @@ TYPES = {t.name: t for t in (
         "HOST"),
     TargetType("MNAT", "Microsoft Teams Network Assessment Tool",
                "Runs Microsoft's tool (installed apart) for a media quality check through a Teams relay.",
-               (), ("windows",), "MNAT", 900, True,  # durée (~5 min) et relais : ceux de l'outil
+               (_p("DURATION_S", "int", None, 10, 600,
+                   help="Media flow seconds, probes 0.45.479+ (empty: the tool's own, 300 s by Microsoft)"),),
+               ("windows",), "MNAT", 900, True,  # relais : ceux de l'outil ; durée : copie privée sur la sonde
         ("LOSS_PCT", "RTT_MS", "JITTER_MS"), "LOSS_PCT",   # ce que mesure l'outil réel (essai du 2026-12-07)
         {k: v for k, v in TEAMS.items() if k != "REORDER_PCT"}, None),
     TargetType("IPERF3", "iperf3 server", "TCP or UDP test against an iperf3 server outside SYNTRAF.", (
